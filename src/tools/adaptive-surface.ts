@@ -91,8 +91,9 @@ export function toolAvailability(
 ): ToolAvailability {
   const tool = registry.get(name);
   if (!tool || tool.audience !== 'agent') return 'unavailable';
-  const visible = activeNames?.has(name) ?? registry.listAgentActive().some((entry) => entry.name === name);
-  return visible ? 'direct' : 'gateway';
+  const visible = activeNames ?? new Set(registry.listAgentActive().map(entry => entry.name));
+  if (visible.has(name)) return 'direct';
+  return visible.has(GATEWAY_CALL_TOOL) && acceptableTarget(registry, name) ? 'gateway' : 'unavailable';
 }
 
 /** Arguments object passed through to the gateway target. */

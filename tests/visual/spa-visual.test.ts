@@ -37,6 +37,7 @@ import { Container } from '../../src/runtime/container.js';
 import { startDashboard } from '../../src/dashboard/server.js';
 import { buildRegistry } from '../../src/tools/index.js';
 import { FleetManager } from '../../src/provisioner/fleet-manager.js';
+import { stoppedFleetPorts } from '../fixtures/fleet-ports.js';
 import { diffPngs, MAX_DIFF_RATIO } from './lib/pixel-diff.js';
 
 const UPDATE = process.env.FF_VISUAL_UPDATE === '1';
@@ -531,8 +532,9 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
     mkdirSync(project);
     const marker = join(project, 'keep.txt');
     writeFileSync(marker, 'keep');
-    const first = local.container.fleet.create({ projectPath: project }).instance;
-    const second = local.container.fleet.create({ projectPath: local.root }).instance;
+    const [firstPort, secondPort] = await stoppedFleetPorts();
+    const first = local.container.fleet.create({ projectPath: project, port: firstPort }).instance;
+    const second = local.container.fleet.create({ projectPath: local.root, port: secondPort }).instance;
     const context = await browser.newContext({ viewport: { width: 390, height: 700 } });
     const page = await context.newPage();
     try {
@@ -612,8 +614,9 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
     mkdirSync(project);
     const marker = join(project, 'keep.txt');
     writeFileSync(marker, 'keep');
-    local.container.fleet.create({ projectPath: project });
-    local.container.fleet.create({ projectPath: local.root });
+    const [firstPort, secondPort] = await stoppedFleetPorts();
+    local.container.fleet.create({ projectPath: project, port: firstPort });
+    local.container.fleet.create({ projectPath: local.root, port: secondPort });
     const context = await browser.newContext({ viewport: { width: 390, height: 700 } });
     const page = await context.newPage();
     try {

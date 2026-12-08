@@ -72,9 +72,9 @@ describe('third-party child MCP compatibility manifest', () => {
       }),
       expect.objectContaining({
         package: 'cross-spawn',
-        version: '7.1.0',
+        version: '7.1.2',
         integrity: expect.stringMatching(/^sha512-/),
-        reason: expect.stringContaining('GHSA-ghv9-86vm-4v8m'),
+        reason: expect.stringContaining('GHSA-w3gc-668g-rf8f'),
       }),
       expect.objectContaining({
         package: '@hono/node-server',
@@ -100,7 +100,7 @@ describe('third-party child MCP compatibility manifest', () => {
       ...manifest.profiles.map((profile) => `${profile.package}@${profile.version}`),
       'glob@14.0.7',
       'minimatch@11.0.10',
-      'cross-spawn@7.1.0',
+      'cross-spawn@7.1.2',
       '@hono/node-server@2.1.6',
       'hono@4.13.16',
     ]);
@@ -142,8 +142,8 @@ describe('third-party child MCP compatibility manifest', () => {
       reason: expect.stringContaining('GHSA-qxr8-q827-836c'),
     });
     expect(pins.get('cross-spawn')).toMatchObject({
-      version: '7.1.0',
-      integrity: 'sha512-/PHUIV1x/hZLpJN8KmyV2aYkT8pll4RjQ59TmhwkL/9B4HdOtlBQ2pos6iB2cfVRzpGHk3HXlRa8sdVYrPjIYw==',
+      version: '7.1.2',
+      integrity: 'sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==',
       reason: expect.stringContaining('GHSA-ghv9-86vm-4v8m'),
     });
     expect(pins.get('minimatch')).toMatchObject({
@@ -243,7 +243,7 @@ describe('third-party dependency resolution safety on every OS', () => {
     expect(result.dependencies['@modelcontextprotocol/server-filesystem']).toBe('2026.7.10');
     expect(result.dependencies['@playwright/mcp']).toBe('0.0.78');
     expect(Object.keys(result.dependencies)).toHaveLength(5);
-    expect(result.overrides).toMatchObject({ glob: '14.0.7', minimatch: '11.0.10', 'cross-spawn': '7.1.0' });
+    expect(result.overrides).toMatchObject({ glob: '14.0.7', minimatch: '11.0.10', 'cross-spawn': '7.1.2' });
   });
 
   it('rejects any nested vulnerable override resolution instead of silently accepting it', async () => {
