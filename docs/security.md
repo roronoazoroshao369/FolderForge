@@ -431,7 +431,7 @@ other file operations, startup, subprocesses and other platforms still lack
 this descriptor proof. Same-UID adversaries remain outside OS confinement
 claims; owner-host qualification remains outstanding.
 
-**Managed regular-file delete candidate (UA-002; integration pending):**
+**Managed regular-file delete (UA-002, merged in #273).**
 On Linux x64/arm64, managed delete pins an ordinary same-device single-link
 regular leaf and its existing lexical directory chain. Recheck live grant
 and hard path policy before unlink and before reporting success; verify the
@@ -445,8 +445,16 @@ namespace operation, not an atomic compare-and-delete by inode**. A competing
 same-UID process can replace the final name after the last check, and the
 wrong entry may be unlinked; the final checks do not prove which entry was removed. No OS
 containment, mount policy, or general namespace race immunity is claimed.
-Managed move still uses legacy pathname semantics. Existing approval and
-P0 Unlimited invariants remain; C0 and external-client acceptance stay HOLD.
+
+**Managed move (UA-002).** On Linux x64/arm64, managed `file_move` checks
+both paths and returns `WORKSPACE_ROOT_MOVE_UNSUPPORTED` with
+`execution: not_started` before filesystem mutation, including `overwrite=true`.
+Holding a directory descriptor does not freeze its entries. Linux
+`RENAME_NOREPLACE` protects an occupied destination but takes the source by
+name. This backend lacks a primitive that also binds the rename to the
+verified source inode. A successful managed move requires that guarantee or
+effective exclusion of competing namespace writers. C0 remains HOLD.
+
 For synchronous legacy MCP mutations and same-session replay, a failed final
 managed-authority check after possible execution emits only a fixed
 `outcome_uncertain` receipt (no original data, diff, operation ID or broker

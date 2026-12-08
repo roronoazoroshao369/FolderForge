@@ -64,11 +64,16 @@ project. `workspace_route` switches the visible tool set to a task preset
 `file_read`, `file_read_many`, `file_write`, `file_patch`, `file_edit_block`,
 `file_move`, `file_copy`, `list_directory`, `file_delete` - all paths pass
 through `PathPolicy.resolveSafe` (workspace boundary, denied globs, symlink-escape
-checks). Mutations return a diff preview where applicable. `file_move` renames or
-relocates a file/directory and `file_copy` copies one (recursively for
-directories); both are boundary-checked on *both* endpoints and refuse to clobber
-an existing destination unless `overwrite=true`. `list_directory` enumerates a
-directory (optionally recursive, with an entry cap) and skips anything the path
+checks). Mutations return a diff preview where applicable. On managed Linux
+x64/arm64, `file_move` checks both paths and returns `WORKSPACE_ROOT_MOVE_UNSUPPORTED`
+with `execution: not_started` for either value of `overwrite`. It creates no
+directories and moves no entries. On other platforms and in unmanaged workspaces,
+`file_move` renames files or directories and checks for an existing destination
+when `overwrite` is false. `file_copy` checks both endpoints and accepts
+`overwrite`. It copies directories recursively on the legacy route. Managed Linux
+x64/arm64 copy supports regular files under existing parent directories.
+`list_directory` enumerates a directory (optionally recursive, with an entry cap)
+and skips anything the path
 policy denies, so secrets, `node_modules`, and `.git` internals never leak.
 
 ### Search
