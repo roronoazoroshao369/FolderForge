@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Boxes,
   Copy,
@@ -1372,36 +1372,53 @@ function OpenAiTunnelModal(props: { instance: FleetInstance; onClose: () => void
 }
 
 function LogsModal(props: { instance: FleetInstance; onClose: () => void }) {
-  const [logs, setLogs] = useState<{ status?: string; output?: string } | null>(null);
-  const [openAiLogs, setOpenAiLogs] = useState<{ output?: string } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const load = useCallback(async () => {
-    try {
-      if (openAiTunnelUiState(props.instance).canStop) {
-        setOpenAiLogs(await api<{ output?: string }>(`/fleet/${encodeURIComponent(props.instance.id)}/openai-tunnel/logs`));
-        setLogs(null);
-      } else {
-        setLogs(await api<{ status?: string; output?: string }>(`/fleet/${encodeURIComponent(props.instance.id)}/logs`));
-        setOpenAiLogs(null);
-      }
-      setError(null);
-    } catch (caught) {
-      setLogs(null);
-      setOpenAiLogs(null);
-      setError(caught instanceof Error ? caught.message : String(caught));
-    }
-  }, [props.instance.id, props.instance.openAiTunnel?.state, props.instance.openAiTunnel?.lastError]);
-  useEffect(() => { void load(); }, [load]);
-  const output = openAiLogs?.output ?? logs?.output ?? '';
+  const [selected, setSelected] = useState('local');
+  const source = props.instance.openAiTunnel ? selected : 'local';
+  const endpoint = `/fleet/${encodeURIComponent(props.instance.id)}/${source === 'tunnel' ? 'openai-tunnel/logs' : 'logs'}`;
   return (
     <Modal open title={`Logs — ${props.instance.id}`} onClose={props.onClose}>
       <div className="grid gap-3">
-        <ErrorNote message={error} />
-        <div className="text-xs text-muted">source: {openAiLogs ? 'OpenAI tunnel supervisor' : 'local Fleet process'}</div>
-        <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border-soft bg-[#0b1119] p-3 font-mono text-[11px] leading-relaxed">{output.trim() ? output : 'No output captured yet.'}</pre>
-        <div className="flex justify-end gap-2"><Button variant="ghost" onClick={() => void load()}>Refresh</Button><Button variant="primary" onClick={props.onClose}>Close</Button></div>
+        {props.instance.openAiTunnel ? (
+          <Field label="Log source">
+            <Select aria-label="Log source" value={source} onChange={event => setSelected(event.target.value)}>
+              <option value="local">Local Fleet process</option>
+              <option value="tunnel">OpenAI tunnel supervisor</option>
+            </Select>
+          </Field>
+        ) : <div className="text-xs text-muted">Local Fleet process</div>}
+        <FleetLogOutput key={endpoint} endpoint={endpoint} onClose={props.onClose} />
       </div>
     </Modal>
+  );
+}
+
+function FleetLogOutput(props: { endpoint: string; onClose: () => void }) {
+  const [refresh, setRefresh] = useState(0);
+  const [output, setOutput] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    api<{ output?: string }>(props.endpoint, { sensitive: true })
+      .then(result => {
+        if (active) {
+          setOutput(result.output ?? '');
+          setError(null);
+        }
+      })
+      .catch((caught: unknown) => {
+        if (active) {
+          setOutput(null);
+          setError(caught instanceof Error ? caught.message : String(caught));
+        }
+      });
+    return () => { active = false; };
+  }, [props.endpoint, refresh]);
+  return (
+    <>
+      <ErrorNote message={error} />
+      {!error && <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border-soft bg-[#0b1119] p-3 font-mono text-[11px] leading-relaxed">{output === null ? 'Loading logs…' : output.trim() ? output : 'No output captured yet.'}</pre>}
+      <div className="flex justify-end gap-2"><Button variant="ghost" onClick={() => setRefresh(count => count + 1)}>Refresh</Button><Button variant="primary" onClick={props.onClose}>Close</Button></div>
+    </>
   );
 }
 

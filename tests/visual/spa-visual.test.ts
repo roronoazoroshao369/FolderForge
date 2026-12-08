@@ -560,6 +560,54 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
     }
   });
 
+  it('switches between local Fleet and retained OpenAI tunnel logs', { timeout: 30_000 }, async () => {
+    const local = await startHarness();
+    const instance = local.container.fleet.create({ projectPath: local.root }).instance;
+    vi.spyOn(local.container.fleet, 'list').mockReturnValue([{
+      ...instance,
+      openAiTunnel: { state: 'failed', tunnelId: 'fixture', apiKeyEnv: 'FIXTURE', oauth: false, updatedAt: instance.updatedAt },
+    }]);
+    const context = await browser.newContext({ viewport: DESKTOP });
+    const page = await context.newPage();
+    const calls: string[] = [];
+    let releaseRefresh!: () => void;
+    const delayedRefresh = new Promise<void>(resolve => { releaseRefresh = resolve; });
+    try {
+      await page.route('**/fleet/*/**logs', async route => {
+        const path = new URL(route.request().url()).pathname;
+        calls.push(path);
+        if (calls.length === 3) await delayedRefresh;
+        const output = path.endsWith('/openai-tunnel/logs') ? 'Retained supervisor diagnostic' : 'Local process diagnostic';
+        await route.fulfill({ json: { output } });
+      });
+      await page.goto(`${local.baseUrl}/app/fleet`, { waitUntil: 'networkidle' });
+      await page.getByRole('button', { name: 'Logs', exact: true }).click();
+      const modal = page.getByRole('dialog', { name: `Logs — ${instance.id}` });
+      const source = modal.getByRole('combobox', { name: 'Log source' });
+      await source.waitFor({ timeout: 3000 });
+      await modal.getByText('Local process diagnostic', { exact: true }).waitFor();
+      await source.selectOption({ label: 'OpenAI tunnel supervisor' });
+      await modal.getByText('Retained supervisor diagnostic', { exact: true }).waitFor();
+      await modal.getByRole('button', { name: 'Refresh' }).click();
+      await vi.waitFor(() => expect(calls).toHaveLength(3));
+      await source.selectOption({ label: 'Local Fleet process' });
+      await modal.getByText('Local process diagnostic', { exact: true }).waitFor();
+      const refreshFinished = page.waitForEvent('requestfinished', request =>
+        new URL(request.url()).pathname.endsWith('/openai-tunnel/logs'));
+      releaseRefresh();
+      await refreshFinished;
+      expect(await modal.locator('pre').textContent()).toBe('Local process diagnostic');
+      expect(calls).toEqual(['logs', 'openai-tunnel/logs', 'openai-tunnel/logs', 'logs']
+        .map(path => `/fleet/${instance.id}/${path}`));
+    } finally {
+      releaseRefresh();
+      await context.close();
+      local.server.closeAllConnections();
+      await new Promise<void>(resolve => local.server.close(() => resolve()));
+      rmSync(local.root, { recursive: true, force: true });
+    }
+  });
+
   it('shows retry and disables startup while a Fleet OpenAI supervisor stop is unverified', { timeout: 30_000 }, async () => {
     const local = await startHarness();
     let alive = true;

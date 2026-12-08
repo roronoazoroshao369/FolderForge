@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -998,6 +999,99 @@ describe("OpenAI Secure MCP Tunnel CLI", () => {
       }
     },
   );
+
+  it.each(["file", "env"])("rejects malformed runtime keys from %s before starting MCP", async (source) => {
+    const root = mkdtempSync(join(tmpdir(), "folderforge-openai-key-validation-"));
+    try {
+      const project = join(root, "project");
+      mkdirSync(project);
+      const client = fakeTunnelClient(root);
+      const keyPath = join(root, "runtime.key");
+      const malformed = "fixture.invalid.runtime.key";
+      writeFileSync(keyPath, malformed, { mode: 0o600 });
+      const result = await executeOpenAiTunnelCli(
+        [
+          "connect", "--openai-tunnel", "--project", project,
+          "--tunnel-id", TUNNEL_ID, "--tunnel-client", client,
+          "--dry-run", "--no-open",
+          ...(source === "file" ? ["--api-key-file", keyPath] : ["--api-key-env", "FF_TEST_RUNTIME_KEY"]),
+        ],
+        { env: { PATH: "", FF_TEST_RUNTIME_KEY: malformed }, homeDir: root, stdoutIsTty: false },
+      );
+      expect(result.exitCode).toBe(1);
+      expect(result.output).toContain("OPENAI_RUNTIME_KEY_MALFORMED");
+      expect(result.output).not.toContain(malformed);
+      expect(result.output).not.toContain("launch plan is valid");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["file", "env"])("matches the official file/env whitespace contract (%s)", async (source) => {
+    const root = mkdtempSync(join(tmpdir(), "folderforge-openai-key-whitespace-"));
+    try {
+      const project = join(root, "project");
+      mkdirSync(project);
+      const client = fakeTunnelClient(root);
+      const keyPath = join(root, "runtime.key");
+      const value = "\u0085fixture-runtime-key\r\n";
+      writeFileSync(keyPath, value, { mode: 0o600 });
+      const result = await executeOpenAiTunnelCli(
+        [
+          "connect", "--openai-tunnel", "--project", project,
+          "--tunnel-id", TUNNEL_ID, "--tunnel-client", client,
+          "--dry-run", "--no-open",
+          ...(source === "file" ? ["--api-key-file", keyPath] : ["--api-key-env", "FF_TEST_RUNTIME_KEY"]),
+        ],
+        { env: { PATH: "", FF_TEST_RUNTIME_KEY: value }, homeDir: root, stdoutIsTty: false },
+      );
+      expect(result.exitCode).toBe(source === "file" ? 0 : 1);
+      expect(result.output).toContain(source === "file" ? "launch plan is valid" : "OPENAI_RUNTIME_KEY_MALFORMED");
+      expect(result.output).not.toContain("fixture-runtime-key");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+
+  it.each([
+    ["saved env", true, false], ["saved file", true, false],
+    ["empty control-plane", true, false],
+    ["default control-plane", true, false], ["default OpenAI", true, false],
+    ["missing saved env", false, true], ["missing saved file", false, true],
+  ] as const)("validates the selected %s credential", async (source, malformed, fallback) => {
+    const project = realpathSync(mkdtempSync(join(tmpdir(), "ff-selected-tunnel-key-")));
+    try {
+      const client = fakeTunnelClient(project);
+      const env: NodeJS.ProcessEnv = { PATH: "", OPENAI_API_KEY: "valid_fixture" };
+      const path = join(project, "key.txt");
+      const bad = "\uFEFFfixture-key";
+      if (source.endsWith("env") || source.endsWith("file")) {
+        const apiKeyRef = source.endsWith("env") ? "env:FF_FIXTURE_RUNTIME_KEY" : `file:${path}`;
+        writeOpenAiTunnelReceipt(join(project, ".folderforge", "openai-tunnel.json"), {
+          ...receipt(project), apiKeyRef,
+        });
+        if (!fallback && source.endsWith("env")) env.FF_FIXTURE_RUNTIME_KEY = bad;
+        if (!fallback && source.endsWith("file")) writeFileSync(path, bad, { mode: 0o600 });
+      } else if (source === "empty control-plane") {
+        env.CONTROL_PLANE_API_KEY = "";
+      } else if (source === "default control-plane") {
+        env.CONTROL_PLANE_API_KEY = bad;
+      } else {
+        env.OPENAI_API_KEY = bad;
+      }
+      const result = await executeOpenAiTunnelCli([
+        "connect", "--openai-tunnel", "--project", project, "--tunnel-id", TUNNEL_ID,
+        "--tunnel-client", client, "--dry-run", "--no-open",
+      ], { env, homeDir: project, stdoutIsTty: false });
+      expect(result.exitCode).toBe(malformed ? 1 : 0);
+      const invalidReason = source === "empty control-plane" ? "OPENAI_RUNTIME_KEY_MISSING" : "OPENAI_RUNTIME_KEY_MALFORMED";
+      expect(result.output).toContain(malformed ? invalidReason : "launch plan is valid");
+      expect(result.output).not.toContain(bad);
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
 
   it("rejects an incompatible tunnel-client before launch", async () => {
     const root = mkdtempSync(
