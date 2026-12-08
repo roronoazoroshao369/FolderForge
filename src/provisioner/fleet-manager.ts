@@ -45,6 +45,8 @@ import type { TrustedHostConsentService, WorkspaceGrantContext } from '../operat
 import type { FleetProfileTuple } from '../operator/trusted-host-scope.js';
 import { fileURLToPath } from 'node:url';
 import { processCommandLine, terminatePidTree } from '../core/process-tree.js';
+import { redactSensitiveText } from '../chatgpt/lifecycle.js';
+import { SecretPolicy } from '../policy/secret-policy.js';
 import { logger } from '../core/logger.js';
 
 const RESTART_STOP_UNVERIFIED = 'FLEET_PROFILE_STOP_UNVERIFIED_AFTER_RESTART';
@@ -171,6 +173,7 @@ export interface FleetManagerOptions {
   authorizeManaged?: FleetAuthorizeManaged;
   stopSession?: FleetSessionStopper;
   readSession?: FleetLogReader;
+  peekTunnelSession?: FleetLogReader;
   probe?: FleetHealthProbe;
   isAlive?: FleetPidAlive;
   onExit?: FleetExitSubscribe;
@@ -275,13 +278,29 @@ function cloneInstance(instance: FleetInstance): FleetInstance {
 export function publicFleetInstance(instance: FleetInstance): FleetInstance {
   const publicInstance = { ...instance };
   delete publicInstance.allowCriticalInDanger;
-  if (!instance.openAiTunnel?.apiKey && !instance.openAiTunnel?.apiKeyFile) {
+  if (!instance.openAiTunnel) {
     return publicInstance;
   }
   const publicTunnel = { ...instance.openAiTunnel };
   delete publicTunnel.apiKey;
   delete publicTunnel.apiKeyFile;
   return { ...publicInstance, openAiTunnel: publicTunnel };
+}
+
+function tunnelCrashMessage(output: string, port: number): string {
+  const busy = `Port ${port} is already in use by a process this control plane does not manage. Free the port (or assign another) and start the tunnel again.`;
+  if (EADDRINUSE_RE.test(output) || output === busy) return busy;
+  const reasons = [
+    'control plane API key is malformed',
+    'No runtime API key found. Export CONTROL_PLANE_API_KEY or use --api-key-file.',
+    'tunnel-client exited before readiness',
+  ];
+  const reason = reasons.find(message => output.includes(message)) ??
+    (/tunnel-client exited unexpectedly with code 1\b/.test(output)
+      ? 'tunnel-client exited unexpectedly with code 1' : undefined);
+  return reason
+    ? `OpenAI tunnel supervisor exited unexpectedly: ${reason}`
+    : 'OpenAI tunnel supervisor exited unexpectedly.';
 }
 
 function normalizeUrl(value: string, label: string): string {
@@ -443,6 +462,7 @@ export class FleetManager {
   private readonly managedAuthorities = new Map<string, FleetIpcAuthority>();
   private readonly stopFn: FleetSessionStopper | undefined;
   private readonly readFn: FleetLogReader | undefined;
+  private readonly readTunnelFn: FleetLogReader | undefined;
   private readonly probeFn: FleetHealthProbe;
   private readonly isAliveFn: FleetPidAlive;
   private readonly onExitFn: FleetExitSubscribe | undefined;
@@ -476,6 +496,7 @@ export class FleetManager {
     this.authorizeManagedFn = options.authorizeManaged;
     this.stopFn = options.stopSession;
     this.readFn = options.readSession;
+    this.readTunnelFn = options.peekTunnelSession ?? options.readSession;
     this.probeFn = options.probe ?? defaultEndpointProbe;
     this.isAliveFn = options.isAlive ?? defaultPidAlive;
     this.onExitFn = options.onExit;
@@ -1523,9 +1544,14 @@ export class FleetManager {
 
   openAiTunnelLogs(id: string): string {
     const record = this.mutable(id);
-    const sessionId = record.openAiTunnel?.sessionId;
-    if (!sessionId || !this.readFn) return '';
-    return this.readFn(sessionId);
+    const tunnel = record.openAiTunnel;
+    if (!tunnel) return '';
+    if (!tunnel.sessionId) {
+      if (tunnel.state !== 'failed' || !tunnel.lastError) return '';
+      const diagnosis = tunnelCrashMessage(tunnel.lastError, record.port);
+      return diagnosis === tunnel.lastError ? diagnosis : '';
+    }
+    return this.safeTunnelOutput(tunnel, this.readExitOutput(tunnel.sessionId));
   }
 
   assertDestroyable(id: string): void {
@@ -1835,19 +1861,29 @@ export class FleetManager {
     }
     if (tunnel.state !== 'running') return;
     tunnel.state = 'failed';
-    const portBusy = this.exitLogMatches(sessionId, EADDRINUSE_RE);
-    const fatalReason = portBusy ? undefined : this.exitFatalReason(sessionId);
-    tunnel.lastError = portBusy
-      ? `Port ${record.port} is already in use by a process this control plane does not manage. Free the port (or assign another) and start the tunnel again.`
-      : fatalReason
-        ? `OpenAI tunnel supervisor exited unexpectedly: ${fatalReason}`
-        : 'OpenAI tunnel supervisor exited unexpectedly.';
+    // Never copy arbitrary child output into fleet.json or public status.
+    tunnel.lastError = tunnelCrashMessage(this.readExitOutput(sessionId), record.port);
     delete tunnel.sessionId;
     delete tunnel.pid;
     delete tunnel.leaseId;
     tunnel.updatedAt = new Date(this.now()).toISOString();
     this.touch(record);
     this.persist();
+  }
+
+  private readExitOutput(sessionId: string): string {
+    try {
+      return this.readTunnelFn?.(sessionId) ?? '';
+    } catch {
+      return '';
+    }
+  }
+
+  private safeTunnelOutput(tunnel: FleetOpenAiTunnel, output: string): string {
+    for (const key of [tunnel.apiKey, process.env[tunnel.apiKeyEnv]]) {
+      if (key) output = output.split(key).join('[REDACTED]');
+    }
+    return new SecretPolicy().redact(redactSensitiveText(output));
   }
 
   /** True when the session's buffered output matches the pattern (EADDRINUSE). */

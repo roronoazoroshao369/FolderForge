@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
+import { stoppedFleetPorts, withLoopbackListener } from '../fixtures/fleet-ports.js';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -124,13 +125,14 @@ describe('dashboard fleet endpoints', () => {
     const token = 'dashboard-reloaded-delete-token';
     let id = '';
     let otherId = '';
+    const [firstPort, secondPort] = await stoppedFleetPorts();
     const harness = await startHarness(false, token, root => {
       const project = join(root, 'reloaded-project');
       mkdirSync(project);
       writeFileSync(join(project, 'keep.txt'), 'source');
       const boot = new FleetManager(root);
-      id = boot.create({ projectPath: project }).instance.id;
-      otherId = boot.create({ projectPath: root }).instance.id;
+      id = boot.create({ projectPath: project, port: firstPort }).instance.id;
+      otherId = boot.create({ projectPath: root, port: secondPort }).instance.id;
       const path = join(root, '.folderforge', 'fleet.json');
       const raw = JSON.parse(readFileSync(path, 'utf8'));
       delete raw.instances[0].authMode;
@@ -157,8 +159,9 @@ describe('dashboard fleet endpoints', () => {
     mkdirSync(project);
     const marker = join(project, 'keep.txt');
     writeFileSync(marker, 'keep project source');
-    const first = harness.container.fleet.create({ projectPath: project }).instance;
-    const second = harness.container.fleet.create({ projectPath: harness.root }).instance;
+    const [firstPort, secondPort] = await stoppedFleetPorts();
+    const first = harness.container.fleet.create({ projectPath: project, port: firstPort }).instance;
+    const second = harness.container.fleet.create({ projectPath: harness.root, port: secondPort }).instance;
     const request = (body: unknown, origin = harness.baseUrl, authorization = `Bearer ${token}`) =>
       fetch(`${harness.baseUrl}/fleet/${first.id}/delete`, {
         method: 'POST',
@@ -192,8 +195,9 @@ describe('dashboard fleet endpoints', () => {
     mkdirSync(project);
     const marker = join(project, 'keep.txt');
     writeFileSync(marker, 'keep project source');
-    const first = harness.container.fleet.create({ projectPath: project }).instance;
-    const second = harness.container.fleet.create({ projectPath: harness.root }).instance;
+    const [firstPort, secondPort] = await stoppedFleetPorts();
+    const first = harness.container.fleet.create({ projectPath: project, port: firstPort }).instance;
+    const second = harness.container.fleet.create({ projectPath: harness.root, port: secondPort }).instance;
     const ids = [first.id, second.id];
     const credentialFile = join(harness.root, '.folderforge', 'fleet', `${first.id}.openai-key`);
     writeFileSync(credentialFile, 'fixture-key', { mode: 0o600 });
@@ -223,8 +227,9 @@ describe('dashboard fleet endpoints', () => {
     harnesses.push(harness);
     const project = join(harness.root, 'project');
     mkdirSync(project);
-    const first = harness.container.fleet.create({ projectPath: project }).instance;
-    const second = harness.container.fleet.create({ projectPath: harness.root }).instance;
+    const [firstPort, secondPort] = await stoppedFleetPorts();
+    const first = harness.container.fleet.create({ projectPath: project, port: firstPort }).instance;
+    const second = harness.container.fleet.create({ projectPath: harness.root, port: secondPort }).instance;
     const request = () => fetch(`${harness.baseUrl}/fleet/delete-all`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, origin: harness.baseUrl },
@@ -247,6 +252,27 @@ describe('dashboard fleet endpoints', () => {
     });
     expect(harness.container.fleet.get(second.id).id).toBe(second.id);
     expect(existsSync(join(harness.root, '.folderforge', 'fleet', `${second.id}.yaml`))).toBe(true);
+  });
+
+  it('retains a stopped Fleet while another listener owns its loopback port', async () => {
+    const token = 'dashboard-busy-port-fixture';
+    const harness = await startHarness(false, token);
+    harnesses.push(harness);
+    await withLoopbackListener(async port => {
+      const { instance } = harness.container.fleet.create({ projectPath: harness.root, port });
+      const response = await fetch(`${harness.baseUrl}/fleet/delete-all`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, origin: harness.baseUrl },
+        body: JSON.stringify({ ids: [instance.id], confirmation: 'DELETE ALL FLEETS' }),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        ok: false, deleted: [], remaining: [instance.id],
+        failed: [{ id: instance.id, error: 'Fleet listener or managed process may still be active; Fleet retained.' }],
+      });
+      expect(harness.container.fleet.get(instance.id).state).toBe('stopped');
+      expect(existsSync(join(harness.root, '.folderforge', 'fleet', `${instance.id}.yaml`))).toBe(true);
+    });
   });
 
   it('does not accept agent stop-first requests or delete a Fleet with unverified exposure', async () => {
