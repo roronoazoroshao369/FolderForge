@@ -33,7 +33,7 @@ export interface WorkspaceRootHandle {
   readDirectLeaf(name: string): Buffer;
   /** Read a lexical relative path through held directory identities. */
   readRelativeLeaf(path: string): Buffer;
-  /** Prepare a lexical regular leaf for an identity-bound text edit or exclusive creation. */
+  /** Prepare a single-link regular leaf for an identity-bound text edit or exclusive creation. */
   prepareRelativeLeafEdit(path: string, allowCreation?: boolean): { before: string; commit(after: string, markStarted: () => void): void };
   /** Pin a regular source, including its version, through the final authority check. */
   prepareRegularCopySource(path: string): WorkspaceRegularCopySource;
@@ -148,9 +148,8 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
   // caller revalidation after its async broker await, a new read, or close.
   const directories: { fd: number; name: string; stat: BigIntStats }[] = [];
   let editLeaf: { fd: number; name: string; stat: BigIntStats } | undefined;
-  // Copy uses the same held leaf identity, with stricter single-link and
-  // version assertions. During a destination write there is no stable expected
-  // version; the completed version is pinned again for final delivery checks.
+  // Copy also tracks the held leaf's version. The version changes during a
+  // destination write and is pinned again for final delivery checks.
   let copyPrepared = false;
   let deleteCompleted = false;
   let copyLeafExpected: BigIntStats | undefined;
@@ -217,7 +216,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
             fingerprint(attached) !== fingerprint(editLeaf.stat) || fingerprint(held) !== fingerprint(editLeaf.stat)) {
           throw new Error('WORKSPACE_ROOT_ATTACHMENT_CHANGED');
         }
-        if (copyPrepared && (attached.nlink !== 1n || held.nlink !== 1n)) {
+        if (attached.nlink !== 1n || held.nlink !== 1n) {
           throw new Error('WORKSPACE_ROOT_UNSAFE_LEAF');
         }
       } catch {
@@ -383,7 +382,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
         try {
           markStarted();
           const stat = fstatSync(fd, { bigint: true });
-          if (!stat.isFile() || stat.dev !== rootStat.dev) throw new Error('WORKSPACE_ROOT_UNSAFE_LEAF');
+          assertSingleLinkRegularLeaf(stat, rootStat);
           editLeaf = { fd, name, stat };
         } catch (error) {
           closeSync(fd);
@@ -414,7 +413,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
     let stat: BigIntStats;
     try {
       stat = fstatSync(fd, { bigint: true });
-      if (!stat.isFile() || stat.dev !== rootStat.dev) throw new Error('WORKSPACE_ROOT_UNSAFE_LEAF');
+      assertSingleLinkRegularLeaf(stat, rootStat);
     } catch (error) {
       closeSync(fd);
       throw error;
@@ -424,9 +423,10 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
     // As with the previous pathname edit, no new input-size cap is imposed.
     // Use the verified regular inode, never a caller-controlled leaf path.
     const checkVersion = (current: BigIntStats): void => {
-      if (!current.isFile() || fingerprint(current) !== fingerprint(stat)) {
+      if (fingerprint(current) !== fingerprint(stat)) {
         throw new Error('WORKSPACE_ROOT_ATTACHMENT_CHANGED');
       }
+      assertSingleLinkRegularLeaf(current, rootStat);
       if (current.size !== stat.size || current.mtimeNs !== stat.mtimeNs || current.ctimeNs !== stat.ctimeNs) {
         throw new Error('WORKSPACE_ROOT_EDIT_CONTEXT_CHANGED');
       }
@@ -457,6 +457,8 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
           committed = true;
           markStarted();
           ftruncateSync(writeFd, 0);
+          // Check the link count again before writing. A concurrent link can still race the syscall.
+          verifyCurrent();
           writeFileSync(writeFd, after, 'utf8');
           verifyCurrent();
         } finally {
@@ -470,7 +472,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
     if (editLeaf || pendingCreate || copyPrepared) throw new Error('WORKSPACE_ROOT_EDIT_ALREADY_PREPARED');
   }
 
-  function assertRegularCopyLeaf(stat: BigIntStats, rootStat: BigIntStats): void {
+  function assertSingleLinkRegularLeaf(stat: BigIntStats, rootStat: BigIntStats): void {
     if (!stat.isFile() || stat.dev !== rootStat.dev || stat.nlink !== 1n) throw new Error('WORKSPACE_ROOT_UNSAFE_LEAF');
   }
 
@@ -497,7 +499,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
     try {
       if (!overwrite) throw new Error('WORKSPACE_ROOT_COPY_DESTINATION_EXISTS: Destination exists. Pass overwrite=true to replace.');
       stat = fstatSync(fd, { bigint: true });
-      assertRegularCopyLeaf(stat, rootStat);
+      assertSingleLinkRegularLeaf(stat, rootStat);
     } catch (error) {
       closeSync(fd);
       throw error;
@@ -579,7 +581,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
               verifySource();
               verifyCurrent();
               const narrowed = fstatSync(dataFd, { bigint: true });
-              assertRegularCopyLeaf(narrowed, rootStat);
+              assertSingleLinkRegularLeaf(narrowed, rootStat);
               if (fingerprint(narrowed) !== fingerprint(destinationStat) || narrowed.size !== destinationStat.size ||
                   narrowed.mtimeNs !== destinationStat.mtimeNs || (narrowed.mode & 0o7777n) !== transferMode) {
                 throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
@@ -592,7 +594,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
               markStarted();
               pendingCreate = undefined;
               const stat = fstatSync(dataFd, { bigint: true });
-              assertRegularCopyLeaf(stat, rootStat);
+              assertSingleLinkRegularLeaf(stat, rootStat);
               editLeaf = { fd: dataFd, name, stat };
               retainDataFd = true;
               verifyCurrent();
@@ -623,7 +625,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
             if (finalStat.size !== sourceState.stat.size || (finalStat.mode & 0o7777n) !== (sourceState.stat.mode & 0o777n)) {
               throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
             }
-            assertRegularCopyLeaf(finalStat, rootStat);
+            assertSingleLinkRegularLeaf(finalStat, rootStat);
             copyLeafExpected = finalStat;
             verifySource();
             verifyCurrent();

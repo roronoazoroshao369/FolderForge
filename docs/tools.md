@@ -76,6 +76,15 @@ x64/arm64 copy supports regular files under existing parent directories.
 and skips anything the path
 policy denies, so secrets, `node_modules`, and `.git` internals never leak.
 
+On managed Linux x64/arm64, `file_write`, `file_edit_block` and `file_patch`
+require a regular file on the same device as the workspace root with exactly one
+hard link. These tools reject an existing file with multiple hard links before
+reading its contents for an edit or diff. `file_write` and `file_patch` without
+`oldText` can create a missing file exclusively and verify its link count before
+writing. If a check fails after creation or modification may have begun, the
+result is `outcome_uncertain` and contains no diff. Inspect the affected path
+before deciding whether to retry.
+
 ### Search
 `search_files`, `search_text`, `search_ast` - glob, content, and structural
 declaration search honoring denied globs and ignore files. `search_ast` finds
