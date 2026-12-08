@@ -213,6 +213,25 @@ describe('adaptive surface — tool_manifest (unit)', () => {
     expect(unnamed.ok).toBe(false);
   });
 
+  it('reports only routes available on the selected surface', async () => {
+    const registry = new ToolRegistry(fakeContainer() as never);
+    registry.register(stubTool('file_read', 'file'));
+    registry.register(stubTool('artifact_get', 'artifact'));
+    registry.registerAll(buildGatewayTools(registry));
+    registry.setActive(resolveActiveTools(registry, { preset: 'adaptive', disabled: ['call_runtime_tool'] }));
+
+    const batch = await registry.call('tool_manifest', { names: ['file_read', 'artifact_get', 'call_runtime_tool'] });
+    expect(batch.data).toMatchObject({ manifests: [
+      expect.objectContaining({ name: 'file_read', availability: 'direct' }),
+      { name: 'artifact_get', availability: 'unavailable' },
+      { name: 'call_runtime_tool', availability: 'unavailable' },
+    ] });
+
+    registry.setActive(resolveActiveTools(registry, { preset: 'adaptive', disabled: ['tool_manifest'] }));
+    const self = await registry.call('tool_manifest', { name: 'tool_manifest' });
+    expect(self.data).toEqual({ name: 'tool_manifest', availability: 'unavailable' });
+  });
+
   it('describes more than 50 distinct tools in one request without exposing admin metadata', async () => {
     const registry = new ToolRegistry(fakeContainer() as never);
     const names = Array.from({ length: 65 }, (_, i) => 'extra_tool_' + i);

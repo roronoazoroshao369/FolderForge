@@ -1433,17 +1433,7 @@ export function readConnectionReceipt(path: string): ChatGptConnectionReceipt {
   // Both supported receipt versions could persist handshake PASS from a shared
   // audit tool-call attempt. Never adopt it (or a cached traffic snapshot) as
   // live evidence on read; status refresh must re-observe the current runtime.
-  clearRuntimeActivity(value);
-  if (value.status === "connected") value.status = "configured";
-  if (value.lifecycle?.stage === "CONNECTED") {
-    value.lifecycle.stage =
-      value.checks.chatgptClient === "pass"
-        ? "CHATGPT_CLIENT_DETECTED"
-        : "WAITING_FOR_CHATGPT_CLIENT";
-  }
-  // The snapshot is derived presentation. Discard it rather than interpreting
-  // ambiguous historical timeline fields; retain canonical diagnostics/errors.
-  delete value.lifecycleSnapshot;
+  invalidateCachedRuntimeEvidence(value);
   return value;
 }
 
@@ -2019,14 +2009,27 @@ function clearRuntimeActivity(receipt: ChatGptConnectionReceipt): void {
   }
 }
 
+function invalidateCachedRuntimeEvidence(receipt: ChatGptConnectionReceipt): void {
+  clearRuntimeActivity(receipt);
+  if (receipt.status === "connected") receipt.status = "configured";
+  if (receipt.lifecycle?.stage === "CONNECTED") {
+    receipt.lifecycle.stage =
+      receipt.checks.chatgptClient === "pass"
+        ? "CHATGPT_CLIENT_DETECTED"
+        : "WAITING_FOR_CHATGPT_CLIENT";
+  }
+  // The snapshot is derived presentation. Discard it rather than interpreting
+  // ambiguous historical timeline fields; retain canonical diagnostics/errors.
+  delete receipt.lifecycleSnapshot;
+}
+
 export function beginChatGptRuntimeEvidence(
   receipt: ChatGptConnectionReceipt,
   serverPid: number,
   startedAt = new Date().toISOString(),
 ): void {
   receipt.runtimeEvidence = { serverPid, startedAt };
-  clearRuntimeActivity(receipt);
-  delete receipt.lifecycleSnapshot;
+  invalidateCachedRuntimeEvidence(receipt);
 }
 
 function hasCurrentRuntimeEvidence(receipt: ChatGptConnectionReceipt): boolean {

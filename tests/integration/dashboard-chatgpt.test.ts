@@ -365,8 +365,12 @@ describe("ChatGPT dashboard lifecycle", () => {
       evidence: "previous executor connection",
       autoRepair: false,
     }];
+    receipt.status = "connected";
+    receipt.lifecycle!.stage = "CONNECTED";
     const originalLifecycleSession = receipt.lifecycle!.sessionId;
     beginChatGptRuntimeEvidence(receipt, process.pid, prior.ts);
+    expect(receipt.status).toBe("configured");
+    expect(receipt.lifecycle!.stage).toBe("CHATGPT_CLIENT_DETECTED");
     expect(receipt.checks.tokenValidation).toBe("pending_user_login");
     expect(receipt.lifecycle!.sessionId).toBe(originalLifecycleSession);
     // Even stale passing fields on disk cannot override the runtime epoch.
