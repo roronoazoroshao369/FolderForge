@@ -7,6 +7,7 @@ import {
   constants,
   copyFileSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -33,6 +34,7 @@ import {
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import * as tar from "tar";
+import { assertOpenAiRuntimeKey, assertOpenAiRuntimeKeyFile } from "../core/openai-runtime-key.js";
 import { redactSensitiveText } from "./lifecycle.js";
 import {
   executeChatGptCli,
@@ -827,6 +829,19 @@ async function resolveTunnelAuth(
   };
 }
 
+function validateRuntimeKeyFile(path: string, platform: NodeJS.Platform): void {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || (platform !== "win32" && (stat.mode & 0o077) !== 0)) {
+      throw new Error("--api-key-file must be a private regular file");
+    }
+    assertOpenAiRuntimeKeyFile(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function resolveApiKeyRef(
   options: OpenAiTunnelOptions,
   previous: OpenAiTunnelReceipt | undefined,
@@ -839,11 +854,12 @@ function resolveApiKeyRef(
         "--api-key-env must be a valid environment variable name",
       );
     }
-    if (!env[options.apiKeyEnv]?.trim()) {
+    if (!env[options.apiKeyEnv]) {
       throw new Error(
         `Environment variable ${options.apiKeyEnv} is empty or unset`,
       );
     }
+    assertOpenAiRuntimeKey(env[options.apiKeyEnv]!);
     return `env:${options.apiKeyEnv}`;
   }
   if (options.apiKeyFile) {
@@ -857,14 +873,17 @@ function resolveApiKeyRef(
         `API key file permissions are too broad; run chmod 600 ${path}`,
       );
     }
+    validateRuntimeKeyFile(path, platform);
     return `file:${path}`;
   }
 
   if (previous?.apiKeyRef) {
     if (previous.apiKeyRef.startsWith("env:")) {
       const name = previous.apiKeyRef.slice(4);
-      if (ENV_NAME_PATTERN.test(name) && env[name]?.trim())
+      if (ENV_NAME_PATTERN.test(name) && env[name]) {
+        assertOpenAiRuntimeKey(env[name]!);
         return previous.apiKeyRef;
+      }
     } else if (previous.apiKeyRef.startsWith("file:")) {
       const path = previous.apiKeyRef.slice(5);
       if (existsSync(path)) {
@@ -874,14 +893,20 @@ function resolveApiKeyRef(
           stat.size > 0 &&
           (platform === "win32" || (stat.mode & 0o077) === 0)
         ) {
+          validateRuntimeKeyFile(path, platform);
           return previous.apiKeyRef;
         }
       }
     }
   }
 
-  if (env.CONTROL_PLANE_API_KEY?.trim()) return "env:CONTROL_PLANE_API_KEY";
-  if (env.OPENAI_API_KEY?.trim()) return "env:OPENAI_API_KEY";
+  // Upstream LookupEnv selects an explicitly empty default and reports a missing key.
+  for (const name of ["CONTROL_PLANE_API_KEY", "OPENAI_API_KEY"]) {
+    if (env[name] !== undefined) {
+      assertOpenAiRuntimeKey(env[name]);
+      return `env:${name}`;
+    }
+  }
   throw new Error(
     `No runtime API key found. Export CONTROL_PLANE_API_KEY or use --api-key-file. Create one at ${RUNTIME_KEYS_URL}`,
   );

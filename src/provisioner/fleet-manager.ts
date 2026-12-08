@@ -25,12 +25,15 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
-  chmodSync,
+  closeSync,
+  fchmodSync,
+  openSync,
   existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -47,6 +50,7 @@ import { fileURLToPath } from 'node:url';
 import { processCommandLine, terminatePidTree } from '../core/process-tree.js';
 import { redactSensitiveText } from '../chatgpt/lifecycle.js';
 import { SecretPolicy } from '../policy/secret-policy.js';
+import { assertOpenAiRuntimeKey, normalizeOpenAiRuntimeFileKey } from '../core/openai-runtime-key.js';
 import { logger } from '../core/logger.js';
 
 const RESTART_STOP_UNVERIFIED = 'FLEET_PROFILE_STOP_UNVERIFIED_AFTER_RESTART';
@@ -1367,8 +1371,14 @@ export class FleetManager {
     // A key pasted in Mission Control (stored on the record; fleet.json is
     // written 0600) satisfies the check when the env var itself was not
     // exported. Pasting again replaces the stored copy.
-    const apiKey = input.apiKey?.trim() || record.openAiTunnel?.apiKey;
-    if (!process.env[apiKeyEnv] && !apiKey) {
+    const pastedKey = input.apiKey === undefined ? undefined : normalizeOpenAiRuntimeFileKey(input.apiKey);
+    const savedKey = record.openAiTunnel?.apiKey;
+    const apiKey = pastedKey || (savedKey && normalizeOpenAiRuntimeFileKey(savedKey));
+    const envKey = process.env[apiKeyEnv];
+    if (input.apiKey && pastedKey !== undefined) assertOpenAiRuntimeKey(pastedKey);
+    if (envKey) assertOpenAiRuntimeKey(envKey);
+    else if (apiKey) assertOpenAiRuntimeKey(apiKey);
+    if (!envKey && !apiKey) {
       throw new Error(
         `Environment variable ${apiKeyEnv} is not set in the Mission Control process and no key is saved. Restart control with that variable exported, or paste the key in the OpenAI tunnel dialog.`,
       );
@@ -1377,21 +1387,47 @@ export class FleetManager {
     // Reap a fingerprint-verified orphan supervisor from a previous plane life
     // before minting the new tunnel record (the fingerprint needs the old one).
     this.reapTunnelOrphan(record);
+    const previousTunnel = record.openAiTunnel;
+    const previousUpdatedAt = record.updatedAt;
     const oauth = input.oauth ?? record.authMode === 'oauth';
     const leaseId = `lse_${randomUUID().slice(0, 12)}`;
     const timestamp = new Date(this.now()).toISOString();
+    const stagedKey = !envKey && apiKey ? this.stageOpenAiTunnelKeyFile(record.id, apiKey) : undefined;
     record.openAiTunnel = {
       tunnelId,
       apiKeyEnv,
       ...(apiKey ? { apiKey } : {}),
+      ...(stagedKey ? { apiKeyFile: stagedKey.file } : {}),
       oauth,
       state: 'starting',
       leaseId,
       updatedAt: timestamp,
     };
-    delete record.openAiTunnel.lastError;
-    this.touch(record);
-    this.persist();
+    record.updatedAt = timestamp;
+    const intent = record.openAiTunnel;
+    let persisted = false;
+    try {
+      this.persist();
+      persisted = true;
+      if (stagedKey) renameSync(stagedKey.temporary, stagedKey.file);
+    } catch (error) {
+      // The supervisor has not spawned. Preserve the old key inode and restore
+      // only this record, using the same guarded inventory writer as startup.
+      if (previousTunnel) record.openAiTunnel = previousTunnel;
+      else delete record.openAiTunnel;
+      record.updatedAt = previousUpdatedAt;
+      try {
+        if (persisted) this.persist();
+      } catch (rollbackError) {
+        // Disk still has the start intent; keep the same fence in memory.
+        record.openAiTunnel = intent;
+        record.updatedAt = timestamp;
+        throw rollbackError;
+      } finally {
+        if (stagedKey) rmSync(stagedKey.temporary, { force: true });
+      }
+      throw error;
+    }
 
     try {
       // A stored key is delivered through a per-instance 0600 key file the
@@ -1400,14 +1436,6 @@ export class FleetManager {
       // supervisor's whole lifetime. An exported env var always wins over
       // the stored copy (then no file is written).
       const env: Record<string, string> = { FOLDERFORGE_LEASE_ID: leaseId };
-      if (record.openAiTunnel.apiKey && !process.env[record.openAiTunnel.apiKeyEnv]) {
-        record.openAiTunnel.apiKeyFile = this.writeOpenAiTunnelKeyFile(
-          record.id,
-          record.openAiTunnel.apiKey,
-        );
-      } else {
-        delete record.openAiTunnel.apiKeyFile;
-      }
       const session = this.spawnFn!(
         this.openAiTunnelCommand(record, record.openAiTunnel),
         record.projectPath,
@@ -2174,18 +2202,29 @@ export class FleetManager {
    * supervisor reads once at startup via --api-key-file. The content is the
    * raw key (no trailing newline); a pre-existing symlink is never followed.
    */
-  private writeOpenAiTunnelKeyFile(id: string, apiKey: string): string {
+  private stageOpenAiTunnelKeyFile(id: string, apiKey: string): { file: string; temporary: string } {
     const file = this.openAiTunnelKeyPathFor(id);
     try {
-      if (lstatSync(file).isSymbolicLink()) {
-        throw new Error(`Refusing to write the OpenAI tunnel key over a symlink: ${file}`);
+      if (!lstatSync(file).isFile()) {
+        throw new Error('Refusing to replace a non-regular OpenAI tunnel key file (including a symlink).');
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
-    writeFileSync(file, apiKey, 'utf8');
-    chmodSync(file, 0o600);
-    return file;
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    const fd = openSync(temporary, 'wx', 0o600);
+    try {
+      try {
+        writeFileSync(fd, apiKey, 'utf8');
+        fchmodSync(fd, 0o600);
+      } finally {
+        closeSync(fd);
+      }
+    } catch (error) {
+      unlinkSync(temporary);
+      throw error;
+    }
+    return { file, temporary };
   }
 
   private touch(record: FleetInstance): void {

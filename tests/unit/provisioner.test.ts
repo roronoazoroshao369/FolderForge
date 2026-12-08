@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1175,6 +1175,123 @@ describe('FleetManager', () => {
         apiKeyEnv: 'FOLDERFORGE_DEFINITELY_MISSING_KEY',
       }),
     ).toThrow(/not set in the Mission Control process/);
+  });
+
+  it('rejects a malformed replacement without spawning or replacing the saved credential', () => {
+    const { root, project } = fixture();
+    const calls: string[] = [];
+    const fleet = new FleetManager(root, { mainJs: HERE, spawn: stubSpawner(calls), stopSession: () => undefined, isAlive: () => false });
+    const { instance } = fleet.create({ projectPath: project });
+    const options = { tunnelId: 'tunnel_0123456789abcdef0123456789abcdef', apiKeyEnv: 'FF_TEST_ABSENT_RUNTIME_KEY' };
+    fleet.startOpenAiTunnel(instance.id, { ...options, apiKey: 'fixture-runtime-key' });
+    fleet.stopOpenAiTunnel(instance.id);
+    const statePath = join(root, '.folderforge', 'fleet.json');
+    const keyPath = join(root, '.folderforge', 'fleet', `${instance.id}.openai-key`);
+    const oldState = readFileSync(statePath);
+    const oldKey = readFileSync(keyPath);
+    const inode = statSync(keyPath).ino;
+    expect(() => fleet.startOpenAiTunnel(instance.id, { ...options, apiKey: 'invalid.key' }))
+      .toThrow(/OPENAI_RUNTIME_KEY_MALFORMED/);
+    vi.stubEnv(options.apiKeyEnv, 'valid-env-fixture');
+    try {
+      expect(() => fleet.startOpenAiTunnel(instance.id, { ...options, apiKey: 'invalid.replacement' }))
+        .toThrow(/OPENAI_RUNTIME_KEY_MALFORMED/);
+      vi.stubEnv(options.apiKeyEnv, 'invalid environment fixture');
+      expect(() => fleet.startOpenAiTunnel(instance.id, options)).toThrow(/OPENAI_RUNTIME_KEY_MALFORMED/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(readFileSync(statePath)).toEqual(oldState);
+    expect(readFileSync(keyPath)).toEqual(oldKey);
+    expect(statSync(keyPath).ino).toBe(inode);
+    expect(calls).toHaveLength(1);
+    expect(fleet.get(instance.id).openAiTunnel?.apiKey).toBe('fixture-runtime-key');
+  });
+
+
+  it('normalizes a legacy saved key and atomically replaces the stale key file', () => {
+    if (process.platform === 'win32') return;
+    const { root, project } = fixture();
+    const fleet = new FleetManager(root, { mainJs: HERE, spawn: stubSpawner([]), stopSession: () => undefined, isAlive: () => false });
+    const { instance } = fleet.create({ projectPath: project });
+    const options = { tunnelId: 'tunnel_0123456789abcdef0123456789abcdef', apiKeyEnv: 'FF_TEST_ABSENT_RUNTIME_KEY' };
+    fleet.startOpenAiTunnel(instance.id, { ...options, apiKey: 'fixture-runtime-key' });
+    fleet.stopOpenAiTunnel(instance.id);
+    const keyPath = join(root, '.folderforge', 'fleet', `${instance.id}.openai-key`);
+    const oldLink = join(root, 'old-key-inode');
+    writeFileSync(keyPath, 'stale-invalid.key');
+    linkSync(keyPath, oldLink);
+    const statePath = join(root, '.folderforge', 'fleet.json');
+    const state = JSON.parse(readFileSync(statePath, 'utf8')) as { instances: Array<{ openAiTunnel: { apiKey: string } }> };
+    state.instances[0]!.openAiTunnel.apiKey = 'fixture-runtime-key\n';
+    writeFileSync(statePath, JSON.stringify(state));
+    const reloaded = new FleetManager(root, { mainJs: HERE, spawn: stubSpawner([]) });
+    reloaded.startOpenAiTunnel(instance.id, options);
+    expect(readFileSync(keyPath, 'utf8')).toBe('fixture-runtime-key');
+    expect(readFileSync(oldLink, 'utf8')).toBe('stale-invalid.key');
+    expect(statSync(keyPath).mode & 0o777).toBe(0o600);
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps the inventory and symlink target intact on key-file preparation failure', () => {
+    const { root, project } = fixture();
+    const calls: string[] = [];
+    const fleet = new FleetManager(root, { mainJs: HERE, spawn: stubSpawner(calls) });
+    const { instance } = fleet.create({ projectPath: project });
+    const statePath = join(root, '.folderforge', 'fleet.json');
+    const before = readFileSync(statePath);
+    const target = join(root, 'untouched');
+    const keyFile = join(root, '.folderforge', 'fleet', `${instance.id}.openai-key`);
+    writeFileSync(target, 'prior fixture data');
+    symlinkSync(target, keyFile);
+    expect(() => fleet.startOpenAiTunnel(instance.id, {
+      tunnelId: 'tunnel_0123456789abcdef0123456789abcdef',
+      apiKeyEnv: 'FF_MISSING_FIXTURE_ENV',
+      apiKey: 'new-fixture-key',
+    })).toThrow(/non-regular/);
+    expect(readFileSync(statePath)).toEqual(before);
+    expect(fleet.get(instance.id).openAiTunnel).toBeUndefined();
+    expect(readFileSync(target, 'utf8')).toBe('prior fixture data');
+    expect(lstatSync(keyFile).isSymbolicLink()).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it.each(['state', 'key'] as const)('preserves the old credential if pre-spawn %s publication fails', failure => {
+    const { root, project } = fixture();
+    const calls: string[] = [];
+    const fleet = new FleetManager(root, {
+      mainJs: HERE, spawn: stubSpawner(calls), stopSession: () => undefined, isAlive: () => false,
+    });
+    const { instance } = fleet.create({ projectPath: project });
+    const options = { tunnelId: 'tunnel_0123456789abcdef0123456789abcdef', apiKeyEnv: 'FF_FIXTURE_PUBLICATION' };
+    fleet.startOpenAiTunnel(instance.id, { ...options, apiKey: 'old-fixture-key' });
+    fleet.stopOpenAiTunnel(instance.id);
+    const saved = fleet.get(instance.id);
+    const statePath = join(root, '.folderforge', 'fleet.json');
+    const previous = readFileSync(statePath);
+    const directory = join(root, '.folderforge', 'fleet');
+    const file = join(directory, `${instance.id}.openai-key`);
+    const inode = statSync(file).ino;
+    const entries = readdirSync(directory);
+    const target = fleet as unknown as { persistLocked(): void };
+    const persist = target.persistLocked.bind(target);
+    const fault = vi.spyOn(target, 'persistLocked').mockImplementationOnce(() => {
+      if (failure === 'state') throw new Error('injected pre-spawn inventory failure');
+      persist();
+      const staged = readdirSync(directory).find(name => name.startsWith(`${instance.id}.openai-key.`));
+      if (staged) unlinkSync(join(directory, staged));
+    });
+    try {
+      expect(() => fleet.startOpenAiTunnel(instance.id, { ...options, apiKey: 'new-fixture-key' })).toThrow();
+      expect(readFileSync(file, 'utf8')).toBe('old-fixture-key');
+      expect(statSync(file).ino).toBe(inode);
+      expect(fleet.get(instance.id)).toEqual(saved);
+      expect(readFileSync(statePath)).toEqual(previous);
+      expect(readdirSync(directory)).toEqual(entries);
+      expect(calls).toHaveLength(1);
+    } finally {
+      fault.mockRestore();
+    }
+    expect(fleet.startOpenAiTunnel(instance.id, options).openAiTunnel?.state).toBe('running');
   });
 
   it('delivers an operator-pasted key through a 0600 key file when the env var is unset', () => {
