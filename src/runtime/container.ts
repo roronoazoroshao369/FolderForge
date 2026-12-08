@@ -122,6 +122,7 @@ export class Container {
       spawn: (command, cwd, env) => this.processes.start(command, cwd, config.terminal.shell, env),
       stopSession: (sessionId) => this.processes.stop(sessionId),
       readSession: (sessionId) => this.processes.read(sessionId).output,
+      peekTunnelSession: (sessionId) => this.processes.peek(sessionId, Infinity).output,
       onExit: (sessionId, listener) => this.processes.onExit(sessionId, listener),
     });
     // Quick tunnels spawn through ProcessManager as well, so the same process

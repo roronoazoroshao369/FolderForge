@@ -1274,6 +1274,89 @@ describe('FleetManager', () => {
     }
   });
 
+  it('uses a snapshot only for tunnel sessions and keeps ordinary process reads cursor-based', () => {
+    const { root, project } = fixture();
+    let output = 'first profile line';
+    let exit: (() => void) | undefined;
+    const peekTunnelSession = vi.fn(() => 'first tunnel line');
+    const fleet = new FleetManager(root, {
+      mainJs: HERE, spawn: stubSpawner([]), peekTunnelSession,
+      readSession: () => { const unread = output; output = ''; return unread; },
+      onExit: (_id, listener) => { exit = listener; return () => undefined; },
+    });
+    const { instance } = fleet.create({ projectPath: project });
+    fleet.start(instance.id);
+    expect(fleet.logs(instance.id)).toBe('first profile line');
+    expect(fleet.logs(instance.id)).toBe('');
+    output = '✗ private profile output';
+    exit?.();
+    expect(fleet.get(instance.id).lastError).toBe('Process exited unexpectedly.');
+    expect(peekTunnelSession).not.toHaveBeenCalled();
+    fleet.startOpenAiTunnel(instance.id, {
+      tunnelId: 'tunnel_0123456789abcdef0123456789abcdef',
+      apiKey: 'fixture-runtime-key',
+    });
+    expect(fleet.openAiTunnelLogs(instance.id)).toBe('first tunnel line');
+    expect(fleet.openAiTunnelLogs(instance.id)).toBe('first tunnel line');
+  });
+
+  it('retains a fixed crash diagnosis even when the session reader is consumptive', () => {
+    const { root, project } = fixture();
+    let exit: (() => void) | undefined;
+    let output = '';
+    const fleet = new FleetManager(root, {
+      mainJs: HERE,
+      spawn: stubSpawner([]),
+      readSession: () => { const value = output; output = ''; return value; },
+      onExit: (_id, listener) => { exit = listener; return () => undefined; },
+    });
+    const { instance } = fleet.create({ projectPath: project });
+    fleet.startOpenAiTunnel(instance.id, {
+      tunnelId: 'tunnel_0123456789abcdef0123456789abcdef',
+      apiKeyEnv: 'FF_TEST_ABSENT_RUNTIME_KEY',
+      apiKey: 'fixture-runtime-key',
+    });
+    output = 'configure tunnel-client: control plane API key is malformed\nfixture-runtime-key\n✗ tunnel-client exited before readiness (exit 1)\n';
+    exit?.();
+    expect(fleet.get(instance.id).openAiTunnel?.lastError).toContain('control plane API key is malformed');
+    expect(fleet.openAiTunnelLogs(instance.id)).toContain('control plane API key is malformed');
+    expect(fleet.openAiTunnelLogs(instance.id)).not.toContain('fixture-runtime-key');
+    expect(publicFleetInstance(fleet.get(instance.id)).openAiTunnel).not.toHaveProperty('lastOutput');
+    expect(new FleetManager(root).openAiTunnelLogs(instance.id)).toContain('control plane API key is malformed');
+  });
+
+  it('excludes retained output from public get and list records for an environment-only tunnel', () => {
+    const { root, project } = fixture();
+    let exit: (() => void) | undefined;
+    const fleet = new FleetManager(root, {
+      mainJs: HERE, spawn: stubSpawner([]),
+      readSession: () => '✗ unknown-sensitive-output\n{"nested":{"password":"unrecognized-value"}}\nfixture-old-credential',
+      onExit: (_id, listener) => { exit = listener; return () => undefined; },
+    });
+    const { instance } = fleet.create({ projectPath: project });
+    vi.stubEnv('FF_TEST_ENV_ONLY_TUNNEL_KEY', 'fixture-old-credential');
+    try {
+      fleet.startOpenAiTunnel(instance.id, {
+        tunnelId: 'tunnel_0123456789abcdef0123456789abcdef',
+        apiKeyEnv: 'FF_TEST_ENV_ONLY_TUNNEL_KEY',
+      });
+      vi.stubEnv('FF_TEST_ENV_ONLY_TUNNEL_KEY', 'rotated-fixture-value');
+      exit?.();
+      const generic = 'OpenAI tunnel supervisor exited unexpectedly.';
+      expect(fleet.openAiTunnelLogs(instance.id)).toBe(generic);
+      expect(publicFleetInstance(fleet.get(instance.id)).openAiTunnel?.lastError).toBe(generic);
+      const persisted = readFileSync(join(root, '.folderforge', 'fleet.json'), 'utf8');
+      for (const secret of ['unknown-sensitive-output', 'unrecognized-value', 'fixture-old-credential']) {
+        expect(persisted).not.toContain(secret);
+      }
+      expect(new FleetManager(root).openAiTunnelLogs(instance.id)).toBe(generic);
+      expect(publicFleetInstance(fleet.get(instance.id)).openAiTunnel).not.toHaveProperty('lastOutput');
+      expect(fleet.list().map(publicFleetInstance)[0]?.openAiTunnel).not.toHaveProperty('lastOutput');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('publicFleetInstance strips the pasted key while the record keeps it', () => {
     const { root, project } = fixture();
     delete process.env.FOLDERFORGE_PASTED_KEY_SLOT;
