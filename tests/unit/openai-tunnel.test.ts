@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -1059,7 +1060,7 @@ describe("OpenAI Secure MCP Tunnel CLI", () => {
     ["default control-plane", true, false], ["default OpenAI", true, false],
     ["missing saved env", false, true], ["missing saved file", false, true],
   ] as const)("validates the selected %s credential", async (source, malformed, fallback) => {
-    const project = mkdtempSync(join(tmpdir(), "ff-selected-tunnel-key-"));
+    const project = realpathSync(mkdtempSync(join(tmpdir(), "ff-selected-tunnel-key-")));
     try {
       const client = fakeTunnelClient(project);
       const env: NodeJS.ProcessEnv = { PATH: "", OPENAI_API_KEY: "valid_fixture" };
