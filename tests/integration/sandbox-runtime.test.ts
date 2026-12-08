@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -164,6 +164,189 @@ describe('container runtime prerequisites', () => {
     expect(prerequisites.reason).toBe('');
     expect(prerequisites.ready).toBe(true);
   });
+});
+
+// This Docker-only fixture proves directory permissions on one disposable volume.
+// It does not exercise a production broker or revoke an existing process/descriptor.
+describe.skipIf(process.platform !== 'linux' || RUNTIME !== 'docker' || !prerequisites.ready)('Linux workspace namespace ownership', () => {
+  it('excludes a former writer from both parents while the broker preserves file identity across rename', () => {
+    const fixtureId = randomUUID();
+    const volume = `ff-namespace-${fixtureId}`;
+    const label = 'io.folderforge.test.namespace';
+    const broker = '21001';
+    const writer = '21002';
+    let activeContainer: string | undefined;
+
+    function invoke(args: string[]) {
+      return spawnSync('docker', args, { encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL' });
+    }
+
+    function docker(args: string[]): string {
+      const result = invoke(args);
+      if (result.error) throw result.error;
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim();
+    }
+
+    function phase(name: string, user: string, script: string): string {
+      activeContainer = `${volume}-${name}`;
+      const caps = user === '0' ? ['--cap-add', 'CHOWN'] : [];
+      const output = docker([
+        'run', '--rm', '--pull=never', '--name', activeContainer, '--label', `${label}=${fixtureId}`,
+        '--user', `${user}:${user}`, '--cap-drop', 'ALL', ...caps, '--security-opt', 'no-new-privileges',
+        '--network', 'none', '--read-only', '--pids-limit', '32', '--memory', '64m', '--env', 'LC_ALL=C',
+        '--mount', `type=volume,src=${volume},dst=/workspace,volume-nocopy`, '--workdir', '/workspace',
+        '--entrypoint', '/bin/sh', IMAGE, '-eu', '-c', `
+          test "$(id -u)" = '${user}'
+          test "$(id -g)" = '${user}'
+          if [ "$(id -u)" != 0 ]; then grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status; fi
+          ${script}
+        `,
+      ]);
+      activeContainer = undefined; // docker run --rm completed successfully.
+      return output;
+    }
+
+    // A CLI timeout may leave the container or volume behind. Delete only the
+    // exact name carrying our random label; daemon/inspection/cleanup errors fail.
+    function removeOwned(kind: 'container' | 'volume', name: string): void {
+      const format = kind === 'container'
+        ? `{{.Name}} {{index .Config.Labels "${label}"}} {{.Id}}`
+        : `{{.Name}} {{index .Labels "${label}"}}`;
+      const inspect = () => invoke([kind, 'inspect', '--format', format, name]);
+      const missing = (result: ReturnType<typeof invoke>) => {
+        if (result.error) throw result.error;
+        const absent = [`No such ${kind}: ${name}`, `No such object: ${name}`, `get ${name}: no such ${kind}`];
+        return result.status === 1 && absent.some(message => result.stderr.trim().endsWith(message));
+      };
+      const inspected = inspect();
+      if (missing(inspected)) return;
+      expect(inspected.status, inspected.stderr).toBe(0);
+      const [foundName, owner, id] = inspected.stdout.trim().split(' ');
+      expect(foundName).toBe(kind === 'container' ? `/${name}` : name);
+      expect(owner).toBe(fixtureId);
+      if (kind === 'container') {
+        expect(id).toMatch(/^[a-f0-9]{64}$/);
+        docker(['container', 'rm', '--force', id]);
+      } else {
+        docker(['volume', 'rm', name]);
+      }
+      const after = inspect();
+      expect(missing(after), `Cleanup of ${kind} ${name}: ${after.stderr || after.stdout}`).toBe(true);
+    }
+
+    try {
+      expect(docker(['volume', 'create', '--label', `${label}=${fixtureId}`, volume])).toBe(volume);
+      const volumeFormat = `{{.Name}} {{index .Labels "${label}"}}`;
+      expect(docker(['volume', 'inspect', '--format', volumeFormat, volume])).toBe(`${volume} ${fixtureId}`);
+      phase('init', '0', `
+        mkdir src dst scratch
+        printf source > src/item
+        printf occupied > dst/existing
+        chmod 0777 . src dst
+        chmod 0700 scratch
+        chmod 0644 src/item dst/existing
+        chown ${broker}:${broker} . src dst src/item dst/existing
+        chown ${writer}:${writer} scratch
+      `);
+      phase('before', writer, `
+        mv src/item src/probe
+        mv src/probe src/item
+        mv dst/existing dst/probe
+        mv dst/probe dst/existing
+        mv src renamed
+        mv renamed src
+      `);
+      const snapshot = (source: 'src/item' | 'dst/moved') => `
+        test "$(stat -c %h ${source})" = 1
+        test "$(stat -c %h dst/existing)" = 1
+        stat -c '%d:%i:%u:%g:%a:%h:%s' ${source} dst/existing
+        stat -c '%d:%i:%u:%g:%a' . src dst
+        sha256sum < ${source}
+        sha256sum < dst/existing
+      `;
+      const original = phase('protect', broker, `
+        chmod 0755 . src dst
+        for dir in . src dst; do test "$(stat -c '%u:%g:%a' "$dir")" = '${broker}:${broker}:755'; done
+        ${snapshot('src/item')}
+      `);
+
+      const probe = (source: 'src/item' | 'dst/moved') => `
+        denied() {
+          expected=$1; shift
+          if diagnostic=$("$@" 2>&1); then echo "unexpected success: $*" >&2; exit 1; fi
+          case "$diagnostic" in
+            *": $expected") ;;
+            *) echo "unexpected denial for $*: $diagnostic" >&2; exit 1 ;;
+          esac
+        }
+        test "$(cat ${source})" = source
+        test "$(cat dst/existing)" = occupied
+        touch scratch/new
+        mv scratch/new scratch/renamed
+        rm scratch/renamed
+        denied 'Permission denied' mv ${source} ${source}.probe
+        denied 'Permission denied' mv dst/existing dst/probe
+        denied 'Permission denied' mv src renamed
+        denied 'Permission denied' rm -f ${source}
+        denied 'Permission denied' rm -f dst/existing
+        for dir in . src dst; do
+          denied 'Permission denied' touch "$dir/new"
+          denied 'Operation not permitted' chmod 0777 "$dir"
+        done
+      `;
+      phase('denied', writer, probe('src/item'));
+
+      phase('move', broker, `
+        test -f src/item
+        test ! -L src/item
+        test -f dst/existing
+        test ! -L dst/existing
+        test "$(stat -c %d src/item)" = "$(stat -c %d dst)"
+        source_id=$(stat -c '%d:%i' src/item)
+        occupied_id=$(stat -c '%d:%i' dst/existing)
+        test "$source_id" != "$occupied_id"
+
+        # A collision check in a namespace with a single writer, not a general atomic rename.
+        move_if_absent() {
+          if [ -e "$2" ] || [ -L "$2" ]; then return 17; fi
+          mv "$1" "$2"
+        }
+        if move_if_absent src/item dst/existing; then exit 1; else test "$?" -eq 17; fi
+        test "$(stat -c '%d:%i' src/item)" = "$source_id"
+        test "$(stat -c '%d:%i' dst/existing)" = "$occupied_id"
+        test "$(cat src/item)" = source
+        test "$(cat dst/existing)" = occupied
+        test "$(stat -c %s src/item)" = 6
+        test "$(stat -c %s dst/existing)" = 8
+
+        move_if_absent src/item dst/moved
+        test ! -e src/item
+        test ! -L src/item
+        test "$(stat -c '%d:%i' dst/moved)" = "$source_id"
+        test "$(cat dst/moved)" = source
+        test "$(stat -c %s dst/moved)" = 6
+      `);
+      phase('denied-after-move', writer, `
+        test ! -e src/item
+        test ! -L src/item
+        ${probe('dst/moved')}
+      `);
+      const final = phase('verify', broker, `
+        test ! -e src/item
+        test ! -L src/item
+        ${snapshot('dst/moved')}
+      `);
+      expect(final).toBe(original);
+    } finally {
+      try {
+        if (activeContainer) removeOwned('container', activeContainer);
+      } finally {
+        removeOwned('volume', volume);
+        expect(docker(['container', 'ls', '--all', '--quiet', '--filter', `label=${label}=${fixtureId}`])).toBe('');
+      }
+    }
+  }, 45_000);
 });
 
 describe.skipIf(!prerequisites.ready)('real container isolation for shell_exec and process_start', () => {
