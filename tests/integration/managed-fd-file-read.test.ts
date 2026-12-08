@@ -918,6 +918,67 @@ it.skipIf(supportsBackend)('preserves direct managed logical reads on platforms 
   expect(await h.read('safe.txt')).toMatchObject({ ok: true, data: { content: 'authoritative sentinel\nsecond line' } });
 });
 
+describe.skipIf(!supportsBackend)('managed file_move', () => {
+  it.each([
+    { scenario: 'rename a file', from: 'nested/safe.txt', to: 'moved', overwrite: false },
+    { scenario: 'create a missing parent', from: 'nested/safe.txt', to: 'new/moved', overwrite: false },
+    { scenario: 'overwrite an existing file', from: 'nested/safe.txt', to: 'safe.txt', overwrite: true },
+    { scenario: 'rename a directory', from: 'nested', to: 'moved', overwrite: false },
+  ])('refuses to $scenario before changing either path', async ({ from, to, overwrite }) => {
+    const h = fixture('danger');
+    const result = await h.registry.callAgent('file_move', { from, to, overwrite }, {
+      principal: h.principal,
+      workspaceAttachment: async () => h.grant,
+    });
+
+    expect(result).toMatchObject({
+      ok: false, execution: 'not_started', error: expect.stringContaining('WORKSPACE_ROOT_MOVE_UNSUPPORTED'),
+    });
+    expect(result.data).toBeUndefined();
+    expect(fs.readFileSync(join(h.root, 'nested/safe.txt'), 'utf8')).toBe('nested content');
+    expect(fs.readFileSync(join(h.root, 'safe.txt'), 'utf8')).toBe('authoritative sentinel\nsecond line');
+    expect(fs.existsSync(join(h.root, 'moved'))).toBe(false);
+    expect(fs.existsSync(join(h.root, 'new'))).toBe(false);
+  });
+
+  it.each([
+    { from: '.env', to: 'moved' },
+    { from: 'nested/safe.txt', to: '.env' },
+  ])('preserves hard path policy for $from to $to', async ({ from, to }) => {
+    const h = fixture('danger');
+    const result = await h.registry.callAgent('file_move', { from, to, overwrite: true }, {
+      principal: h.principal,
+      workspaceAttachment: async () => h.grant,
+    });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('denied by policy') });
+    expect(result.data).toBeUndefined();
+    expect(fs.readFileSync(join(h.root, '.env'), 'utf8')).toBe('denied sentinel');
+    expect(fs.readFileSync(join(h.root, 'nested/safe.txt'), 'utf8')).toBe('nested content');
+    expect(fs.existsSync(join(h.root, 'moved'))).toBe(false);
+  });
+});
+
+it.skipIf(supportsBackend)('preserves managed file_move on platforms without the Linux descriptor backend', async () => {
+  const h = fixture('danger');
+  const from = 'nested/safe.txt';
+  const to = 'moved.txt';
+  const result = await h.registry.callAgent('file_move', { from, to }, {
+    principal: h.principal,
+    workspaceAttachment: async () => h.grant,
+  });
+  expect(result).toMatchObject({ ok: true, data: { moved: true, from, to } });
+  expect(fs.existsSync(join(h.root, from))).toBe(false);
+  expect(fs.readFileSync(join(h.root, to), 'utf8')).toBe('nested content');
+});
+
+it('preserves unmanaged file_move of a directory into a new parent', async () => {
+  const h = fixture('danger');
+  const result = await h.registry.call('file_move', { from: 'nested', to: 'new/moved' });
+  expect(result).toMatchObject({ ok: true, data: { moved: true, from: 'nested', to: 'new/moved' } });
+  expect(fs.existsSync(join(h.root, 'nested'))).toBe(false);
+  expect(fs.readFileSync(join(h.root, 'new/moved/safe.txt'), 'utf8')).toBe('nested content');
+});
+
 describe.skipIf(!supportsBackend)('managed file_copy via held source and destination descriptors', () => {
   function copy(h: ReturnType<typeof fixture>, from: string, to: string, overwrite = false,
     workspaceAttachment: NonNullable<ToolCallControl['workspaceAttachment']> = async () => h.grant) {

@@ -588,8 +588,9 @@ export function fileTools(): ToolDefinition[] {
     defineTool({
       name: 'file_move',
       description:
-        'Move or rename a file or directory within the workspace. Both source and ' +
-        'destination are boundary-checked. Refuses to overwrite unless overwrite=true.',
+        'Move or rename a file or directory within the workspace. Managed Linux x64 and arm64 ' +
+        'workspaces do not support this operation. Checks both paths and requires overwrite=true ' +
+        'when the destination already exists.',
       group: 'file',
       mutates: true,
       inputSchema: {
@@ -604,6 +605,14 @@ export function fileTools(): ToolDefinition[] {
       handler: async (args, ctx) => {
         const fromAbs = ctx.container.policy.path.resolveSafe(String(args.from), ctx.projectRoot);
         const toAbs = ctx.container.policy.path.resolveSafe(String(args.to), ctx.projectRoot);
+        if (ctx.control?.workspaceAttachment && supportsWorkspaceRootHandlePlatform()) {
+          // Node's renameSync cannot bind the source inode or atomically refuse an existing destination.
+          return {
+            ok: false,
+            error: 'WORKSPACE_ROOT_MOVE_UNSUPPORTED: Managed workspaces on this platform do not support file_move.',
+            execution: 'not_started',
+          };
+        }
         if (!existsSync(fromAbs)) return { ok: false, error: `Source does not exist: ${args.from}` };
         if (existsSync(toAbs) && args.overwrite !== true) {
           return { ok: false, error: `Destination exists: ${args.to}. Pass overwrite=true to replace.` };
