@@ -1,0 +1,23 @@
+config_version=5
+
+[application]
+config/name="FolderForge viewport tile fixture"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.2", "GL Compatibility")
+
+[display]
+window/size/viewport_width=8
+window/size/viewport_height=5
+window/size/window_width_override=256
+window/size/window_height_override=160
+window/size/resizable=false
+window/stretch/mode="viewport"
+
+[input]
+fixture_move_right={
+"deadzone": 0.5,
+"events": []
+}
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
