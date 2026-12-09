@@ -475,27 +475,37 @@ read delivery, modern read-only adapter and task augmentation are unchanged.
 This is not durable replay across sessions or a delivery guarantee on a lost
 transport.
 
-**Managed regular-file copy (UA-002; merged #272):** On
-supported Linux x64/arm64, #272 restricts managed `file_copy` to
-regular single-link source leaves and regular single-link existing overwrite
-destinations under already-existing parent chains. Retain the hard path
-policy and live broker/grant authority; pin source/destination identities
-and hold the parent chains. New destination leaves require exclusive
-creation. Restrict ordinary destination permission bits before transferring
-source bytes (including partial failure); successful copy verifies final
-ordinary source mode bits without propagating special mode bits. ACL,
-owner/group and already-open descriptor isolation are not certified.
-Refuse unsupported directory/recursive copy and missing ancestor
-creation in this managed scope, rather than falling back to pathname copies.
-This is a deliberate managed-scope compatibility restriction; unmanaged and
-other-platform behavior is unchanged and not newly qualified. Move/delete were not covered by #272.
-A held descriptor does not provide atomic namespace CAS against unrelated
-writers; broader mount/hardlink, last-check, same-UID and OS containment
-claims are excluded. Preserve uncertain-outcome semantics if mutation may
-have started. Exact baseline clobber RED and permission regression RED are
-GREEN in the candidate; managed focused suite 68 PASS / 2 platform skips
-(70 total, exit 0, eight copy tests). Independent internal source reviews
-are not formal GitHub APPROVED. PR #272 and exact main CI completed 8/8; see the final PR receipt for integration evidence.
+**Managed regular-file and recursive directory copy (UA-002):** On
+supported Linux x64/arm64, managed `file_copy` pins source/destination identities
+and parent chains beneath the held workspace root, retaining hard path policy
+and live broker/grant authority. Regular files require single-link leaves;
+new regular-file destinations use exclusive creation and existing regular-file
+overwrite behavior remains unchanged. Managed directory copy uses a descriptor-
+anchored preflight and copy traversal, rejects symlinks, special entries,
+hard-linked files, cross-device entries, denied paths, and source/destination
+overlap, and requires existing parents plus a new destination directory. It does
+not merge or overwrite an existing directory even when `overwrite=true`. Files
+are streamed; ordinary permission bits are finalized without propagating
+setuid/setgid/sticky bits, ownership, ACLs, extended attributes, sparse allocation layout, or timestamps. No artificial
+file-count or byte ceiling is introduced. If failure occurs after destination
+mutation starts, the result is `outcome_uncertain`; there is no blind retry or
+pathname rollback. Managed attachments on unsupported platforms fail closed
+rather than falling through to pathname-based copy; unmanaged behavior remains
+unchanged. Managed move remains unsupported. Real-host writer fencing and
+operational C0 are not certified. A held descriptor does not provide atomic
+namespace CAS against hostile same-UID writers; same-device bind mounts are
+not excluded by the device check. This is not a general OS isolation boundary.
+
+**Historical regular-file copy slice (#272):** On supported Linux x64/arm64,
+#272 restricted managed `file_copy` to regular single-link source leaves and
+regular single-link existing overwrite destinations beneath existing parent
+chains. New leaves used exclusive creation; ordinary destination permission
+bits were narrowed before transfer and finalized without special bits. ACL,
+ownership, and already-open descriptor isolation were not certified. Managed
+focused suite: 68 PASS / 2 platform skips (70 total, exit 0); exact PR and main
+CI completed 8/8. Historical internal reviews were not formal GitHub APPROVED.
+Broader mount/hardlink, last-check, same-UID, and OS-containment claims remained
+excluded. See the #272 PR receipt for integration evidence.
 
 **Directory-bound scope migration (UA-002):** New scoped grants bind the
 canonical path and directory filesystem fingerprint (device, inode, birth time).

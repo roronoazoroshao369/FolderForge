@@ -1173,6 +1173,288 @@ describe.skipIf(!supportsBackend)('managed file_copy via held source and destina
     return h.registry.callAgent('file_copy', { from, to, overwrite }, { principal: h.principal, workspaceAttachment });
   }
 
+  it('copies managed directory trees recursively without quotas or descriptor leaks', async () => {
+    const h = fixture();
+    const sourceRoot = join(h.root, 'tree');
+    mkdirSync(sourceRoot);
+    mkdirSync(join(sourceRoot, 'nested'));
+    mkdirSync(join(sourceRoot, 'nested', 'empty'));
+    const payload = Buffer.alloc(2_100_003, 0x8f);
+    payload[0] = 0;
+    payload[payload.length - 1] = 0xff;
+    writeFileSync(join(sourceRoot, 'nested', 'payload.bin'), payload, { mode: 0o640 });
+    fs.chmodSync(join(sourceRoot, 'nested', 'payload.bin'), 0o640);
+    fs.chmodSync(sourceRoot, 0o750);
+    fs.chmodSync(join(sourceRoot, 'nested'), 0o710);
+    let deep = join(sourceRoot, 'deep');
+    for (let i = 0; i < 45; i++) {
+      mkdirSync(deep);
+      deep = join(deep, 'd');
+    }
+    mkdirSync(deep);
+    writeFileSync(join(deep, 'leaf.txt'), 'deep leaf');
+    for (let i = 0; i < 1001; i++) writeFileSync(join(sourceRoot, 'item-' + i + '.txt'), 'x');
+    const fdCount = fs.readdirSync('/proc/self/fd').length;
+
+    const result = await copy(h, 'tree', 'tree-copy');
+
+    expect(result).toMatchObject({ ok: true, data: { copied: true, directory: true, from: 'tree', to: 'tree-copy' } });
+    expect(fs.readFileSync(join(h.root, 'tree-copy', 'nested', 'payload.bin')).equals(payload)).toBe(true);
+    expect(fs.readdirSync(join(h.root, 'tree-copy', 'nested', 'empty'))).toEqual([]);
+    expect(fs.readFileSync(join(h.root, 'tree-copy', 'deep', ...Array(45).fill('d'), 'leaf.txt'), 'utf8')).toBe('deep leaf');
+    expect(fs.readdirSync(join(h.root, 'tree-copy')).filter(name => name.startsWith('item-'))).toHaveLength(1001);
+    expect(fs.statSync(join(h.root, 'tree-copy')).mode & 0o777).toBe(0o750);
+    expect(fs.statSync(join(h.root, 'tree-copy', 'nested')).mode & 0o777).toBe(0o710);
+    expect(fs.statSync(join(h.root, 'tree-copy', 'nested', 'payload.bin')).mode & 0o777).toBe(0o640);
+    expect(fs.readFileSync(join(sourceRoot, 'nested', 'payload.bin')).equals(payload)).toBe(true);
+    expect(fs.readdirSync('/proc/self/fd').length).toBe(fdCount);
+  });
+
+  it('uses descriptor-backed directory copy without a cpSync pathname fallback', async () => {
+    const h = fixture();
+    const sourceRoot = join(h.root, 'tree');
+    mkdirSync(sourceRoot);
+    writeFileSync(join(sourceRoot, 'source.txt'), 'source');
+    const spy = vi.spyOn(fs, 'cpSync');
+    syncBuiltinESMExports();
+    try {
+      const result = await copy(h, 'tree', 'tree-copy');
+      expect(result).toMatchObject({ ok: true, data: { copied: true, directory: true } });
+      expect(spy).not.toHaveBeenCalled();
+      expect(fs.readFileSync(join(h.root, 'tree-copy', 'source.txt'), 'utf8')).toBe('source');
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it('rejects a destination directory replaced between mkdir and descriptor open', async () => {
+    const h = fixture();
+    const sourceRoot = join(h.root, 'tree');
+    mkdirSync(sourceRoot);
+    writeFileSync(join(sourceRoot, 'source.txt'), 'source');
+    const destination = join(h.root, 'tree-copy');
+    const detached = join(h.parent, 'detached-tree-copy');
+    const fdCount = fs.readdirSync('/proc/self/fd').length;
+    const originalOpen = fs.openSync;
+    const originalMkdir = fs.mkdirSync;
+    let replaced = false;
+    const spy = vi.spyOn(fs, 'openSync').mockImplementation((...args: Parameters<typeof fs.openSync>) => {
+      if (!replaced && typeof args[0] === 'string' && args[0].endsWith('/tree-copy')) {
+        replaced = true;
+        renameSync(destination, detached);
+        originalMkdir(destination);
+        writeFileSync(join(destination, 'sentinel.txt'), 'competitor');
+      }
+      return Reflect.apply(originalOpen, fs, args) as number;
+    });
+    syncBuiltinESMExports();
+    try {
+      const result = await copy(h, 'tree', 'tree-copy');
+      expect(replaced).toBe(true);
+      expect(result).toMatchObject({ ok: false, execution: 'outcome_uncertain' });
+      expect(fs.readdirSync(detached)).toEqual([]);
+      expect(fs.readdirSync(destination)).toEqual(['sentinel.txt']);
+      expect(fs.readFileSync(join(destination, 'sentinel.txt'), 'utf8')).toBe('competitor');
+      expect(fs.readFileSync(join(sourceRoot, 'source.txt'), 'utf8')).toBe('source');
+      expect(fs.readdirSync('/proc/self/fd').length).toBe(fdCount);
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it('rejects unsafe or policy-denied entries before creating a managed directory destination', async () => {
+    for (const kind of ['symlink', 'hardlink', 'fifo', 'denied']) {
+      const h = fixture();
+      const sourceRoot = join(h.root, 'tree');
+      mkdirSync(sourceRoot);
+      writeFileSync(join(sourceRoot, 'ordinary.txt'), 'ordinary');
+      if (kind === 'symlink') symlinkSync(join(h.root, 'safe.txt'), join(sourceRoot, 'alias'));
+      if (kind === 'hardlink') fs.linkSync(join(sourceRoot, 'ordinary.txt'), join(sourceRoot, 'hardlink'));
+      if (kind === 'fifo') execFileSync('mkfifo', [join(sourceRoot, 'fifo')]);
+      if (kind === 'denied') writeFileSync(join(sourceRoot, '.env'), 'secret');
+      const fdCount = fs.readdirSync('/proc/self/fd').length;
+
+      const result = await copy(h, 'tree', 'tree-copy');
+
+      expect(result.ok, kind).toBe(false);
+      expect(fs.existsSync(join(h.root, 'tree-copy')), kind).toBe(false);
+      expect(fs.readdirSync('/proc/self/fd').length, kind).toBe(fdCount);
+    }
+  });
+
+  it('rejects managed directory destination overlap, existing roots and missing parents', async () => {
+    const h = fixture();
+    const sourceRoot = join(h.root, 'tree');
+    mkdirSync(sourceRoot);
+    writeFileSync(join(sourceRoot, 'source.txt'), 'source');
+    const existing = join(h.root, 'existing');
+    mkdirSync(existing);
+    writeFileSync(join(existing, 'sentinel.txt'), 'keep');
+
+    expect(await copy(h, 'tree', 'existing')).toMatchObject({ ok: false });
+    expect(await copy(h, 'tree', 'existing', true)).toMatchObject({ ok: false });
+    expect(fs.readFileSync(join(existing, 'sentinel.txt'), 'utf8')).toBe('keep');
+    expect(await copy(h, 'tree', 'missing-parent/destination')).toMatchObject({ ok: false });
+    expect(fs.existsSync(join(h.root, 'missing-parent'))).toBe(false);
+    expect(await copy(h, 'tree', 'tree/inside')).toMatchObject({ ok: false });
+    expect(fs.existsSync(join(sourceRoot, 'inside'))).toBe(false);
+  });
+
+  it('fails closed for managed file_copy on unsupported platforms without pathname fallback', async () => {
+    const h = fixture();
+    const sourceRoot = join(h.root, 'tree');
+    mkdirSync(sourceRoot);
+    writeFileSync(join(sourceRoot, 'ordinary.txt'), 'ordinary');
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...original, value: 'darwin' });
+    try {
+      const result = await copy(h, 'tree', 'unsupported-copy');
+      expect(result).toMatchObject({
+        ok: false,
+        execution: 'not_started',
+        error: expect.stringContaining('WORKSPACE_ROOT_COPY_UNSUPPORTED_PLATFORM'),
+      });
+      expect(fs.existsSync(join(h.root, 'unsupported-copy'))).toBe(false);
+    } finally {
+      Object.defineProperty(process, 'platform', original);
+    }
+  });
+
+  it('does not overwrite a competing directory created at the exclusive destination boundary', async () => {
+    const h = fixture();
+    const sourceRoot = join(h.root, 'tree');
+    mkdirSync(sourceRoot);
+    writeFileSync(join(sourceRoot, 'source.txt'), 'source');
+    const destination = join(h.root, 'tree-copy');
+    const fdCount = fs.readdirSync('/proc/self/fd').length;
+    const originalMkdir = fs.mkdirSync;
+    let injected = false;
+    const spy = vi.spyOn(fs, 'mkdirSync').mockImplementation((...args: Parameters<typeof fs.mkdirSync>) => {
+      if (!injected && typeof args[0] === 'string' && args[0].endsWith('/tree-copy')) {
+        injected = true;
+        originalMkdir(destination);
+        writeFileSync(join(destination, 'sentinel.txt'), 'competitor');
+      }
+      return Reflect.apply(originalMkdir, fs, args) as void;
+    });
+    syncBuiltinESMExports();
+    try {
+      const result = await copy(h, 'tree', 'tree-copy');
+      expect(injected).toBe(true);
+      expect(result.ok).toBe(false);
+      expect(result.execution).not.toBe('outcome_uncertain');
+      expect(fs.readFileSync(join(destination, 'sentinel.txt'), 'utf8')).toBe('competitor');
+      expect(fs.readdirSync('/proc/self/fd').length).toBe(fdCount);
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it('detects a source directory replacement after preflight and reports the created destination as uncertain', async () => {
+    const h = fixture();
+    const sourceRoot = join(h.root, 'tree');
+    mkdirSync(sourceRoot);
+    writeFileSync(join(sourceRoot, 'source.txt'), 'original');
+    const detached = join(h.parent, 'detached-tree');
+    const destination = join(h.root, 'tree-copy');
+    const fdCount = fs.readdirSync('/proc/self/fd').length;
+    const originalMkdir = fs.mkdirSync;
+    let replaced = false;
+    const spy = vi.spyOn(fs, 'mkdirSync').mockImplementation((...args: Parameters<typeof fs.mkdirSync>) => {
+      if (!replaced && typeof args[0] === 'string' && args[0].endsWith('/tree-copy')) {
+        replaced = true;
+        renameSync(sourceRoot, detached);
+        originalMkdir(sourceRoot);
+        writeFileSync(join(sourceRoot, 'source.txt'), 'replacement');
+      }
+      return Reflect.apply(originalMkdir, fs, args) as void;
+    });
+    syncBuiltinESMExports();
+    try {
+      const result = await copy(h, 'tree', 'tree-copy');
+      expect(replaced).toBe(true);
+      expect(result).toMatchObject({ ok: false, execution: 'outcome_uncertain' });
+      expect(result.data).toBeUndefined();
+      expect(fs.readdirSync(destination)).toEqual([]);
+      expect(fs.readFileSync(join(sourceRoot, 'source.txt'), 'utf8')).toBe('replacement');
+      expect(fs.readFileSync(join(detached, 'source.txt'), 'utf8')).toBe('original');
+      expect(fs.readdirSync('/proc/self/fd').length).toBe(fdCount);
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it('reports an uncertain partial directory copy and closes descriptors after destination write failure', async () => {
+    const h = fixture();
+    const sourceRoot = join(h.root, 'tree');
+    mkdirSync(sourceRoot);
+    const payload = Buffer.alloc(200_003, 0x61);
+    writeFileSync(join(sourceRoot, 'payload.bin'), payload);
+    const target = join(h.root, 'tree-copy', 'payload.bin');
+    const fdCount = fs.readdirSync('/proc/self/fd').length;
+    const originalWrite = fs.writeSync;
+    let writes = 0;
+    const spy = vi.spyOn(fs, 'writeSync').mockImplementation((...args: Parameters<typeof fs.writeSync>) => {
+      const current = fs.fstatSync(args[0], { bigint: true });
+      if (fs.existsSync(target) && current.ino === fs.lstatSync(target, { bigint: true }).ino) {
+        if (++writes === 2) throw new Error('fixture destination write failure');
+      }
+      return Reflect.apply(originalWrite, fs, args) as number;
+    });
+    syncBuiltinESMExports();
+    try {
+      const result = await copy(h, 'tree', 'tree-copy');
+      expect(writes).toBe(2);
+      expect(result).toMatchObject({ ok: false, execution: 'outcome_uncertain' });
+      expect(result.data).toBeUndefined();
+      expect(fs.statSync(target).size).toBeGreaterThan(0);
+      expect(fs.statSync(target).size).toBeLessThan(payload.length);
+      expect(fs.readFileSync(join(sourceRoot, 'payload.bin')).equals(payload)).toBe(true);
+      expect(fs.readdirSync('/proc/self/fd').length).toBe(fdCount);
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it('detects source mutation during a managed directory stream and withholds success', async () => {
+    const h = fixture();
+    const sourceRoot = join(h.root, 'tree');
+    mkdirSync(sourceRoot);
+    const source = join(sourceRoot, 'payload.bin');
+    const payload = Buffer.alloc(200_003, 0x42);
+    writeFileSync(source, payload);
+    const target = join(h.root, 'tree-copy', 'payload.bin');
+    const fdCount = fs.readdirSync('/proc/self/fd').length;
+    const originalWrite = fs.writeSync;
+    let changed = false;
+    const spy = vi.spyOn(fs, 'writeSync').mockImplementation((...args: Parameters<typeof fs.writeSync>) => {
+      const current = fs.fstatSync(args[0], { bigint: true });
+      const result = Reflect.apply(originalWrite, fs, args) as number;
+      if (!changed && fs.existsSync(target) && current.ino === fs.lstatSync(target, { bigint: true }).ino) {
+        changed = true;
+        fs.appendFileSync(source, Buffer.from([0xff]));
+      }
+      return result;
+    });
+    syncBuiltinESMExports();
+    try {
+      const result = await copy(h, 'tree', 'tree-copy');
+      expect(changed).toBe(true);
+      expect(result).toMatchObject({ ok: false, execution: 'outcome_uncertain' });
+      expect(result.data).toBeUndefined();
+      expect(fs.readFileSync(source).length).toBe(payload.length + 1);
+      expect(fs.readdirSync('/proc/self/fd').length).toBe(fdCount);
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
   it('restricts existing destination permissions before transferring private source bytes', async () => {
     const h = fixture();
     const source = join(h.root, 'private-source');
@@ -1396,10 +1678,12 @@ describe.skipIf(!supportsBackend)('managed file_copy via held source and destina
       ok: false, error: expect.stringContaining('WORKSPACE_ROOT_UNSAFE_LEAF'),
     });
     execFileSync('mkfifo', [join(h.root, 'fifo')]);
-    for (const path of ['alias', 'fifo', 'nested']) {
+    for (const path of ['alias', 'fifo']) {
       expect(await copy(h, path, 'copy')).toMatchObject({ ok: false, error: expect.stringContaining('WORKSPACE_ROOT_UNSAFE_LEAF') });
       expect(fs.existsSync(join(h.root, 'copy'))).toBe(false);
     }
+    expect(await copy(h, 'nested', 'copy')).toMatchObject({ ok: false, error: expect.stringContaining('denied by policy') });
+    expect(fs.existsSync(join(h.root, 'copy'))).toBe(false);
     expect(await copy(h, 'nested-alias/safe.txt', 'copy')).toMatchObject({ ok: false });
     expect(await copy(h, 'binary', 'alias', true)).toMatchObject({ ok: false });
     expect(await copy(h, 'binary', 'nested-alias/safe.txt', true)).toMatchObject({ ok: false });

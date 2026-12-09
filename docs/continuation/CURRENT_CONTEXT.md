@@ -1,10 +1,32 @@
 # FolderForge — Rolling Session Context
 
 **CONTEXT_ID:** `FF-RECURSIVE-01/STATE`
-**CHECKED:** 2026-12-09 UTC (#280 merged and exact-main CI terminal)
-**GOAL:** Apply the single-link regular-file rule to snapshots from managed Linux reads under UA-002.
+**CHECKED:** 2026-12-09 UTC (#281 merged; #282 draft; UA-002 recursive-copy source verification)
+**GOAL:** Complete UA-002 managed workspace operations while preserving P0, owner grants, path policy and OS-boundary constraints.
 **STATUS:** P0 source/main DONE per #259. UA-002/003/006/019 remain IN_PROGRESS. Golden A/B have fixture evidence. Actual external-client acceptance and operational C0 remain open.
 **MASTER:** [MASTER_PROMPT.md](MASTER_PROMPT.md)
+
+## Latest verified checkpoint — 2026-12-09 UTC
+
+**Main / prior integration**
+- PR #281 merged at 04b1902d967d218a23fa465b8653ecaa1825b47b; main is 48679ee3f22f746e3882d9c1b0a214516c1c5eaf. Exact main CI run #48206509961 passed 8/8.
+- PR #282 remains OPEN/DRAFT on base 48679ee3f22f746e3882d9c1b0a214516c1c5eaf, exact head f1c6b7c2714276851182d3d94b196abc5574fc8e. Corrected macOS fixture CI #48244636185 passed 8/8, including 22/22 file-ops tests on macOS Node 22/24. The PR receipt records no independent approval; preserve its branch and draft state.
+
+**Current UA-002 increment — managed recursive directory copy**
+- Task branch: folderforge/task/ua002-recursive-copy-20261209-433f8f91; isolated worktree iso_8b2bf041007b433f8f91; base main 48679ee3f22f746e3882d9c1b0a214516c1c5eaf / tree 58e11833a980763c3cc0f5346e8a0b6a2e15959f.
+- Managed Linux x64/arm64 file_copy now supports descriptor-anchored recursive copies of safe same-device trees. Existing parent directories and a new destination directory are required; directory merge/overwrite is refused even with overwrite=true. Symlink, special, hard-linked, denied, overlapping and cross-device entries fail closed. Files stream without artificial file-count/byte quotas. Managed unsupported platforms return WORKSPACE_ROOT_COPY_UNSUPPORTED_PLATFORM with execution=not_started, never pathname fallback. Unmanaged legacy behavior remains unchanged.
+- RED/GREEN and focused evidence: managed FD suite 113 PASS / 3 SKIP / 0 FAIL; file-ops 17/17 PASS; visual SPA 22 PASS / 11 SKIP; Vitest discovery-scope 1/1 PASS. Full suite on the corrected worktree environment: 2,243 PASS / 48 SKIP / 0 FAIL, 221 files PASS / 4 SKIP, exit 0, 170.71s (proc_75d897a3). Typecheck, lint, architecture (0 cycles/violations), docs (148 Markdown files), build and git diff --check PASS.
+- First full-suite attempt (2,221 PASS / 48 SKIP / 20 FAIL) was invalidated by incomplete worktree dependencies: missing local Vitest package path and missing Mission Control package dependencies caused discovery failure and SPA timeouts. The worktree was corrected using ignored dependency symlinks, Mission Control built successfully, the two failing suites passed in isolation, and the fresh full suite then passed. Keep the failed attempt in history.
+- **Status: SOURCE_TESTED; not MERGED_MAIN.** PR/commit/CI for this increment are pending. No live owner-host, same-UID isolation or C0 qualification is claimed.
+
+**Deferred risk register**
+- **HIGH — same-UID namespace race:** descriptor anchoring, O_NOFOLLOW, post-mkdir identity snapshot, per-entry identity/version checks and final tree verification narrow replacement races, but a replacement before the first post-mkdir snapshot and atomic namespace CAS remain unproven. Impact: a hostile same-UID writer may still race namespace resolution. Mitigation: fail closed on detected mismatch and report outcome_uncertain after mutation. Deferred because Node's current filesystem APIs do not provide the required atomic namespace CAS; follow-up is UA-004/005 and #118 with a verified OS boundary and owner-authorized host qualification.
+- **HIGH — same-device bind mounts:** st_dev checks reject cross-device entries but do not exclude same-device bind mounts. No safe nested mount fixture was available; follow-up requires an isolated mount-namespace fixture or explicit capability refusal.
+- Managed move remains unsupported. Real-host writer fencing, off-host recovery, external-client acceptance and operational C0 remain HOLD.
+
+**Governance / preservation**
+- Internal review only; no independent Dot/sub-agent execution or approval is available. Codex invocations: 0. Do not label this increment independently approved or merge without the actual project review/CI gates.
+- Preserve admin-owned isolation iso_b781c6ce045e430bb5a4 and its worktree/ignored outputs. C0 remains HOLD.
 
 ## Observed source checkpoint
 

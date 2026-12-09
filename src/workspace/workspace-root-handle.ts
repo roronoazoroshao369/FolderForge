@@ -1,5 +1,5 @@
 import {
-  closeSync, constants, fchmodSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statfsSync, statSync, writeFileSync, writeSync, unlinkSync,
+  closeSync, constants, fchmodSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statfsSync, statSync, writeFileSync, writeSync, unlinkSync,
   type BigIntStats,
 } from 'node:fs';
 import { isAbsolute } from 'node:path';
@@ -39,6 +39,8 @@ export interface WorkspaceRootHandle {
   prepareRegularCopySource(path: string): WorkspaceRegularCopySource;
   /** Pin an existing destination or an absent leaf beneath existing held directories. */
   prepareRegularCopyDestination(path: string, overwrite: boolean): WorkspaceRegularCopyDestination;
+  /** Copy a managed directory tree into a new leaf; false means the source is a regular file. */
+  copyDirectoryTree(sourcePath: string, destinationPath: string, validatePath: (path: string) => void, markStarted: () => void): boolean;
   /** Pin an ordinary single-link leaf; verify unlink outcome through its held identity. */
   prepareRegularDelete(path: string): { commit(markStarted: () => void): void };
   /** Recheck the held root, last nested directory chain and any prepared leaf. */
@@ -641,6 +643,570 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
     });
   }
 
+  function copyDirectoryTree(
+    sourcePath: string,
+    destinationPath: string,
+    validatePath: (path: string) => void,
+    markStarted: () => void,
+  ): boolean {
+    assertCopyUnprepared();
+    clearDirectories();
+    const sourceParts = splitLeaf(sourcePath);
+    validatePath(sourcePath);
+    const { stat: rootStat, procPath: rootProcPath } = verifyCurrent();
+
+    type LocalDirectory = {
+      fd: number;
+      name: string;
+      stat: BigIntStats;
+      parent: LocalDirectory | null;
+      procPath: string;
+    };
+    type LocalEntry = { fd: number; stat: BigIntStats };
+    type TreeFrame = {
+      directory: LocalDirectory;
+      path: string;
+      names: string[];
+      index: number;
+      closeOnPop: boolean;
+    };
+    const rootDirectory: LocalDirectory = {
+      fd: activeFd!,
+      name: '',
+      stat: rootStat,
+      parent: null,
+      procPath: rootProcPath,
+    };
+    const ownedFds = new Set<number>();
+
+    const own = (fd: number): number => {
+      ownedFds.add(fd);
+      return fd;
+    };
+    const closeOwned = (fd: number): void => {
+      if (ownedFds.delete(fd)) closeSync(fd);
+    };
+
+    function verifyLocalDirectory(directory: LocalDirectory): void {
+      const root = verifyCurrent();
+      const chain: LocalDirectory[] = [];
+      let current: LocalDirectory = directory;
+      while (current.parent) {
+        chain.push(current);
+        current = current.parent;
+      }
+      let parentPath = root.procPath;
+      for (const item of chain.reverse()) {
+        let held: BigIntStats;
+        let attached: BigIntStats;
+        try {
+          held = fstatSync(item.fd, { bigint: true });
+          attached = lstatSync(parentPath + '/' + item.name, { bigint: true });
+        } catch {
+          throw new Error('WORKSPACE_ROOT_ATTACHMENT_CHANGED');
+        }
+        if (!held.isDirectory() || !attached.isDirectory() ||
+            fingerprint(held) !== fingerprint(item.stat) ||
+            fingerprint(attached) !== fingerprint(item.stat)) {
+          throw new Error('WORKSPACE_ROOT_ATTACHMENT_CHANGED');
+        }
+        parentPath = verifiedProcFd(item.fd, item.stat);
+      }
+    }
+
+    function openLocalEntry(parent: LocalDirectory, name: string): LocalEntry {
+      if (!safeSegment(name)) throw new Error('WORKSPACE_ROOT_UNSAFE_LEAF');
+      verifyLocalDirectory(parent);
+      const fd = own(openSync(parent.procPath + '/' + name, LINUX_O_PATH | constants.O_NOFOLLOW));
+      try {
+        const stat = fstatSync(fd, { bigint: true });
+        const attached = lstatSync(parent.procPath + '/' + name, { bigint: true });
+        if (fingerprint(attached) !== fingerprint(stat)) {
+          throw new Error('WORKSPACE_ROOT_ATTACHMENT_CHANGED');
+        }
+        return { fd, stat };
+      } catch (error) {
+        closeOwned(fd);
+        throw error;
+      }
+    }
+
+    function asLocalDirectory(entry: LocalEntry, parent: LocalDirectory, name: string): LocalDirectory {
+      if (!entry.stat.isDirectory() || entry.stat.dev !== rootStat.dev) {
+        closeOwned(entry.fd);
+        throw new Error('WORKSPACE_ROOT_UNSAFE_DIRECTORY');
+      }
+      const directory: LocalDirectory = {
+        fd: entry.fd,
+        name,
+        stat: entry.stat,
+        parent,
+        procPath: verifiedProcFd(entry.fd, entry.stat),
+      };
+      verifyLocalDirectory(directory);
+      return directory;
+    }
+
+    function openLocalDirectoryPath(segments: string[]): LocalDirectory {
+      let parent = rootDirectory;
+      for (const name of segments) {
+        const entry = openLocalEntry(parent, name);
+        parent = asLocalDirectory(entry, parent, name);
+      }
+      return parent;
+    }
+
+    function openCreatedDirectory(parent: LocalDirectory, name: string): LocalDirectory {
+      const createdStat = lstatSync(parent.procPath + '/' + name, { bigint: true });
+      const entry = openLocalEntry(parent, name);
+      if (fingerprint(entry.stat) !== fingerprint(createdStat)) {
+        closeOwned(entry.fd);
+        throw new Error('WORKSPACE_ROOT_ATTACHMENT_CHANGED');
+      }
+      return asLocalDirectory(entry, parent, name);
+    }
+
+    function readDirectoryNames(directory: LocalDirectory): string[] {
+      verifyLocalDirectory(directory);
+      const names = readdirSync(directory.procPath).sort();
+      verifyLocalDirectory(directory);
+      return names;
+    }
+
+    function namesMatch(actual: string[], expected: string[]): boolean {
+      return actual.length === expected.length && actual.every((name, index) => name === expected[index]);
+    }
+
+    function assertDirectoryVersion(current: BigIntStats, expected: BigIntStats): void {
+      if (!current.isDirectory() || fingerprint(current) !== fingerprint(expected) ||
+          current.size !== expected.size || current.mtimeNs !== expected.mtimeNs ||
+          current.ctimeNs !== expected.ctimeNs || (current.mode & 0o7777n) !== (expected.mode & 0o7777n)) {
+        throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+      }
+    }
+
+    function assertTreeFileVersion(current: BigIntStats, expected: BigIntStats): void {
+      assertCopyVersion(current, expected);
+      if ((current.mode & 0o7777n) !== (expected.mode & 0o7777n)) {
+        throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+      }
+    }
+
+    function assertDestinationAbsent(parent: LocalDirectory, name: string): void {
+      let exists = false;
+      try {
+        lstatSync(parent.procPath + '/' + name);
+        exists = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      if (exists) throw new Error('WORKSPACE_ROOT_COPY_DESTINATION_EXISTS');
+    }
+
+    function verifyExpectedNames(
+      directory: LocalDirectory,
+      path: string,
+      expectedEntries: Map<string, string[]>,
+    ): string[] {
+      const expected = expectedEntries.get(path);
+      if (!expected) throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+      const actual = readDirectoryNames(directory);
+      if (!namesMatch(actual, expected)) throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+      return expected;
+    }
+
+    function copyRegularTreeFile(
+      entry: LocalEntry,
+      sourceParent: LocalDirectory,
+      destinationParent: LocalDirectory,
+      name: string,
+      expected: BigIntStats,
+    ): BigIntStats {
+      const sourcePathname = sourceParent.procPath + '/' + name;
+      const destinationPathname = destinationParent.procPath + '/' + name;
+      let readFd: number | undefined;
+      let destinationFd: number | undefined;
+      try {
+        assertTreeFileVersion(entry.stat, expected);
+        verifyLocalDirectory(sourceParent);
+        assertTreeFileVersion(lstatSync(sourcePathname, { bigint: true }), expected);
+        readFd = own(openSync(verifiedProcFd(entry.fd, expected), constants.O_RDONLY | constants.O_NONBLOCK));
+        assertTreeFileVersion(fstatSync(readFd, { bigint: true }), expected);
+        verifyLocalDirectory(destinationParent);
+        destinationFd = own(openSync(
+          destinationPathname,
+          constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_WRONLY | constants.O_NONBLOCK,
+          Number(expected.mode & 0o600n),
+        ));
+        markStarted();
+        const initialDestination = fstatSync(destinationFd, { bigint: true });
+        assertSingleLinkRegularLeaf(initialDestination, rootStat);
+        const destinationIdentity = fingerprint(initialDestination);
+
+        const verifySource = (): void => {
+          verifyLocalDirectory(sourceParent);
+          assertTreeFileVersion(fstatSync(entry.fd, { bigint: true }), expected);
+          assertTreeFileVersion(fstatSync(readFd!, { bigint: true }), expected);
+          assertTreeFileVersion(lstatSync(sourcePathname, { bigint: true }), expected);
+        };
+        const verifyDestination = (): void => {
+          verifyLocalDirectory(destinationParent);
+          const held = fstatSync(destinationFd!, { bigint: true });
+          const attached = lstatSync(destinationPathname, { bigint: true });
+          if (!held.isFile() || !attached.isFile() ||
+              fingerprint(held) !== destinationIdentity ||
+              fingerprint(attached) !== destinationIdentity ||
+              held.dev !== rootStat.dev || attached.dev !== rootStat.dev ||
+              held.nlink !== 1n || attached.nlink !== 1n) {
+            throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+          }
+        };
+
+        const buffer = Buffer.allocUnsafe(COPY_BUFFER_BYTES);
+        let remaining = expected.size;
+        while (remaining > 0n) {
+          verifySource();
+          verifyDestination();
+          const wanted = Number(remaining < BigInt(buffer.length) ? remaining : BigInt(buffer.length));
+          const count = readSync(readFd, buffer, 0, wanted, null);
+          if (count <= 0) throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+          let offset = 0;
+          while (offset < count) {
+            const written = writeSync(destinationFd, buffer, offset, count - offset, null);
+            if (written <= 0) throw new Error('WORKSPACE_ROOT_COPY_NO_PROGRESS');
+            offset += written;
+          }
+          remaining -= BigInt(count);
+        }
+
+        verifySource();
+        verifyDestination();
+        fchmodSync(destinationFd, Number(expected.mode & 0o777n));
+        const finalStat = fstatSync(destinationFd, { bigint: true });
+        if (!finalStat.isFile() || fingerprint(finalStat) !== destinationIdentity ||
+            finalStat.dev !== rootStat.dev || finalStat.nlink !== 1n ||
+            finalStat.size !== expected.size ||
+            (finalStat.mode & 0o777n) !== (expected.mode & 0o777n)) {
+          throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+        }
+        verifySource();
+        verifyDestination();
+        return finalStat;
+      } finally {
+        if (destinationFd !== undefined) closeOwned(destinationFd);
+        if (readFd !== undefined) closeOwned(readFd);
+        closeOwned(entry.fd);
+      }
+    }
+
+    function verifyTree(
+      root: LocalDirectory,
+      rootPath: string,
+      expectedManifest: Map<string, BigIntStats>,
+      expectedEntries: Map<string, string[]>,
+    ): void {
+      const rootNames = verifyExpectedNames(root, rootPath, expectedEntries);
+      const stack: Array<TreeFrame> = [{
+        directory: root,
+        path: rootPath,
+        names: rootNames,
+        index: 0,
+        closeOnPop: false,
+      }];
+      while (stack.length > 0) {
+        const frame = stack[stack.length - 1]!;
+        if (frame.index >= frame.names.length) {
+          const expected = expectedManifest.get(frame.path);
+          if (!expected) throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+          assertDirectoryVersion(fstatSync(frame.directory.fd, { bigint: true }), expected);
+          verifyLocalDirectory(frame.directory);
+          if (frame.closeOnPop) closeOwned(frame.directory.fd);
+          stack.pop();
+          continue;
+        }
+        const name = frame.names[frame.index++]!;
+        const childPath = frame.path + '/' + name;
+        const expected = expectedManifest.get(childPath);
+        if (!expected) throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+        const entry = openLocalEntry(frame.directory, name);
+        if (expected.isDirectory()) {
+          assertDirectoryVersion(entry.stat, expected);
+          const child = asLocalDirectory(entry, frame.directory, name);
+          const names = verifyExpectedNames(child, childPath, expectedEntries);
+          stack.push({ directory: child, path: childPath, names, index: 0, closeOnPop: true });
+        } else if (expected.isFile()) {
+          assertTreeFileVersion(entry.stat, expected);
+          closeOwned(entry.fd);
+        } else {
+          closeOwned(entry.fd);
+          throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+        }
+      }
+    }
+
+    function setDirectoryMode(directory: LocalDirectory, mode: bigint): void {
+      verifyLocalDirectory(directory);
+      const fd = own(openSync(verifiedProcFd(directory.fd, directory.stat), constants.O_RDONLY | constants.O_DIRECTORY));
+      try {
+        const before = fstatSync(fd, { bigint: true });
+        if (!before.isDirectory() || fingerprint(before) !== fingerprint(directory.stat)) {
+          throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+        }
+        fchmodSync(fd, Number(mode & 0o777n));
+        const after = fstatSync(fd, { bigint: true });
+        if (!after.isDirectory() || fingerprint(after) !== fingerprint(directory.stat) ||
+            (after.mode & 0o777n) !== (mode & 0o777n)) {
+          throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+        }
+      } finally {
+        closeOwned(fd);
+      }
+      verifyLocalDirectory(directory);
+    }
+
+    function finalizeDestinationTree(
+      root: LocalDirectory,
+      destinationRootPath: string,
+      sourceRootPath: string,
+      destinationManifest: Map<string, BigIntStats>,
+      destinationEntries: Map<string, string[]>,
+      sourceManifest: Map<string, BigIntStats>,
+    ): void {
+      const rootNames = verifyExpectedNames(root, destinationRootPath, destinationEntries);
+      const stack: Array<TreeFrame> = [{
+        directory: root,
+        path: destinationRootPath,
+        names: rootNames,
+        index: 0,
+        closeOnPop: false,
+      }];
+      while (stack.length > 0) {
+        const frame = stack[stack.length - 1]!;
+        if (frame.index >= frame.names.length) {
+          const expectedDestination = destinationManifest.get(frame.path);
+          const sourcePathForMode = sourceRootPath + frame.path.slice(destinationRootPath.length);
+          const expectedSource = sourceManifest.get(sourcePathForMode);
+          if (!expectedDestination || !expectedSource) {
+            throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+          }
+          assertDirectoryVersion(fstatSync(frame.directory.fd, { bigint: true }), expectedDestination);
+          verifyLocalDirectory(frame.directory);
+          setDirectoryMode(frame.directory, expectedSource.mode);
+          if (frame.closeOnPop) closeOwned(frame.directory.fd);
+          stack.pop();
+          continue;
+        }
+        const name = frame.names[frame.index++]!;
+        const childPath = frame.path + '/' + name;
+        const expected = destinationManifest.get(childPath);
+        if (!expected) throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+        const entry = openLocalEntry(frame.directory, name);
+        if (expected.isDirectory()) {
+          assertDirectoryVersion(entry.stat, expected);
+          const child = asLocalDirectory(entry, frame.directory, name);
+          const names = verifyExpectedNames(child, childPath, destinationEntries);
+          stack.push({ directory: child, path: childPath, names, index: 0, closeOnPop: true });
+        } else if (expected.isFile()) {
+          assertTreeFileVersion(entry.stat, expected);
+          closeOwned(entry.fd);
+        } else {
+          closeOwned(entry.fd);
+          throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+        }
+      }
+    }
+
+    let result: boolean | undefined;
+    let operationError: unknown;
+    let operationFailed = false;
+    try {
+      result = (() => {
+      const sourceParent = openLocalDirectoryPath(sourceParts.segments);
+      const sourceEntry = openLocalEntry(sourceParent, sourceParts.name);
+      if (sourceEntry.stat.isFile()) {
+        closeOwned(sourceEntry.fd);
+        return false;
+      }
+      if (sourceEntry.stat.isSymbolicLink() || !sourceEntry.stat.isDirectory()) {
+        closeOwned(sourceEntry.fd);
+        throw new Error('WORKSPACE_ROOT_UNSAFE_LEAF');
+      }
+      const sourceDirectory = asLocalDirectory(sourceEntry, sourceParent, sourceParts.name);
+
+      validatePath(destinationPath);
+      const destinationParts = splitLeaf(destinationPath);
+      const sourceSegments = sourcePath.split('/');
+      const destinationSegments = destinationPath.split('/');
+      if (destinationSegments.length >= sourceSegments.length &&
+          sourceSegments.every((segment, index) => segment === destinationSegments[index])) {
+        throw new Error('WORKSPACE_ROOT_COPY_OVERLAP');
+      }
+      const destinationParent = openLocalDirectoryPath(destinationParts.segments);
+      verifyLocalDirectory(sourceDirectory);
+      verifyLocalDirectory(destinationParent);
+      assertDestinationAbsent(destinationParent, destinationParts.name);
+
+      const sourceManifest = new Map<string, BigIntStats>();
+      const sourceEntries = new Map<string, string[]>();
+      sourceManifest.set(sourcePath, sourceDirectory.stat);
+      const initialNames = readDirectoryNames(sourceDirectory);
+      sourceEntries.set(sourcePath, initialNames);
+      const scanStack: Array<TreeFrame> = [{
+        directory: sourceDirectory,
+        path: sourcePath,
+        names: initialNames,
+        index: 0,
+        closeOnPop: false,
+      }];
+      while (scanStack.length > 0) {
+        const frame = scanStack[scanStack.length - 1]!;
+        if (frame.index >= frame.names.length) {
+          const expected = sourceManifest.get(frame.path);
+          if (!expected) throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+          assertDirectoryVersion(fstatSync(frame.directory.fd, { bigint: true }), expected);
+          verifyLocalDirectory(frame.directory);
+          if (frame.closeOnPop) closeOwned(frame.directory.fd);
+          scanStack.pop();
+          continue;
+        }
+        const name = frame.names[frame.index++]!;
+        if (!safeSegment(name)) throw new Error('WORKSPACE_ROOT_UNSAFE_LEAF');
+        const childSourcePath = frame.path + '/' + name;
+        const childDestinationPath = destinationPath + childSourcePath.slice(sourcePath.length);
+        validatePath(childSourcePath);
+        validatePath(childDestinationPath);
+        const entry = openLocalEntry(frame.directory, name);
+        if (entry.stat.isDirectory()) {
+          if (entry.stat.dev !== rootStat.dev) {
+            closeOwned(entry.fd);
+            throw new Error('WORKSPACE_ROOT_UNSAFE_DIRECTORY');
+          }
+          const child = asLocalDirectory(entry, frame.directory, name);
+          sourceManifest.set(childSourcePath, entry.stat);
+          const names = readDirectoryNames(child);
+          sourceEntries.set(childSourcePath, names);
+          scanStack.push({ directory: child, path: childSourcePath, names, index: 0, closeOnPop: true });
+        } else if (entry.stat.isFile()) {
+          assertSingleLinkRegularLeaf(entry.stat, rootStat);
+          sourceManifest.set(childSourcePath, entry.stat);
+          closeOwned(entry.fd);
+        } else {
+          closeOwned(entry.fd);
+          throw new Error('WORKSPACE_ROOT_UNSAFE_LEAF');
+        }
+      }
+
+      verifyLocalDirectory(sourceDirectory);
+      verifyLocalDirectory(destinationParent);
+      assertDestinationAbsent(destinationParent, destinationParts.name);
+      copyPrepared = true;
+      const destinationRootPath = destinationParent.procPath + '/' + destinationParts.name;
+      mkdirSync(destinationRootPath, { mode: 0o700 });
+      markStarted();
+      const destinationRoot = openCreatedDirectory(destinationParent, destinationParts.name);
+
+      const destinationManifest = new Map<string, BigIntStats>();
+      const destinationEntries = new Map<string, string[]>();
+      const copyRootNames = verifyExpectedNames(sourceDirectory, sourcePath, sourceEntries);
+      const copyStack: Array<{
+        source: LocalDirectory;
+        destination: LocalDirectory;
+        sourcePath: string;
+        destinationPath: string;
+        names: string[];
+        index: number;
+        closeSource: boolean;
+        closeDestination: boolean;
+      }> = [{
+        source: sourceDirectory,
+        destination: destinationRoot,
+        sourcePath,
+        destinationPath,
+        names: copyRootNames,
+        index: 0,
+        closeSource: false,
+        closeDestination: false,
+      }];
+
+      while (copyStack.length > 0) {
+        const frame = copyStack[copyStack.length - 1]!;
+        if (frame.index >= frame.names.length) {
+          const expectedSource = sourceManifest.get(frame.sourcePath);
+          if (!expectedSource) throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+          assertDirectoryVersion(fstatSync(frame.source.fd, { bigint: true }), expectedSource);
+          verifyLocalDirectory(frame.source);
+          verifyLocalDirectory(frame.destination);
+          destinationManifest.set(frame.destinationPath, fstatSync(frame.destination.fd, { bigint: true }));
+          destinationEntries.set(frame.destinationPath, frame.names);
+          if (frame.closeSource) closeOwned(frame.source.fd);
+          if (frame.closeDestination) closeOwned(frame.destination.fd);
+          copyStack.pop();
+          continue;
+        }
+
+        const name = frame.names[frame.index++]!;
+        const childSourcePath = frame.sourcePath + '/' + name;
+        const childDestinationPath = frame.destinationPath + '/' + name;
+        validatePath(childSourcePath);
+        validatePath(childDestinationPath);
+        const expectedSource = sourceManifest.get(childSourcePath);
+        if (!expectedSource) throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+        const sourceEntry = openLocalEntry(frame.source, name);
+
+        if (expectedSource.isDirectory()) {
+          assertDirectoryVersion(sourceEntry.stat, expectedSource);
+          verifyLocalDirectory(frame.destination);
+          mkdirSync(frame.destination.procPath + '/' + name, { mode: 0o700 });
+          markStarted();
+          const destinationChild = openCreatedDirectory(frame.destination, name);
+          const sourceChild = asLocalDirectory(sourceEntry, frame.source, name);
+          const names = verifyExpectedNames(sourceChild, childSourcePath, sourceEntries);
+          copyStack.push({
+            source: sourceChild,
+            destination: destinationChild,
+            sourcePath: childSourcePath,
+            destinationPath: childDestinationPath,
+            names,
+            index: 0,
+            closeSource: true,
+            closeDestination: true,
+          });
+        } else if (expectedSource.isFile()) {
+          assertTreeFileVersion(sourceEntry.stat, expectedSource);
+          const finalStat = copyRegularTreeFile(sourceEntry, frame.source, frame.destination, name, expectedSource);
+          destinationManifest.set(childDestinationPath, finalStat);
+        } else {
+          closeOwned(sourceEntry.fd);
+          throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
+        }
+      }
+
+      verifyTree(sourceDirectory, sourcePath, sourceManifest, sourceEntries);
+      finalizeDestinationTree(
+        destinationRoot,
+        destinationPath,
+        sourcePath,
+        destinationManifest,
+        destinationEntries,
+        sourceManifest,
+      );
+      verifyLocalDirectory(destinationRoot);
+      verifyCurrent();
+      return true;
+      })();
+    } catch (error) {
+      operationFailed = true;
+      operationError = error;
+    }
+    let cleanupError: unknown;
+    for (const fd of [...ownedFds].reverse()) {
+      try { closeOwned(fd); } catch (error) { cleanupError ??= error; }
+    }
+    if (operationFailed) throw operationError;
+    if (cleanupError !== undefined) throw cleanupError;
+    return result ?? false;
+  }
+
   function prepareRegularDelete(path: string): { commit(markStarted: () => void): void } {
     let name: string;
     try {
@@ -696,6 +1262,9 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
       return Object.freeze({ commit: (source: WorkspaceRegularCopySource, markStarted: () => void) => {
         withoutCopyFdPaths(() => destination.commit(source, markStarted));
       } });
+    },
+    copyDirectoryTree(sourcePath: string, destinationPath: string, validatePath: (path: string) => void, markStarted: () => void) {
+      return withoutCopyFdPaths(() => copyDirectoryTree(sourcePath, destinationPath, validatePath, markStarted));
     },
     prepareRegularDelete(path: string) {
       const deletion = withoutCopyFdPaths(() => prepareRegularDelete(path));
