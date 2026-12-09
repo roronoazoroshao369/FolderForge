@@ -261,14 +261,15 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
     try {
       const leafStat = fstatSync(leafFd, { bigint: true });
       // O_PATH never opens a nonregular entry for I/O; reject *before* reopening.
-      if (!leafStat.isFile() || leafStat.dev !== rootStat.dev) throw new Error('WORKSPACE_ROOT_UNSAFE_LEAF');
+      assertSingleLinkRegularLeaf(leafStat, rootStat);
       if (leafStat.size > BigInt(TEXT_LIMIT)) throw new Error('WORKSPACE_ROOT_FILE_TOO_LARGE');
       // The only followed link is an identity-verified procfs descriptor link,
       // never an untrusted workspace path. A later leaf rename cannot retarget it.
       const dataFd = openSync(verifiedProcFd(leafFd, leafStat), constants.O_RDONLY | constants.O_NONBLOCK);
       try {
         const dataStat = fstatSync(dataFd, { bigint: true });
-        if (!dataStat.isFile() || fingerprint(dataStat) !== fingerprint(leafStat)) {
+        assertSingleLinkRegularLeaf(dataStat, rootStat);
+        if (fingerprint(dataStat) !== fingerprint(leafStat)) {
           throw new Error('WORKSPACE_ROOT_UNSAFE_LEAF');
         }
         const chunks: Buffer[] = [];
@@ -282,6 +283,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
           if (total > TEXT_LIMIT) throw new Error('WORKSPACE_ROOT_FILE_TOO_LARGE');
           chunks.push(chunk.subarray(0, count));
         }
+        assertSingleLinkRegularLeaf(fstatSync(dataFd, { bigint: true }), rootStat);
         bytes = Buffer.concat(chunks, total);
       } finally {
         closeSync(dataFd);

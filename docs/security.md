@@ -420,16 +420,17 @@ is introduced. OAuth/tunnel/standalone paths retain their separate semantics;
 queued SSE, persistent workflows and non-cooperative descendants are not
 covered by this bounded contract.
 
-On Linux x64/arm64, managed `file_read` follows the requested lexical path
-from a verified procfs root descriptor through held, same-device directory
-identities. Symlink components and non-regular or cross-device leaves fail
-closed. The original leaf inode is verified before data I/O; root and held
-intermediate directory attachment are rechecked around the read and after
-awaited authority checks. A denied descriptor read never falls back to a
-pathname reader. This is not a general root sandbox or mount/hardlink policy:
-other file operations, startup, subprocesses and other platforms still lack
-this descriptor proof. Same-UID adversaries remain outside OS confinement
-claims; owner-host qualification remains outstanding.
+On Linux x64/arm64, managed `file_read` and `file_read_many` follow each requested
+lexical path from a verified procfs root descriptor through held, same-device
+directory identities. Symlink components are rejected. Both the initial leaf
+descriptor and the data descriptor must identify a regular file on the root's
+device with exactly one hard link before data I/O. The reader checks the held
+data descriptor again after reading, before closing it. A process with directory
+write access can change the link count between or after these checks. The root and
+held intermediate directories are rechecked around the read and after awaited
+authority checks. A denied descriptor read never falls back to a pathname
+reader. Host-level isolation from same-UID processes and owner-host qualification
+remain outstanding.
 
 **Managed text mutations (UA-002).** On Linux x64/arm64, `file_write`,
 `file_edit_block` and `file_patch` require a regular file on the workspace root's

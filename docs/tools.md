@@ -76,6 +76,12 @@ x64/arm64 copy supports regular files under existing parent directories.
 and skips anything the path
 policy denies, so secrets, `node_modules`, and `.git` internals never leak.
 
+On managed Linux x64/arm64, `file_read` and `file_read_many` require a regular
+file on the workspace root's device with exactly one hard link at the descriptor
+checks before and after reading. This also excludes files with multiple names inside the
+same workspace. `file_read_many` reports a per-file error for such an entry and
+continues with the rest of the batch.
+
 On managed Linux x64/arm64, `file_write`, `file_edit_block` and `file_patch`
 require a regular file on the same device as the workspace root with exactly one
 hard link. These tools reject an existing file with multiple hard links before
