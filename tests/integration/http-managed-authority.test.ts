@@ -178,6 +178,30 @@ describe('private managed static HTTP authority', () => {
   );
 
 
+  it('keeps ten concurrent sessions on one shared credential bound to one agent principal', async () => {
+    const f = await fixture();
+    const sessions = await Promise.all(Array.from({ length: 10 }, () => f.connect()));
+    const sessionIds = sessions.map(({ sessionId }) => sessionId);
+    expect(sessionIds.every(id => typeof id === 'string' && id.length > 0)).toBe(true);
+    expect(new Set(sessionIds).size).toBe(sessions.length);
+
+    const before = f.calls.length;
+    const results = await Promise.all(sessions.map(({ client }) => client.listTools()));
+    for (const result of results) expect(result.tools.map(tool => tool.name)).toEqual(['fixture_read']);
+    expect(f.dispatches()).toBe(sessions.length);
+
+    const observed = f.calls.slice(before);
+    const principalId = credentialPrincipalId(token);
+    expect(new Set(observed.map(({ principal }) => principal.sessionId))).toEqual(
+      new Set(sessionIds.map(id => scopedSessionId(principalId, id))),
+    );
+    expect(new Set(observed.map(({ principal }) => principal.id))).toEqual(new Set([principalId]));
+    const projectId = projectPrincipalId(f.root);
+    expect(observed.every(({ credential, principal }) =>
+      credential === digest && principal.authMode === 'token' && principal.role === 'agent' && principal.projectId === projectId,
+    )).toBe(true);
+  });
+
   it('passes only verified full digest and server-issued scoped identity, then rechecks each exchange', async () => {
     const f = await fixture();
     const connected = await f.connect();
