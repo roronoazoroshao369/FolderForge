@@ -1210,6 +1210,86 @@ describe.skipIf(!supportsBackend)('managed file_copy via held source and destina
     expect(fs.readdirSync('/proc/self/fd').length).toBe(fdCount);
   });
 
+  it('checks the live grant before directory creation and verifies both trees after the delivery check', async () => {
+    const h = fixture();
+    const source = join(h.root, 'tree');
+    const target = join(h.root, 'tree-copy');
+    mkdirSync(source);
+    writeFileSync(join(source, 'ordinary.txt'), 'fixture');
+    const targetAtCheck: boolean[] = [];
+    const verifiedAfterDelivery = new Set<string>();
+    const originalReadDir = fs.readdirSync;
+    const spy = vi.spyOn(fs, 'readdirSync').mockImplementation((...args: Parameters<typeof fs.readdirSync>) => {
+      if (targetAtCheck.length === 3 && typeof args[0] === 'string' && args[0].startsWith('/proc/self/fd/')) {
+        verifiedAfterDelivery.add(realpathSync.native(args[0]));
+      }
+      return Reflect.apply(originalReadDir, fs, args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const result = await copy(h, 'tree', 'tree-copy', false, async () => {
+        targetAtCheck.push(fs.existsSync(target));
+        return h.grant;
+      });
+      expect(result).toMatchObject({ ok: true, data: { directory: true } });
+      expect(targetAtCheck).toEqual([false, false, true]);
+      expect(verifiedAfterDelivery.has(source)).toBe(true);
+      expect(verifiedAfterDelivery.has(target)).toBe(true);
+      expect(fs.readFileSync(join(target, 'ordinary.txt'), 'utf8')).toBe('fixture');
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it('stops before creating a directory when the live pre-commit grant check fails', async () => {
+    const h = fixture();
+    mkdirSync(join(h.root, 'tree'));
+    const fdCount = fs.readdirSync('/proc/self/fd').length;
+    let checks = 0;
+    const result = await copy(h, 'tree', 'tree-copy', false, async () => {
+      if (++checks === 2) throw new Error('WORKSPACE_BINDING_STALE');
+      return h.grant;
+    });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('WORKSPACE_BINDING_STALE') });
+    expect(result.execution).not.toBe('outcome_uncertain');
+    expect(fs.existsSync(join(h.root, 'tree-copy'))).toBe(false);
+    expect(fs.readdirSync('/proc/self/fd').length).toBe(fdCount);
+  });
+
+  it('withholds directory-copy success and closes descriptors when the delivery grant fails', async () => {
+    const h = fixture();
+    mkdirSync(join(h.root, 'tree'));
+    writeFileSync(join(h.root, 'tree', 'note.txt'), 'ordinary note');
+    const fdCount = fs.readdirSync('/proc/self/fd').length;
+    let checks = 0;
+    const result = await copy(h, 'tree', 'tree-copy', false, async () => {
+      if (++checks === 3) throw new Error('WORKSPACE_BINDING_STALE');
+      return h.grant;
+    });
+    expect(checks).toBe(3);
+    expect(result).toMatchObject({ ok: false, execution: 'outcome_uncertain' });
+    expect(result.data).toBeUndefined();
+    expect(fs.readFileSync(join(h.root, 'tree-copy', 'note.txt'), 'utf8')).toBe('ordinary note');
+    expect(fs.readdirSync('/proc/self/fd').length).toBe(fdCount);
+  });
+
+  it.each([0o075, 0o440])('rejects unverifiable final directory mode %i before creating the destination', async (mode) => {
+    const h = fixture();
+    const child = join(h.root, 'tree', 'child');
+    mkdirSync(child, { recursive: true });
+    writeFileSync(join(child, 'note.txt'), 'ordinary note');
+    const fdCount = fs.readdirSync('/proc/self/fd').length;
+    fs.chmodSync(child, mode);
+    try {
+      const result = await copy(h, 'tree', 'tree-copy');
+      expect(result).toMatchObject({ ok: false, error: expect.stringContaining('WORKSPACE_ROOT_COPY_DIRECTORY_MODE_UNVERIFIABLE') });
+      expect(result.execution).not.toBe('outcome_uncertain');
+      expect(fs.existsSync(join(h.root, 'tree-copy'))).toBe(false);
+      expect(fs.readdirSync('/proc/self/fd').length).toBe(fdCount);
+    } finally { fs.chmodSync(child, 0o700); }
+  });
+
   it('uses descriptor-backed directory copy without a cpSync pathname fallback', async () => {
     const h = fixture();
     const sourceRoot = join(h.root, 'tree');

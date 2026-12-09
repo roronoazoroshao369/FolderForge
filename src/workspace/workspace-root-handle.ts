@@ -40,7 +40,7 @@ export interface WorkspaceRootHandle {
   /** Pin an existing destination or an absent leaf beneath existing held directories. */
   prepareRegularCopyDestination(path: string, overwrite: boolean): WorkspaceRegularCopyDestination;
   /** Copy a managed directory tree into a new leaf; false means the source is a regular file. */
-  copyDirectoryTree(sourcePath: string, destinationPath: string, validatePath: (path: string) => void, markStarted: () => void): boolean;
+  copyDirectoryTree(sourcePath: string, destinationPath: string, validatePath: (path: string) => void, revalidate: () => Promise<void>, markStarted: () => void): Promise<boolean>;
   /** Pin an ordinary single-link leaf; verify unlink outcome through its held identity. */
   prepareRegularDelete(path: string): { commit(markStarted: () => void): void };
   /** Recheck the held root, last nested directory chain and any prepared leaf. */
@@ -74,15 +74,16 @@ function assertCopyVersion(current: BigIntStats, expected: BigIntStats): void {
   }
 }
 
-function withoutCopyFdPaths<T>(run: () => T): T {
-  try { return run(); } catch (error) {
-    // Native fs exceptions may embed our private /proc descriptor path.
-    // Retain the diagnostic without leaking descriptor numbers.
-    if (error instanceof Error && error.message.includes(`${PROC_FDS}/`)) {
-      throw new Error(error.message.replace(/\/proc\/self\/fd\/\d+/g, '[held filesystem identity]'));
-    }
-    throw error;
+function rethrowWithoutCopyFdPaths(error: unknown): never {
+  // Native fs exceptions may embed our private /proc descriptor path.
+  if (error instanceof Error && error.message.includes(`${PROC_FDS}/`)) {
+    throw new Error(error.message.replace(/\/proc\/self\/fd\/\d+/g, '[held filesystem identity]'));
   }
+  throw error;
+}
+
+function withoutCopyFdPaths<T>(run: () => T): T {
+  try { return run(); } catch (error) { return rethrowWithoutCopyFdPaths(error); }
 }
 
 export function supportsWorkspaceRootHandlePlatform(): boolean {
@@ -643,12 +644,13 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
     });
   }
 
-  function copyDirectoryTree(
+  async function copyDirectoryTree(
     sourcePath: string,
     destinationPath: string,
     validatePath: (path: string) => void,
+    revalidate: () => Promise<void>,
     markStarted: () => void,
-  ): boolean {
+  ): Promise<boolean> {
     assertCopyUnprepared();
     clearDirectories();
     const sourceParts = splitLeaf(sourcePath);
@@ -770,6 +772,20 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
       verifyLocalDirectory(directory);
       const names = readdirSync(directory.procPath).sort();
       verifyLocalDirectory(directory);
+      return names;
+    }
+
+    function preflightDirectoryNames(directory: LocalDirectory): string[] {
+      // The destination is owned by this process, even if the source is
+      // readable via its group/other bits. Verify the final mode without
+      // relying on a DAC override or temporarily broadening permissions.
+      if ((directory.stat.mode & 0o400n) === 0n) {
+        throw new Error('WORKSPACE_ROOT_COPY_DIRECTORY_MODE_UNVERIFIABLE');
+      }
+      const names = readDirectoryNames(directory);
+      if (names.length && (directory.stat.mode & 0o100n) === 0n) {
+        throw new Error('WORKSPACE_ROOT_COPY_DIRECTORY_MODE_UNVERIFIABLE');
+      }
       return names;
     }
 
@@ -944,7 +960,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
       }
     }
 
-    function setDirectoryMode(directory: LocalDirectory, mode: bigint): void {
+    function setDirectoryMode(directory: LocalDirectory, mode: bigint): BigIntStats {
       verifyLocalDirectory(directory);
       const fd = own(openSync(verifiedProcFd(directory.fd, directory.stat), constants.O_RDONLY | constants.O_DIRECTORY));
       try {
@@ -958,10 +974,11 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
             (after.mode & 0o777n) !== (mode & 0o777n)) {
           throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
         }
+        verifyLocalDirectory(directory);
+        return after;
       } finally {
         closeOwned(fd);
       }
-      verifyLocalDirectory(directory);
     }
 
     function finalizeDestinationTree(
@@ -991,7 +1008,8 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
           }
           assertDirectoryVersion(fstatSync(frame.directory.fd, { bigint: true }), expectedDestination);
           verifyLocalDirectory(frame.directory);
-          setDirectoryMode(frame.directory, expectedSource.mode);
+          // chmod updates the directory version; pin the finalized one for delivery.
+          destinationManifest.set(frame.path, setDirectoryMode(frame.directory, expectedSource.mode));
           if (frame.closeOnPop) closeOwned(frame.directory.fd);
           stack.pop();
           continue;
@@ -1020,7 +1038,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
     let operationError: unknown;
     let operationFailed = false;
     try {
-      result = (() => {
+      result = await (async () => {
       const sourceParent = openLocalDirectoryPath(sourceParts.segments);
       const sourceEntry = openLocalEntry(sourceParent, sourceParts.name);
       if (sourceEntry.stat.isFile()) {
@@ -1049,7 +1067,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
       const sourceManifest = new Map<string, BigIntStats>();
       const sourceEntries = new Map<string, string[]>();
       sourceManifest.set(sourcePath, sourceDirectory.stat);
-      const initialNames = readDirectoryNames(sourceDirectory);
+      const initialNames = preflightDirectoryNames(sourceDirectory);
       sourceEntries.set(sourcePath, initialNames);
       const scanStack: Array<TreeFrame> = [{
         directory: sourceDirectory,
@@ -1083,7 +1101,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
           }
           const child = asLocalDirectory(entry, frame.directory, name);
           sourceManifest.set(childSourcePath, entry.stat);
-          const names = readDirectoryNames(child);
+          const names = preflightDirectoryNames(child);
           sourceEntries.set(childSourcePath, names);
           scanStack.push({ directory: child, path: childSourcePath, names, index: 0, closeOnPop: true });
         } else if (entry.stat.isFile()) {
@@ -1096,7 +1114,11 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
         }
       }
 
+      // Keep the pinned roots across the live broker check. The scan itself
+      // is not authorization to create the destination.
+      await revalidate();
       verifyLocalDirectory(sourceDirectory);
+      assertDirectoryVersion(fstatSync(sourceDirectory.fd, { bigint: true }), sourceDirectory.stat);
       verifyLocalDirectory(destinationParent);
       assertDestinationAbsent(destinationParent, destinationParts.name);
       copyPrepared = true;
@@ -1190,7 +1212,10 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
         destinationEntries,
         sourceManifest,
       );
-      verifyLocalDirectory(destinationRoot);
+      // Do not release the tree roots or trust a pre-await snapshot for delivery.
+      await revalidate();
+      verifyTree(sourceDirectory, sourcePath, sourceManifest, sourceEntries);
+      verifyTree(destinationRoot, destinationPath, destinationManifest, destinationEntries);
       verifyCurrent();
       return true;
       })();
@@ -1263,8 +1288,8 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
         withoutCopyFdPaths(() => destination.commit(source, markStarted));
       } });
     },
-    copyDirectoryTree(sourcePath: string, destinationPath: string, validatePath: (path: string) => void, markStarted: () => void) {
-      return withoutCopyFdPaths(() => copyDirectoryTree(sourcePath, destinationPath, validatePath, markStarted));
+    copyDirectoryTree(sourcePath: string, destinationPath: string, validatePath: (path: string) => void, revalidate: () => Promise<void>, markStarted: () => void) {
+      return copyDirectoryTree(sourcePath, destinationPath, validatePath, revalidate, markStarted).catch(rethrowWithoutCopyFdPaths);
     },
     prepareRegularDelete(path: string) {
       const deletion = withoutCopyFdPaths(() => prepareRegularDelete(path));

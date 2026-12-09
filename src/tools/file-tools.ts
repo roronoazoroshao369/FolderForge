@@ -316,14 +316,14 @@ async function managedFileCopy(args: Record<string, unknown>, ctx: ToolContext):
     try {
       const [sourcePath, destinationPath] = paths();
       const directoryHandle = open();
-      const copiedDirectory = directoryHandle.copyDirectoryTree(
+      const copiedDirectory = await directoryHandle.copyDirectoryTree(
         sourcePath,
         destinationPath,
         (path) => { ctx.container.policy.path.resolveSafe(path, ctx.projectRoot); },
+        revalidate,
         () => { mutationStarted = true; },
       );
       if (copiedDirectory) {
-        await revalidate();
         return { ok: true, data: { copied: true, directory: true, from, to } };
       }
       const sourceHandle = open();
@@ -609,7 +609,7 @@ export function fileTools(): ToolDefinition[] {
         properties: {
           from: { type: 'string', description: 'Source path.' },
           to: { type: 'string', description: 'Destination path.' },
-          overwrite: { type: 'boolean', description: 'Allow replacing an existing destination where supported; managed directory copies require a new destination directory.' },
+          overwrite: { type: 'boolean', description: 'Allow replacing an existing destination on supported workspaces.' },
         },
         required: ['from', 'to'],
       },
@@ -649,7 +649,7 @@ export function fileTools(): ToolDefinition[] {
         properties: {
           from: { type: 'string', description: 'Source path.' },
           to: { type: 'string', description: 'Destination path.' },
-          overwrite: { type: 'boolean', description: 'Allow replacing an existing destination.' },
+          overwrite: { type: 'boolean', description: 'Allow replacing an existing destination where supported; managed directory copies require a new destination directory.' },
         },
         required: ['from', 'to'],
       },
