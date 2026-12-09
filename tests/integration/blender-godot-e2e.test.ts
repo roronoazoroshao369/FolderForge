@@ -1,8 +1,9 @@
 import { PNG } from 'pngjs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { capturePrivateTileFrames, fixtureShutdown, privateDisplayEnv } from './godot-private-viewport-fixture.js';
 
-// Synthetic UA-021 movement oracle. No engine or display is run by this suite.
-// A later viewport fixture can pass its original, retrieved PNG buffers here.
+// Shared UA-021 pixel oracle. The default suite uses only synthetic frames;
+// the separate native test is opt-in and requires its own virtual X server.
 const WIDTH = 8;
 const HEIGHT = 5;
 const BACKGROUND = 0x17314bff;
@@ -69,3 +70,57 @@ describe('UA-021 synthetic tile pixel oracle', () => {
       .toThrow('after: unexpected RGBA at (0,0)');
   });
 });
+
+describe('UA-021 private viewport guards', () => {
+  it('does not inherit desktop, authentication or session environment', () => {
+    const env = privateDisplayEnv('/test/fixture');
+    for (const key of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS']) {
+      expect(env).not.toHaveProperty(key);
+    }
+    expect(env.HOME).toBe('/test/fixture');
+  });
+
+  it('allows graceful cleanup on timeout without escalating after close', () => {
+    vi.useFakeTimers();
+    const signal = vi.fn(), fail = vi.fn();
+    const shutdown = fixtureShutdown(signal, fail);
+    try {
+      vi.advanceTimersByTime(30_000);
+      expect(signal.mock.calls).toEqual([['SIGTERM']]);
+      expect(fail).toHaveBeenCalledOnce();
+      shutdown.finish();
+      vi.advanceTimersByTime(30_000);
+      expect(signal.mock.calls).toEqual([['SIGTERM']]);
+    } finally { shutdown.finish(); vi.useRealTimers(); }
+  });
+
+  it('escalates once only when the fixture group has not closed after the grace period', () => {
+    vi.useFakeTimers();
+    const signal = vi.fn(), fail = vi.fn();
+    const shutdown = fixtureShutdown(signal, fail);
+    try {
+      shutdown.stop('fixture output bound');
+      shutdown.stop('duplicate stop');
+      vi.advanceTimersByTime(1_999);
+      expect(signal.mock.calls).toEqual([['SIGTERM']]);
+      vi.advanceTimersByTime(1);
+      expect(signal.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']]);
+      expect(fail.mock.calls).toEqual([['fixture output bound']]);
+    } finally { shutdown.finish(); vi.useRealTimers(); }
+  });
+
+  it('refuses an unspecified native binary before attempting to start any program', async () => {
+    await expect(capturePrivateTileFrames(undefined)).rejects.toThrow('FOLDERFORGE_TEST_GODOT');
+  });
+});
+
+// No ambient desktop, SDK/transport receipt, Blender import, or export claim.
+// Provision Linux with xvfb-run, Xvfb, xauth, software GL and Godot 4.7.2.
+// Set FF_GODOT_VIEWPORT_GOLDEN=1 and FOLDERFORGE_TEST_GODOT=/absolute/path/to/godot.
+it.skipIf(process.env.FF_GODOT_VIEWPORT_GOLDEN !== '1')(
+  'checks actual game viewport pixels before and after the named input on private Xvfb',
+  async () => {
+    const [before, after] = await capturePrivateTileFrames(process.env.FOLDERFORGE_TEST_GODOT);
+    assertTileMovedRight(before, after);
+  }, 45_000,
+);
