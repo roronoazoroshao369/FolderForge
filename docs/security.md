@@ -431,6 +431,17 @@ other file operations, startup, subprocesses and other platforms still lack
 this descriptor proof. Same-UID adversaries remain outside OS confinement
 claims; owner-host qualification remains outstanding.
 
+**Managed text mutations (UA-002).** On Linux x64/arm64, `file_write`,
+`file_edit_block` and `file_patch` require a regular file on the workspace root's
+device with one hard link. The handlers check the held inode before reading the
+original text for an edit or diff, before truncating or writing, and before
+returning the result. For exclusive creation, they check the new inode before
+writing the payload and again before returning. If a check fails after a
+directory or file may have been created or a file modified, the handlers return
+`outcome_uncertain` and withhold the diff. Clients must avoid automatic retry or
+rollback by pathname. A process with directory write access can still add or
+remove a hard link between checks.
+
 **Managed regular-file delete (UA-002, merged in #273).**
 On Linux x64/arm64, managed delete pins an ordinary same-device single-link
 regular leaf and its existing lexical directory chain. Recheck live grant

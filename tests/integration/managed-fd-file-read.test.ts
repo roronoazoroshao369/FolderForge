@@ -608,6 +608,130 @@ describe.skipIf(!supportsBackend)('managed file_write and contextless file_patch
   }
 });
 
+describe.skipIf(!supportsBackend)('managed edit link count', () => {
+  it.each([
+    { name: 'write', tool: 'file_write', args: { content: 'updated' } },
+    { name: 'contextless patch', tool: 'file_patch', args: { newText: 'updated' } },
+    { name: 'contextual patch', tool: 'file_patch', args: { oldText: 'nested', newText: 'updated' } },
+    { name: 'block edit', tool: 'file_edit_block', args: { oldText: 'nested', newText: 'updated' } },
+    { name: 'patch diagnostic', tool: 'file_patch', args: { oldText: 'missing', newText: 'updated' } },
+    { name: 'block edit diagnostic', tool: 'file_edit_block', args: { oldText: 'missing', newText: 'updated' } },
+  ])('refuses $name on a regular file with two names', async ({ tool, args }) => {
+    const h = fixture();
+    const path = 'nested/safe.txt';
+    const source = join(h.root, path);
+    const alias = join(h.root, 'second-name.txt');
+    fs.linkSync(source, alias);
+    const initial = lstatSync(source, { bigint: true });
+    const fdCount = fs.readdirSync('/proc/self/fd').length;
+
+    const result = await h.registry.callAgent(tool, { path, ...args }, {
+      principal: h.principal, workspaceAttachment: async () => h.grant,
+    });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('WORKSPACE_ROOT_UNSAFE_LEAF') });
+    expect(result.execution).not.toBe('outcome_uncertain');
+    expect(result.data).toBeUndefined();
+    expect(result.diff).toBeUndefined();
+    for (const name of [source, alias]) {
+      expect(lstatSync(name, { bigint: true })).toMatchObject({
+        dev: initial.dev, ino: initial.ino, nlink: 2n, size: initial.size, mtimeNs: initial.mtimeNs,
+      });
+      expect(fs.readFileSync(name, 'utf8')).toBe('nested content');
+    }
+    expect(fs.readdirSync('/proc/self/fd').length).toBe(fdCount);
+  });
+
+  async function withReportedMultipleLinks<T>(
+    matches: (stat: fs.Stats | fs.BigIntStats) => boolean,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    let observed = false;
+    // Only the reported metadata changes. No filesystem name is added or removed.
+    const stat = new Proxy(fs.fstatSync, {
+      apply(target, receiver, args) {
+        const current = Reflect.apply(target, receiver, args);
+        if (typeof current.nlink === 'bigint' && matches(current)) {
+          Object.defineProperty(current, 'nlink', { value: 2n });
+          observed = true;
+        }
+        return current;
+      },
+    });
+    const spy = vi.spyOn(fs, 'fstatSync').mockImplementation(stat);
+    syncBuiltinESMExports();
+    try {
+      const result = await run();
+      expect(observed).toBe(true);
+      return result;
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  }
+
+  it.each([
+    { phase: 'before commit', check: 2, expectedContents: 'nested content' },
+    { phase: 'before delivery', check: 3, expectedContents: 'updated content' },
+  ])('withholds the result when descriptor link metadata changes $phase', async ({ check, expectedContents }) => {
+    const h = fixture();
+    const source = join(h.root, 'nested/safe.txt');
+    const original = lstatSync(source, { bigint: true });
+    const fdCount = fs.readdirSync('/proc/self/fd').length;
+    let checks = 0;
+    const result = await withReportedMultipleLinks(
+      stat => checks >= check && stat.dev === original.dev && stat.ino === original.ino,
+      () => h.edit('nested/safe.txt', 'nested', 'updated', async () => {
+        checks++;
+        return h.grant;
+      }),
+    );
+    expect(result.ok).toBe(false);
+    if (check === 2) {
+      expect(result.execution).not.toBe('outcome_uncertain');
+    } else {
+      expect(result).toMatchObject({ execution: 'outcome_uncertain', error: expect.stringContaining('Do not retry') });
+    }
+    expect(result.diff).toBeUndefined();
+    expect(result.data).toBeUndefined();
+    expect(fs.readFileSync(source, 'utf8')).toBe(expectedContents);
+    expect(fs.readdirSync('/proc/self/fd').length).toBe(fdCount);
+  });
+
+  it.each([
+    { phase: 'exclusive creation', path: 'nested/new.txt' },
+    { phase: 'truncation', path: 'nested/safe.txt' },
+  ])('withholds the payload after $phase if the empty leaf reports multiple links', async ({ path }) => {
+    const h = fixture();
+    const file = join(h.root, path);
+    const fdCount = fs.readdirSync('/proc/self/fd').length;
+    const result = await withReportedMultipleLinks(stat => {
+      if (!stat.isFile() || stat.size !== 0n) return false;
+      const leaf = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+      return leaf?.ino === stat.ino && leaf.dev === stat.dev;
+    }, () => h.registry.callAgent('file_write', { path, content: 'payload' }, {
+      principal: h.principal, workspaceAttachment: async () => h.grant,
+    }));
+    expect(result).toMatchObject({
+      ok: false, execution: 'outcome_uncertain', error: expect.stringContaining('Do not retry'),
+    });
+    expect(result.diff).toBeUndefined();
+    expect(result.data).toBeUndefined();
+    expect(fs.readFileSync(file, 'utf8')).toBe('');
+    expect(fs.readdirSync('/proc/self/fd').length).toBe(fdCount);
+  });
+
+  it('preserves unmanaged editing of a file with two workspace names', async () => {
+    const h = fixture();
+    const alias = join(h.root, 'second-name.txt');
+    fs.linkSync(join(h.root, 'nested/safe.txt'), alias);
+    const result = await h.registry.call('file_edit_block', {
+      path: 'nested/safe.txt', oldText: 'nested', newText: 'updated',
+    });
+    expect(result).toMatchObject({ ok: true, data: { replaced: 1 } });
+    expect(fs.readFileSync(alias, 'utf8')).toBe('updated content');
+  });
+});
+
 describe.skipIf(!supportsBackend)('managed file_read_many via held workspace descriptors', () => {
   it('keeps per-file diagnostics, secret redaction, binary and payload semantics without following aliases', async () => {
     const h = fixture();
