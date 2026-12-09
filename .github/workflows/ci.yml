@@ -73,7 +73,7 @@ jobs:
       - name: Native Golden A wrapper repair and retest over authenticated MCP SDK
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-ci-mcp-chromium
-        run: npx vitest run tests/integration/native-browser-golden.test.ts --reporter=verbose
+        run: npx vitest run tests/integration/native-browser-golden.test.ts tests/integration/creative-2d.test.ts --reporter=verbose
 
   compatibility:
     name: ${{ matrix.os }} / Node ${{ matrix.node }}
