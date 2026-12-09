@@ -286,7 +286,11 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
           if (total > TEXT_LIMIT) throw new Error('WORKSPACE_ROOT_FILE_TOO_LARGE');
           chunks.push(chunk.subarray(0, count));
         }
-        assertSingleLinkRegularLeaf(fstatSync(dataFd, { bigint: true }), rootStat);
+        const finalStat = fstatSync(dataFd, { bigint: true });
+        assertSingleLinkRegularLeaf(finalStat, rootStat);
+        if (finalStat.size !== dataStat.size || finalStat.mtimeNs !== dataStat.mtimeNs || finalStat.ctimeNs !== dataStat.ctimeNs) {
+          throw new Error('WORKSPACE_ROOT_READ_CONTEXT_CHANGED');
+        }
         bytes = Buffer.concat(chunks, total);
       } finally {
         closeSync(dataFd);
