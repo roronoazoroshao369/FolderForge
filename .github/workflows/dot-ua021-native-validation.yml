@@ -1,0 +1,50 @@
+# Temporary branch-only validation: native tile pixels, not a live-client receipt.
+name: UA-021 private viewport validation
+
+on:
+  push:
+    branches: ['validation/dot-ua021-native-20261209']
+
+permissions:
+  contents: read
+
+jobs:
+  private-viewport:
+    name: Godot 4.7.2 private Xvfb tile motion
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install locked test dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts
+      - name: Ensure disposable runner has the private-display prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -x /usr/bin/xvfb-run || ! -x /usr/bin/Xvfb || ! -x /usr/bin/xauth ]] ||
+             [[ "$(dpkg-query -W -f='${Status}' libgl1-mesa-dri 2>/dev/null || true)" != 'install ok installed' ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri
+          fi
+          test -x /usr/bin/xvfb-run && test -x /usr/bin/Xvfb && test -x /usr/bin/xauth
+      - name: Verify pinned engine and exercise the real viewport fixture
+        shell: bash
+        env:
+          FF_GODOT_VIEWPORT_GOLDEN: '1'
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "$RUNNER_TEMP/ua021-godot.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --retry 2 \
+            'https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip' \
+            --output "$work/godot.zip"
+          printf '%s  %s\n' 'cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4' "$work/godot.zip" | sha256sum --check
+          unzip -p "$work/godot.zip" 'Godot_v4.7.2-stable_linux.x86_64' > "$work/godot"
+          chmod 0700 "$work/godot"
+          FOLDERFORGE_TEST_GODOT="$work/godot" ./node_modules/.bin/vitest run tests/integration/blender-godot-e2e.test.ts --reporter=verbose
