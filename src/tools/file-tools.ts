@@ -720,8 +720,8 @@ export function fileTools(): ToolDefinition[] {
         const normalizedRelative = (abs: string): string =>
           relative(ctx.projectRoot, abs).split(sep).join('/');
 
-        const walk = (dir: string): void => {
-          if (truncated) return;
+        const walk = (dir: string): boolean => {
+          if (truncated) return true;
           let names: string[];
           try {
             // Re-validate immediately before every directory traversal. This
@@ -730,12 +730,12 @@ export function fileTools(): ToolDefinition[] {
             ctx.container.policy.path.resolveSafe(dir, ctx.projectRoot);
             names = readdirSync(dir).sort();
           } catch {
-            return;
+            return false;
           }
           for (const name of names) {
             if (entries.length >= max) {
               truncated = true;
-              return;
+              break;
             }
             const abs = join(dir, name);
             const rel = normalizedRelative(abs);
@@ -769,8 +769,9 @@ export function fileTools(): ToolDefinition[] {
             });
             if (recursive && isDir) walk(abs);
           }
+          return true;
         };
-        walk(rootAbs);
+        if (!walk(rootAbs)) return { ok: false, error: 'Unable to read the requested directory.' };
 
         return {
           ok: true,
