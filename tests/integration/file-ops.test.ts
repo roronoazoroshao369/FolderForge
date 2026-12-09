@@ -199,14 +199,14 @@ describe('file tools integration (Q8)', () => {
   });
 
   describe('list_directory traversal errors', () => {
-    async function listWithReadError(failedDirectory: string, recursive: boolean, code: 'EACCES' | 'EIO') {
-      const { registry } = setup(ws);
-      await registry.call('workspace_activate', { path: ws });
-      const absolute = fs.realpathSync.native(join(ws, failedDirectory));
+    async function listWithReadError(failedDirectory: string, recursive: boolean, code: 'EACCES' | 'EIO', workspaceRoot = ws) {
+      const { registry } = setup(workspaceRoot);
+      await registry.call('workspace_activate', { path: workspaceRoot });
+      const absolute = fs.realpathSync.native(join(workspaceRoot, failedDirectory));
       let injected = false;
       const read = new Proxy(fs.readdirSync, {
         apply(original, receiver, args) {
-          if (args[0] === absolute) {
+          if (typeof args[0] === 'string' && fs.realpathSync.native(args[0]) === absolute) {
             injected = true;
             throw Object.assign(new Error(`fixture read failure at ${absolute}`), { code });
           }
@@ -234,6 +234,14 @@ describe('file tools integration (Q8)', () => {
       expect(result.error).toEqual(expect.any(String));
       expect(result.error).not.toContain('fixture read failure');
       expect(result.error).not.toContain(ws);
+      expect(result.data).toBeUndefined();
+    });
+
+    it('injects the requested-root read failure through a workspace path alias', async () => {
+      const alias = join(ws, 'workspace-alias');
+      symlinkSync(ws, alias, 'junction');
+      const result = await listWithReadError('src', false, 'EACCES', alias);
+      expect(result.ok).toBe(false);
       expect(result.data).toBeUndefined();
     });
 
