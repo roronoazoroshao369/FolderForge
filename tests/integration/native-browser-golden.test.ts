@@ -208,14 +208,18 @@ describe.skipIf(!REQUIRED)('Golden A native pinned child browser / authenticated
         expect(retrieved.content.filter(block => block.type === 'image')).toEqual([image]);
         snapshots.push({ label, id, sha256, ...size });
       };
+      const applyRepairNote = async (snapshot: string, note: string) => {
+        await call('browser_type', { element: 'Repair note', ref: snapshotRef(snapshot, 'textbox', 'Repair note'), text: note });
+        const typed = snapshotText(await call('browser_snapshot'));
+        await call('browser_click', { element: 'Apply repair note', ref: snapshotRef(typed, 'button', 'Apply repair note') });
+        const result = snapshotText(await call('browser_snapshot'));
+        expect(result).toContain(`Applied: ${note}; Button bounds:`);
+        return result;
+      };
       await call('browser_set_viewport', DESKTOP);
       const desktop = await observe();
       assertHealthy(desktop.api, desktop.snapshot);
-      await call('browser_type', { element: 'Repair note', ref: snapshotRef(desktop.snapshot, 'textbox', 'Repair note'), text: 'verified' });
-      const typed = snapshotText(await call('browser_snapshot'));
-      await call('browser_click', { element: 'Apply repair note', ref: snapshotRef(typed, 'button', 'Apply repair note') });
-      const clicked = snapshotText(await call('browser_snapshot'));
-      expect(clicked).toContain('Applied: verified');
+      const clicked = await applyRepairNote(desktop.snapshot, 'verified');
       // Playwright encloses the exact document rectangle in integer pixels.
       // A fractional origin can produce a 121x41 crop for a 120x40 button.
       // Check observed geometry as well as exact PNG dimensions, rather than
@@ -233,6 +237,8 @@ describe.skipIf(!REQUIRED)('Golden A native pinned child browser / authenticated
       await call('browser_set_viewport', MOBILE);
       const mobile = await observe();
       assertHealthy(mobile.api, mobile.snapshot);
+      expect(mobile.snapshot).not.toContain('verified');
+      await applyRepairNote(mobile.snapshot, 'mobile-verified');
       await capture('mobile', {}, MOBILE);
       const launch = container.adapters.status().find(status => status.name === 'playwright');
       expect(launch).toMatchObject({ state: 'ready', launch: { source: 'package-local', packageVersion: runtime.mcpVersion } });
