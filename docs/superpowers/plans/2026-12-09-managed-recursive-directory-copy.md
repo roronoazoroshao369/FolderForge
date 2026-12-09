@@ -50,4 +50,4 @@
 - [x] Step 4: Wire the managed handler. Try descriptor-backed directory copy before the existing regular-file copy path; keep regular-file semantics unchanged. Revalidate the live attachment after the synchronous copy. Convert any exception after the first mutation to the existing generic WORKSPACE_COPY_OUTCOME_UNCERTAIN result.
 - [x] Step 5: Verify GREEN. Re-run the focused managed FD suite and the ordinary file-ops integration suite. Expected: all existing and new tests pass; no descriptor leak.
 - [x] Step 6: Run project checks. Commands: npm run typecheck; npm run lint; npm run architecture:check; npm run docs:check; git diff --check; npm run test -- --reporter=dot --maxWorkers=2. Record exact counts and exit codes.
-- [ ] Step 7: Review and commit. Inspect the complete diff and the retained same-UID namespace risk. Commit the scoped change on the task branch; do not merge without the project's actual review and CI gates.
+- [ ] Step 7: Push, draft PR, exact-head CI and independent review. Implementation commit 2b5a55a exists; internal review is not independent approval. Do not merge without the project's actual review and CI gates.

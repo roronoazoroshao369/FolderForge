@@ -10,7 +10,7 @@
 
 Fresh evidence: managed FD suite 113 PASS / 3 SKIP; file-ops 17/17 PASS; visual SPA 22 PASS / 11 SKIP; discovery-scope 1/1 PASS; full suite 2,243 PASS / 48 SKIP / 0 FAIL (221 files PASS / 4 SKIP, exit 0, 170.71s); typecheck/lint/architecture/docs/build/diff checks PASS. The first full-suite attempt failed because worktree dependencies were incomplete; the exact cause and correction are recorded in CURRENT_CONTEXT and the task SDD progress log. The corrected environment was used for the passing full run.
 
-Status is SOURCE_TESTED only; this increment has not yet been committed, pushed or opened as a PR at this handoff. Internal review only; no independent Dot/sub-agent approval interface is available; Codex invocations remain zero. Keep PR #282 separate. Do not merge without independent project review and exact-head CI.
+Status is SOURCE_TESTED / COMMITTED, not MERGED_MAIN. Implementation commit `2b5a55a6464048ce19dac59c155f2b18012d7c81` is on the task branch and its working tree is clean; push, draft PR and exact-head CI remain pending. Internal review only; no independent Dot/sub-agent approval interface is available; Codex invocations remain zero. Keep PR #282 separate. Do not merge without independent project review and exact-head CI.
 
 Residual risks: HIGH same-UID namespace replacement before the first post-mkdir snapshot remains possible; there is no atomic namespace CAS. st_dev rejects cross-device entries but same-device bind mounts are not excluded, and no safe nested mount fixture was available. Managed move remains unsupported. No real-host writer-fencing, off-host recovery, external-client or C0 qualification. Preserve admin isolation iso_b781c6ce045e430bb5a4; C0 remains HOLD.
 
