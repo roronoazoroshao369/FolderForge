@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import {
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { syncBuiltinESMExports } from 'node:module';
+import fs, {
   mkdtempSync,
   rmSync,
   writeFileSync,
@@ -195,6 +196,68 @@ describe('file tools integration (Q8)', () => {
     expect(names).toContain('src/nested');
     expect(names).toContain('src/nested/deep.txt');
     expect(res.entries.find((e) => e.path === 'src/nested')?.type).toBe('dir');
+  });
+
+  describe('list_directory traversal errors', () => {
+    async function listWithReadError(failedDirectory: string, recursive: boolean, code: 'EACCES' | 'EIO') {
+      const { registry } = setup(ws);
+      await registry.call('workspace_activate', { path: ws });
+      const absolute = fs.realpathSync.native(join(ws, failedDirectory));
+      let injected = false;
+      const read = new Proxy(fs.readdirSync, {
+        apply(original, receiver, args) {
+          if (args[0] === absolute) {
+            injected = true;
+            throw Object.assign(new Error(`fixture read failure at ${absolute}`), { code });
+          }
+          return Reflect.apply(original, receiver, args);
+        },
+      });
+      const spy = vi.spyOn(fs, 'readdirSync').mockImplementation(read);
+      syncBuiltinESMExports();
+      try {
+        const result = await registry.call('list_directory', { path: 'src', recursive });
+        expect(injected).toBe(true);
+        return result;
+      } finally {
+        spy.mockRestore();
+        syncBuiltinESMExports();
+      }
+    }
+
+    it.each([
+      { recursive: false, code: 'EACCES' as const },
+      { recursive: true, code: 'EIO' as const },
+    ])('fails without listing data when the requested root cannot be read (recursive=$recursive)', async ({ recursive, code }) => {
+      const result = await listWithReadError('src', recursive, code);
+      expect(result.ok).toBe(false);
+      expect(result.error).toEqual(expect.any(String));
+      expect(result.error).not.toContain('fixture read failure');
+      expect(result.error).not.toContain(ws);
+      expect(result.data).toBeUndefined();
+    });
+
+    it('reports a readable empty directory as a successful listing', async () => {
+      mkdirSync(join(ws, 'empty'));
+      const { registry } = setup(ws);
+      await registry.call('workspace_activate', { path: ws });
+      for (const recursive of [false, true]) {
+        expect(await registry.call('list_directory', { path: 'empty', recursive })).toMatchObject({
+          ok: true, data: { path: 'empty', recursive, count: 0, truncated: false, entries: [] },
+        });
+      }
+    });
+
+    it('keeps readable siblings when a recursive child cannot be read', async () => {
+      mkdirSync(join(ws, 'src', 'nested'));
+      writeFileSync(join(ws, 'src', 'nested', 'child.txt'), 'fixture');
+      expect(await listWithReadError('src/nested', true, 'EACCES')).toMatchObject({
+        ok: true, data: {
+          count: 2, truncated: false, skippedUnsafe: [],
+          entries: [{ path: 'src/hello.txt', type: 'file' }, { path: 'src/nested', type: 'dir' }],
+        },
+      });
+    });
   });
 
   it('does not follow nested symlinks while listing recursively', async () => {
