@@ -54,6 +54,20 @@ describe('child MCP result normalization', () => {
     expect(result.content).toHaveLength(2);
   });
 
+  it('retains a structured child failure without inventing renderable content', () => {
+    const raw = {
+      isError: true,
+      content: [],
+      structuredContent: { reason: 'window selection unavailable' },
+    };
+    const result = childCallToToolResult(raw, 'child action');
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe('child action failed: child MCP returned isError=true');
+    expect(result.data).toEqual(raw);
+    expect(result.content).toBeUndefined();
+  });
+
   it('turns child isError into a FolderForge error for audit correctness', () => {
     const result = childCallToToolResult(
       { isError: true, content: [{ type: 'text', text: 'invalid selector' }] },
