@@ -44,7 +44,6 @@ export function OverviewScreen() {
   const running = instances.filter((i) => i.state === 'running').length;
   const liveTunnels = (tunnels.data?.tunnels ?? []).filter((t) => t.state === 'running').length;
   const pending = approvals.data?.pending?.length ?? 0;
-  const firstLoad = fleet.loading && tunnels.loading && approvals.loading && status.loading;
 
   return (
     <div className="grid gap-6">
@@ -178,8 +177,13 @@ export function OverviewScreen() {
           <ErrorNote message={status.error} />
         </Card>
         <Card title="Fleet quick view" hint="per-folder MCP servers">
-          {firstLoad ? (
+          {fleet.error !== null && instances.length > 0 ? (
+            <p className="mb-2 text-xs text-warn" role="status">Refresh failed. Showing last known instances.</p>
+          ) : null}
+          {fleet.loading ? (
             <SkeletonRows rows={3} />
+          ) : !Array.isArray(fleet.data?.instances) || (fleet.error !== null && instances.length === 0) ? (
+            <p className="text-sm text-muted" role="status">Fleet status unavailable.</p>
           ) : (
             <DataTable
               head={['Instance', 'Port', 'State']}
