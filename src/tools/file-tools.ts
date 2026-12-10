@@ -488,7 +488,10 @@ export function fileTools(): ToolDefinition[] {
         required: ['paths'],
       },
       handler: async (args, ctx) => {
-        const paths = (args.paths as string[]).slice(0, Number(args.maxFiles ?? 25));
+        // The result is keyed by the literal request path. Keep the original selection
+        // boundary, but don't reread or charge a repeated key inside that selection.
+        const selected = (args.paths as string[]).slice(0, Number(args.maxFiles ?? 25));
+        const paths = new Set(selected);
         const maxBytes = Number(args.maxBytes ?? 500_000);
         const managed = ctx.control?.workspaceAttachment && supportsWorkspaceRootHandlePlatform();
         const readBatch = (readFile: (path: string) => Buffer) => {
