@@ -118,30 +118,50 @@ jobs:
                   return 91
               return 76
           seen = set()
+          usable = False
+          observer_failed = False
           with os.fdopen(3, "rb") as stream:
               remaining = 16 * 1024 * 1024
               while line := stream.readline(256 * 1024):
                   remaining -= len(line)
                   if remaining < 0 or not line.endswith(b"\n"):
-                      seen.add(76)
+                      observer_failed = True
                       while stream.read(65536):
                           pass
                       break
                   if not line.startswith(b'{"vertexes":'):
                       continue
                   try:
-                      for v in json.loads(line)["vertexes"]:
-                          if not v.get("error"):
+                      vertices = json.loads(line)["vertexes"]
+                      if not isinstance(vertices, list):
+                          raise ValueError
+                      for v in vertices:
+                          if not isinstance(v, dict):
+                              raise ValueError
+                          if not v.get("name") or not v.get("digest"):
+                              if v.get("error"):
+                                  seen.add(76)
                               continue
-                          if v["error"] == "context canceled":
+                          if not (isinstance(v["name"], str) and
+                                  re.fullmatch(r"sha256:[0-9a-f]{64}", v["digest"])):
+                              raise ValueError
+                          usable = True
+                          if not v.get("error") or v["error"] == "context canceled":
                               continue
-                          if not (v.get("completed") and re.fullmatch(r"sha256:[0-9a-f]{64}", v.get("digest", ""))):
+                          if not isinstance(v["error"], str):
+                              raise ValueError
+                          if not v.get("completed"):
                               seen.add(76)
                               continue
                           seen.add(phase(v["name"]))
                   except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
-                      seen.add(76)
-          sys.exit(seen.pop() if len(seen) == 1 else 76 if seen else 0)
+                      observer_failed = True
+          # Report coverage only; Docker's own exit status controls whether this is a failure.
+          if observer_failed:
+              sys.exit(94)
+          if not usable:
+              sys.exit(92)
+          sys.exit(seen.pop() if len(seen) == 1 and 76 not in seen else 93)
           OBSERVER
           }
           # Render progress differently; solve exactly once with the same empty context.
@@ -150,8 +170,8 @@ jobs:
             build_phase || build_status=("${PIPESTATUS[@]}")
           if (( build_status[0] != 0 )); then
             case ${build_status[1]} in
-              88|89|90|91) exit "${build_status[1]}" ;;
-              *) exit 76 ;;
+              88|89|90|91|92|93) exit "${build_status[1]}" ;;
+              *) exit 94 ;;
             esac
           fi
           image=$(cat -- "$work/iid") || exit 77
@@ -309,6 +329,9 @@ jobs:
               89) printf '%s\n' 'Pinned CA bundle build input failed; no native acceptance evidence.' ;;
               90) printf '%s\n' 'Pinned Node archive build input failed; no native acceptance evidence.' ;;
               91) printf '%s\n' 'Image provisioning RUN failed; no native acceptance evidence.' ;;
+              92) printf '%s\n' 'Runtime image build failed; no usable BuildKit vertices were observed; no native acceptance evidence.' ;;
+              93) printf '%s\n' 'Runtime image build failed; observed vertices did not identify a unique failed phase; no native acceptance evidence.' ;;
+              94) printf '%s\n' 'Runtime image build failed; phase observer unavailable or over limit; no native acceptance evidence.' ;;
                *) printf '%s\n' 'Managed SDK setup failed; no native acceptance evidence.' ;;
             esac >&2
             exit 1
