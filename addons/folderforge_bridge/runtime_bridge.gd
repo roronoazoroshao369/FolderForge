@@ -288,7 +288,7 @@ func _dispatch(op: String, p: Dictionary):
 			return _ok(out)
 		"get_logs":
 			var n := int(p.get("lines", _logs.size()))
-			var start := max(0, _logs.size() - n)
+			var start := maxi(0, _logs.size() - n)
 			return _ok(_logs.slice(start, _logs.size()))
 		"get_property":
 			return _op_get_property(p)
