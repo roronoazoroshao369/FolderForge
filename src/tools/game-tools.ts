@@ -2316,12 +2316,12 @@ export function gameTools(): ToolDefinition[] {
     // Family 2: export a scene's meshes to a MeshLibrary resource.
     gameTool(
       'game_export_mesh_library',
-      'Export a scene to a MeshLibrary resource (.meshlib/.tres/.res) referencing the source scene. Refuses to clobber unless overwrite=true.',
+      'Write a text .tres MeshLibrary from a Godot format=3 scene: Node3D root with direct MeshInstance3D children using local BoxMesh/PlaneMesh resources (default or size only). Other scene features are unsupported. No native import; refuses to overwrite by default.',
       true,
       {
         ...PROJECT_PROP,
         scenePath: { type: 'string', description: 'res:// or project-relative source .tscn.' },
-        outPath: { type: 'string', description: 'Output MeshLibrary path (.meshlib/.tres/.res).' },
+        outPath: { type: 'string', description: 'Output text MeshLibrary path (.tres only).' },
         overwrite: { type: 'boolean', description: 'Replace an existing output file.' },
       },
       async (args, ctx) => {

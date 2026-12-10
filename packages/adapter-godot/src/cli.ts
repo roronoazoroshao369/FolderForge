@@ -13,6 +13,7 @@ import {
 } from 'node:fs';
 import { resolve, join, relative, sep, dirname } from 'node:path';
 import type { GodotAdapterConfig } from './types.js';
+import { serializeMeshLibrary } from './mesh-library-export.js';
 
 /**
  * Godot headless-CLI adapter (Step 1 - read tier).
@@ -891,35 +892,28 @@ export class GodotCli {
     writeFileSync(loaded.path, withLoadSteps(updated), 'utf8');
     return { ok: true, data: { resPath: toResPath(projectRoot, loaded.path), textureId: id } };
   }
-
-  /**
-   * Export a scene's meshes to a MeshLibrary resource (Family 2). When the Godot
-   * binary is available this can be driven by the editor; for the headless,
-   * binary-less path we write a text `.meshlib`/`.tres` MeshLibrary resource that
-   * references the source scene, so the operation produces a real on-disk
-   * artifact and is verifiable offline.
-   */
+  /** Serialize a supported embedded primitive scene to a text MeshLibrary; no native import is performed. */
   exportMeshLibrary(
     projectRoot: string,
     scenePath: string,
     outPath: string,
     overwrite = false
-  ): GodotCliResult<{ resPath: string; source: string }> {
+  ): GodotCliResult<{ resPath: string; source: string; itemCount: number }> {
     const src = this.loadScene(projectRoot, scenePath);
     if (!src.ok) return { ok: false, error: src.error };
     const abs = this.safeResolve(projectRoot, outPath);
     if (!abs.ok) return { ok: false, error: abs.error };
-    if (!/\.(meshlib|tres|res)$/.test(abs.path)) {
-      return { ok: false, error: 'MeshLibrary output must end in .meshlib, .tres, or .res' };
+    if (!abs.path.endsWith('.tres')) {
+      return { ok: false, error: 'Offline MeshLibrary export writes text .tres only; .res and .meshlib are not supported.' };
     }
     if (existsSync(abs.path) && !overwrite) {
       return { ok: false, error: `Output exists (pass overwrite=true): ${outPath}` };
     }
-    const sourceRes = toResPath(projectRoot, src.path);
-    const body = `[gd_resource type="MeshLibrary" format=3]\n\n[resource]\nresource_name = "${sourceRes}"\n`;
+    const library = serializeMeshLibrary(src.text);
+    if (!library.ok) return { ok: false, error: library.error };
     mkdirSync(dirname(abs.path), { recursive: true });
-    writeFileSync(abs.path, body, 'utf8');
-    return { ok: true, data: { resPath: toResPath(projectRoot, abs.path), source: sourceRes } };
+    writeFileSync(abs.path, library.text, 'utf8');
+    return { ok: true, data: { resPath: toResPath(projectRoot, abs.path), source: toResPath(projectRoot, src.path), itemCount: library.itemCount } };
   }
 
   /**

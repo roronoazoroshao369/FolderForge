@@ -1580,30 +1580,29 @@ describe('game tools integration (Godot Step 5d - editor/scene helpers, 149/149)
     expect(res.error).toMatch(/not found/i);
   });
 
-  it('exports a scene to a MeshLibrary resource (game_export_mesh_library)', async () => {
+  it('exports real embedded mesh items through game_export_mesh_library', async () => {
+    writeFileSync(join(ws, 'tiles.tscn'), [
+      '[gd_scene load_steps=2 format=3]',
+      '[sub_resource type="BoxMesh" id="Box_tile"]',
+      '[node name="Tiles" type="Node3D"]',
+      '[node name="Block" type="MeshInstance3D" parent="."]',
+      'mesh = SubResource("Box_tile")', '',
+    ].join('\n'));
     const { registry } = setup(ws, 'danger');
-    const res = data<{ resPath: string; source: string }>(
-      await registry.call('game_export_mesh_library', {
-        projectPath: ws,
-        scenePath: 'res://main.tscn',
-        outPath: 'res://main.meshlib',
-      })
+    const args = { projectPath: ws, scenePath: 'res://tiles.tscn', outPath: 'res://tiles.tres' };
+    const res = data<{ resPath: string; source: string; itemCount: number }>(
+      await registry.call('game_export_mesh_library', args)
     );
-    expect(res.source).toBe('res://main.tscn');
+    expect(res).toEqual({ source: 'res://tiles.tscn', resPath: 'res://tiles.tres', itemCount: 1 });
     const lib = data<{ content: string }>(
-      await registry.call('game_read_file', { projectPath: ws, filePath: 'main.meshlib' })
+      await registry.call('game_read_file', { projectPath: ws, filePath: 'tiles.tres' })
     );
-    expect(lib.content).toContain('type="MeshLibrary"');
-
-    const clobber = await registry.call('game_export_mesh_library', {
-      projectPath: ws,
-      scenePath: 'res://main.tscn',
-      outPath: 'res://main.meshlib',
-    });
+    expect(lib.content).toContain('[sub_resource type="BoxMesh" id="Mesh_1"]');
+    expect(lib.content).toContain('item/0/name = "Block"\nitem/0/mesh = SubResource("Mesh_1")');
+    const clobber = await registry.call('game_export_mesh_library', args);
     expect(clobber.ok).toBe(false);
     expect(clobber.error).toMatch(/overwrite/i);
   });
-
   it('connects, lists, and disconnects scene signals (game_manage_scene_signals)', async () => {
     const { registry } = setup(ws, 'danger');
     const connected = data<{ connections: string[]; op: string }>(
