@@ -31,6 +31,19 @@ interface MissionControlSnapshot {
   isolations?: ManagedIsolation[];
 }
 
+type Freshness = 'loading' | 'unavailable' | 'current' | 'stale';
+
+function freshness(poll: { loading: boolean; error: string | null }, observed: boolean): Freshness {
+  if (!observed) return poll.loading ? 'loading' : 'unavailable';
+  return poll.error === null ? 'current' : 'stale';
+}
+
+function countValue(count: number, state: Freshness) {
+  if (state === 'current') return count;
+  if (state === 'stale') return <>{count}{' '}<span className="text-xs font-normal text-muted">Last known</span></>;
+  return <span className="text-sm font-normal text-muted">{state === 'loading' ? 'Loading…' : 'Unavailable'}</span>;
+}
+
 export function OverviewScreen() {
   const mission = useApi<MissionControlSnapshot>('/mission-control');
   const discard = useAction();
@@ -40,21 +53,30 @@ export function OverviewScreen() {
   const fleet = useApi<{ instances: FleetInstance[] }>('/fleet');
   const tunnels = useApi<{ tunnels: TunnelRecord[] }>('/tunnels');
   const approvals = useApi<{ pending?: ApprovalRecord[] }>('/approvals');
-  const instances = fleet.data?.instances ?? [];
+  const fleetList = fleet.data?.instances;
+  const hasFleet = Array.isArray(fleetList);
+  const instances = hasFleet ? fleetList : [];
   const running = instances.filter((i) => i.state === 'running').length;
-  const liveTunnels = (tunnels.data?.tunnels ?? []).filter((t) => t.state === 'running').length;
-  const pending = approvals.data?.pending?.length ?? 0;
+  const tunnelList = tunnels.data?.tunnels;
+  const pendingList = approvals.data?.pending;
+  const liveTunnels = Array.isArray(tunnelList) ? tunnelList.filter((t) => t.state === 'running').length : 0;
+  const pending = Array.isArray(pendingList) ? pendingList.length : 0;
+  const fleetState = freshness(fleet, hasFleet);
+  const tunnelState = freshness(tunnels, Array.isArray(tunnelList));
+  const approvalState = freshness(approvals, Array.isArray(pendingList));
+  const statusState = freshness(status, Boolean(status.data?.server?.version || status.data?.policy?.mode || status.data?.workspace?.projectRoot));
 
   return (
     <div className="grid gap-6">
       <PageHeader title="Overview" subtitle="Live control-plane snapshot, refreshed every 5 seconds." />
 
-      {fleet.data && instances.length === 0 ? (
+      {hasFleet && instances.length === 0 ? (
         <Card>
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="min-w-0 max-w-2xl">
               <h2 className="text-base font-semibold">Make this computer available to AI</h2>
               <p className="mt-2 text-sm text-muted">
+                {fleetState === 'stale' && 'The last known Fleet inventory was empty. Check Fleet for the current status. '}
                 Start with a suggested workspace, without browsing folders or installing a
                 VS Code extension. Host-level AI access still requires a signed owner session.
               </p>
@@ -70,17 +92,19 @@ export function OverviewScreen() {
       ) : null}
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Stat label="instances running" value={running} icon={<Boxes size={17} />} tone={running > 0 ? 'good' : 'default'} />
-        <Stat label="folders provisioned" value={instances.length} icon={<FolderGit2 size={17} />} />
-        <Stat label="public tunnels" value={liveTunnels} icon={<Share2 size={17} />} tone={liveTunnels > 0 ? 'warn' : 'default'} />
-        <Stat label="pending approvals" value={pending} icon={<ListChecks size={17} />} tone={pending > 0 ? 'warn' : 'default'} />
+        <Stat label="instances running" value={countValue(running, fleetState)} icon={<Boxes size={17} />} tone={fleetState === 'current' && running > 0 ? 'good' : 'default'} />
+        <Stat label="folders provisioned" value={countValue(instances.length, fleetState)} icon={<FolderGit2 size={17} />} />
+        <Stat label="public tunnels" value={countValue(liveTunnels, tunnelState)} icon={<Share2 size={17} />} tone={tunnelState === 'current' && liveTunnels > 0 ? 'warn' : 'default'} />
+        <Stat label="pending approvals" value={countValue(pending, approvalState)} icon={<ListChecks size={17} />} tone={approvalState === 'current' && pending > 0 ? 'warn' : 'default'} />
       </div>
 
       {pending > 0 ? (
         <Card className="border-[#6b571d] bg-[#30270d]/40">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="text-[13px] text-warn">
-              {pending} approval request{pending > 1 ? 's' : ''} waiting for your decision.
+              {approvalState === 'stale'
+                ? `The last known snapshot showed ${pending} pending approval request${pending > 1 ? 's' : ''}. Open Approvals to check.`
+                : `${pending} approval request${pending > 1 ? 's' : ''} waiting for your decision.`}
             </div>
             <Link
               to="/approvals"
@@ -159,7 +183,7 @@ export function OverviewScreen() {
       </Card>
 
       <div className="grid gap-6 lg:grid-cols-2">
-        <Card title="Control plane" hint="live">
+        <Card title="Control plane" hint={{ current: 'live', loading: 'loading', stale: 'last known', unavailable: 'unavailable' }[statusState]}>
           <div className="grid">
             <div className="flex items-center justify-between gap-4 py-1.5 border-b border-border-soft text-[13px]">
               <span className="text-muted">Policy mode</span>
@@ -174,7 +198,7 @@ export function OverviewScreen() {
               <Code>{status.data?.server?.version ?? '—'}</Code>
             </div>
           </div>
-          <ErrorNote message={status.error} />
+          {statusState === 'stale' && <p className="text-xs text-muted" role="status">Refresh failed. Showing the last known control-plane status.</p>}
         </Card>
         <Card title="Fleet quick view" hint="per-folder MCP servers">
           {fleet.error !== null && instances.length > 0 ? (
