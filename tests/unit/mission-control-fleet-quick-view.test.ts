@@ -82,6 +82,9 @@ describe.skipIf(mode === 'skip')('Overview Fleet quick view', () => {
 
   it.each([null, 'private error details'])('preserves rows and labels only a failed refresh as last known (%#)', (error) => {
     const html = render({ loading: false, data: { instances: [row] }, error });
+    const header = html.slice(0, html.indexOf('</thead>'));
+    const columns = Array.from(header.matchAll(/<th\b[^>]*>([^<]+)<\/th>/g), (match) => match[1]);
+    expect(columns).toEqual(['Instance', 'MCP port', 'Fleet state']);
     for (const value of ['flt_fixture', '7410', 'running']) expect(html).toContain(value);
     expect(html).not.toContain(row.projectPath);
     expect(html).not.toContain('private error details');

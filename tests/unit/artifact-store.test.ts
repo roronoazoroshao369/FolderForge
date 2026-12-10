@@ -49,6 +49,27 @@ describe('ArtifactStore', () => {
     expect(readFileSync(join(store.root, '.gitignore'), 'utf8')).toContain('!.gitignore');
   });
 
+  it('looks up artifact_get metadata without reading bytes unless content is requested', async () => {
+    const store = new ArtifactStore(root);
+    const text = 'Palette notes: use cobalt for the sky.';
+    const artifact = store.put(Buffer.from(text), 'text/plain');
+    const metadata = vi.spyOn(store, 'metadata');
+    const read = vi.spyOn(store, 'read');
+    const get = artifactTools().find(entry => entry.name === 'artifact_get')!;
+    const ctx = { projectRoot: root, config: {} as ToolContext['config'], container: { artifacts: store } };
+
+    for (const args of [{ id: artifact.id }, { id: artifact.id, includeContent: false }]) {
+      metadata.mockClear();
+      expect(await get.handler(args, ctx)).toEqual({ ok: true, data: { artifact } });
+      expect(metadata).toHaveBeenCalledExactlyOnceWith(artifact.id);
+      expect(read).not.toHaveBeenCalled();
+    }
+
+    const result = await get.handler({ id: artifact.id, includeContent: true }, ctx);
+    expect(read).toHaveBeenCalledExactlyOnceWith(artifact.id);
+    expect(result).toEqual({ ok: true, data: { artifact, inline: true }, content: [{ kind: 'text', text }] });
+  });
+
   it.each([
     { title: 'emoji at the limit', label: 'a'.repeat(255) + '🎨', expected: 'a'.repeat(255) + '🎨' },
     { title: 'long emoji label', label: '🖼'.repeat(256) + ' draft', expected: '🖼'.repeat(256) },
