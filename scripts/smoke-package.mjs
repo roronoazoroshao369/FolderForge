@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createServer } from 'node:net';
 import { createServer as createHttpServer } from 'node:http';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { stopChild } from './package-smoke-child-stop.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
@@ -44,16 +45,6 @@ ${getLogs()}`);
   }
   throw new Error(`Packed OAuth CLI did not become healthy:
 ${getLogs()}`);
-}
-
-async function stopChild(child) {
-  if (!child || child.exitCode !== null) return;
-  child.kill('SIGTERM');
-  const exited = await Promise.race([
-    new Promise((resolve) => child.once('exit', () => resolve(true))),
-    sleep(3000).then(() => false),
-  ]);
-  if (!exited && child.exitCode === null) child.kill('SIGKILL');
 }
 
 function parseRpcResponse(text, contentType) {
