@@ -229,6 +229,37 @@ describe("ChatGPT lifecycle domain model", () => {
     },
   );
 
+  it.each([
+    [false, "pass", ["pass"], "fail", ""],
+    [true, "fail", ["pass", "fail"], "fail", "Public endpoint returned 502."],
+    [true, "pass", ["fail", "pass"], "pass", "Tunnel process is alive."],
+    [true, "pass", ["pass"], "pass", "Tunnel process is alive."],
+    [true, "not_run", ["pass"], "not_run", ""],
+  ] as const)(
+    "selects public-endpoint evidence with tunnelAlive=%s, check=%s, recorded=%j",
+    (tunnelAlive, publicEndpoint, recorded, status, evidence) => {
+      const diagnostics: ChatGptDiagnostic[] = recorded.map((result) => ({
+        id: result === "pass" ? "runtime.tunnel" : "oauth.metadata",
+        stage: "PUBLIC_ENDPOINT_READY",
+        status: result,
+        checkedAt: "2026-07-16T00:00:00.000Z",
+        evidence: result === "pass" ? "Tunnel process is alive." : "Public endpoint returned 502.",
+        autoRepair: false,
+      }));
+      const snapshot = deriveChatGptLifecycle({
+        receiptExists: true,
+        serverAlive: true,
+        tunnelRequired: true,
+        tunnelAlive,
+        checks: { publicEndpoint },
+        diagnostics,
+      });
+      expect(snapshot.timeline.find((item) => item.stage === "PUBLIC_ENDPOINT_READY"))
+        .toMatchObject({ status, evidence });
+      expect(snapshot.diagnostics.map((item) => item.status)).toEqual(recorded);
+    },
+  );
+
   it("redacts token-like values recursively", () => {
     const redacted = redactSensitive({
       accessToken: "secret",
