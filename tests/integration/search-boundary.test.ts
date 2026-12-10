@@ -20,6 +20,58 @@ function data<T>(result: ToolResult): T {
   return result.data as T;
 }
 
+describe('search_ast declaration names', () => {
+  it.each([
+    { path: 'legacy.rs', kind: 'type', text: '#[deprecated] pub type OldName = NewName;', exact: 'OldName', partial: 'ldNa' },
+    { path: 'cache.js', kind: 'const', text: 'class Cache { #value = 1; count() { const visibleCount = this.#value; return visibleCount; } }', exact: 'visibleCount', partial: 'ibleC' },
+    { path: 'math.py', kind: 'function', text: 'def computeValue(): pass  # def commentGhost()', exact: 'computeValue', partial: 'puteV' },
+    { path: 'math.rb', kind: 'function', text: 'def computeValue(); end  # def commentGhost()', exact: 'computeValue', partial: 'puteV' },
+    { path: 'math.sh', kind: 'function', text: 'function computeValue() { :; }  # function commentGhost()', exact: 'computeValue', partial: 'puteV' },
+  ])('interprets hash markers for the language in $path', async ({ path, kind, text, exact, partial }) => {
+    const workspace = mkdtempSync(join(tmpdir(), 'ff-search-ast-hash-'));
+    try {
+      writeFileSync(join(workspace, path), text);
+      const registry = setup(workspace);
+      const find = async (name: string) => data(await registry.call('search_ast', { name, kind, glob: path }));
+      for (const name of [exact, partial]) {
+        expect(await find(name)).toEqual({ count: 1, matches: [{ file: path, line: 1, kind, text }] });
+      }
+      expect(await find('Ghost')).toEqual({ count: 0, matches: [] });
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+
+  it('matches exact and partial names literally and case-sensitively on declarations only', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'ff-search-ast-names-'));
+    try {
+      const lines = [
+        'export function renderFrame() {}',
+        'export function update() {} // function noteFrame() {}',
+        '// function commentedFrame() {}',
+        'export const FrameCount = 2;',
+        'function preview() {} function drawFrame() {}',
+        'const sample = "function stringFrame() {}";',
+      ];
+      writeFileSync(join(workspace, 'scene.ts'), lines.join('\n'));
+      const registry = setup(workspace);
+      const find = async (name: string, kind = 'function') => data<{
+        count: number; matches: Array<{ file: string; line: number; kind: string; text: string }>;
+      }>(await registry.call('search_ast', { name, kind, glob: 'scene.ts' }));
+      const hit = (line: number, kind = 'function') => ({ file: 'scene.ts', line, kind, text: lines[line - 1] });
+      expect(await find('renderFrame')).toEqual({ count: 1, matches: [hit(1)] });
+      expect(await find('Frame')).toEqual({ count: 2, matches: [hit(1), hit(5)] });
+      expect(await find('rameC', 'const')).toEqual({ count: 1, matches: [hit(4, 'const')] });
+      for (const name of ['frame', 'missing', 'commentedFrame', 'Fr.me']) {
+        expect(await find(name)).toEqual({ count: 0, matches: [] });
+      }
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('search tool workspace boundary', () => {
   let workspace: string;
   let outside: string;
