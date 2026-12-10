@@ -252,10 +252,17 @@ export class ProofPackManager {
     createdAt: string,
   ): Record<string, unknown> {
     const run = input.run;
-    const tests = run.steps.filter((step) =>
+    // A named plan step is not a result. Keep recorded failures (including failed
+    // expectations), but not an approval request, a skipped step or an unfinished attempt.
+    const recordedResults = run.steps.filter((step) =>
+      (step.state === 'succeeded' || step.state === 'failed') &&
+      Number.isSafeInteger(step.attempts) && step.attempts > 0 &&
+      typeof step.evidence?.ok === 'boolean' && !step.evidence.approvalId,
+    );
+    const tests = recordedResults.filter((step) =>
       /(^|_)(test|lint|typecheck|build|coverage|verify|audit)($|_)/i.test(step.tool),
     );
-    const runtime = run.steps.filter((step) =>
+    const runtime = recordedResults.filter((step) =>
       /browser|process|game|http|server|runtime/i.test(step.tool),
     );
     return {
