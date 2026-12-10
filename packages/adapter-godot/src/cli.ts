@@ -771,7 +771,7 @@ export class GodotCli {
     const fileResult = this.safeResolve(projectRoot, 'export_presets.cfg');
     if (!fileResult.ok) return { ok: false, error: fileResult.error };
     const file = fileResult.path;
-    const literal = looksLikeLiteral(value) ? value : `"${value}"`;
+    const literal = looksLikeLiteral(value) ? value : JSON.stringify(value);
     const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
     writeFileSync(file, upsertIniKey(text, section, key, literal), 'utf8');
     return { ok: true, data: { section, key } };
