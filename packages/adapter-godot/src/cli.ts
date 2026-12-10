@@ -222,7 +222,7 @@ export class GodotCli {
   }
 
   /**
-   * Read the full text of `project.godot` plus a parsed key list. Works without
+   * Read the full text of `project.godot` plus its section names in file order. Works without
    * the engine.
    */
   readProjectSettings(projectRoot: string): GodotCliResult<{ raw: string; sections: string[] }> {
@@ -234,10 +234,25 @@ export class GodotCli {
     }
     const raw = readFileSync(projectFile, 'utf8');
     const sections: string[] = [];
-    const secRe = /^\[([^\]]+)\]\s*$/gm;
-    for (let m = secRe.exec(raw); m; m = secRe.exec(raw)) {
-      const s = m[1];
-      if (s) sections.push(s);
+    // A header can carry a comment, but header-like lines inside Variant values are data.
+    let quoted = false;
+    let depth = 0;
+    for (const line of raw.split(/\r?\n/)) {
+      const header = !quoted && depth === 0 && /^[ \t]*\[([^\]\r\n]+)\][ \t]*(?:;.*)?$/.exec(line);
+      if (header && header[1]) {
+        sections.push(header[1]);
+        continue;
+      }
+      for (let i = 0; i < line.length; i++) {
+        const c = line.charAt(i);
+        if (quoted && c === '\\') i++; // An escaped quote does not end the string.
+        else if (c === '"') quoted = !quoted;
+        else if (!quoted) {
+          if (c === ';') break;
+          if ('[{('.includes(c)) depth++;
+          else if (']})'.includes(c) && depth > 0) depth--;
+        }
+      }
     }
     return { ok: true, data: { raw, sections } };
   }
