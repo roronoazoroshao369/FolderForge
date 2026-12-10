@@ -797,6 +797,34 @@ describe.skipIf(!supportsBackend)('managed read link count', () => {
   });
 });
 
+describe('file_read_many exact selected paths', () => {
+  for (const mode of ['ordinary', 'managed'] as const) {
+    it.skipIf(mode === 'managed' && !supportsBackend)(`${mode}: budgets each selected literal once, without widening maxFiles`, async () => {
+      const h = fixture();
+      writeFileSync(join(h.root, 'a.txt'), 'ok');
+      writeFileSync(join(h.root, 'b.txt'), '!');
+      const read = async (paths: string[], maxFiles: number, maxBytes: number) => {
+        const result = mode === 'managed'
+          ? await h.readMany(paths, undefined, { maxFiles, maxBytes })
+          : await h.registry.call('file_read_many', { paths, maxFiles, maxBytes });
+        expect(result.ok).toBe(true);
+        return result.data;
+      };
+      const paths = ['a.txt', 'a.txt', 'b.txt'];
+      const skipped = '[skipped: byte budget exceeded]';
+      expect(await read(paths, 3, 3)).toEqual({ files: { 'a.txt': 'ok', 'b.txt': '!' } });
+      // Even when the duplicate itself would fit, it cannot consume the later file's budget.
+      expect(await read(paths, 3, 4)).toEqual({ files: { 'a.txt': 'ok', 'b.txt': '!' } });
+      expect(await read(paths, 2, 3)).toEqual({ files: { 'a.txt': 'ok' } });
+      expect(await read(['a.txt', 'b.txt'], 2, 2)).toEqual({ files: { 'a.txt': 'ok', 'b.txt': skipped } });
+      // Retain distinct requested spellings; no alias or canonical path coalescing.
+      expect(await read(['a.txt', './a.txt', 'b.txt'], 3, 3)).toEqual({
+        files: { 'a.txt': 'ok', './a.txt': skipped, 'b.txt': '!' },
+      });
+    });
+  }
+});
+
 describe.skipIf(!supportsBackend)('managed file_read_many via held workspace descriptors', () => {
   it('keeps per-file diagnostics, secret redaction, binary and payload semantics without following aliases', async () => {
     const h = fixture();
