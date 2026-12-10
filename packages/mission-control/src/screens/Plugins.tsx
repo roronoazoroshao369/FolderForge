@@ -33,13 +33,14 @@ function describeIndexEntry(entry: Record<string, unknown>) {
   const label = moderation === 'listed' ? 'Listed' : moderation === 'yanked' ? 'Yanked'
     : moderation === 'security-hold' ? 'Security hold' : 'Not reported';
   const namedVersion = Boolean(displayText(entry.id) && displayText(entry.version));
-  const matchingPublisher = Boolean(displayText(entry.publisherId) && publisher?.id === entry.publisherId);
+  const publisherId = displayText(entry.publisherId);
+  const matchingPublisher = Boolean(publisherId && publisher?.id === publisherId);
   const positive = entry.trusted === true && namedVersion && matchingPublisher && entry.signatureValid === true
     && publisher?.state === 'active' && moderation === 'listed';
   return {
     id: displayText(entry.id) ?? displayText(entry.name),
-    publisher: displayText(publisher?.name) ?? displayText(publisher?.id) ?? displayText(entry.publisher)
-      ?? displayText(entry.publisherId) ?? '—',
+    publisher: (matchingPublisher ? displayText(publisher?.name) : displayText(entry.publisher))
+      ?? publisherId ?? 'Not reported',
     version: displayText(entry.version) ?? '—',
     moderation: label,
     trust: entry.trusted === false ? 'Not trusted by index' : positive ? 'Trusted by index' : 'Not confirmed',

@@ -85,6 +85,16 @@ describe.skipIf(!installed && !required)('Plugins screen marketplace index evide
     }
   });
 
+  it('attributes a conflicting nested publisher to neither its unrelated name nor its unrelated ID', () => {
+    const other = { ...item.publisher, name: 'Unrelated Studio', id: 'unrelated-id' };
+    for (const [publisherId, expected] of [['studio', 'studio'], [undefined, 'Not reported']] as const) {
+      const text = render(fresh({ entries: [{ ...item, publisherId, publisher: other }] }));
+      expect(text).not.toContain(other.name);
+      expect(text).not.toContain(other.id);
+      expect(text).toContain('palette-tools ' + expected + ' 1.2.0 Listed Not confirmed');
+    }
+  });
+
   it('distinguishes a missing list from a real empty index and identifies retained snapshots', () => {
     expect(render(fresh({ entries: [] }))).toContain('Marketplace index is empty');
     for (const s of [failed(), fresh({}), fresh({ entries: [null] })]) {
