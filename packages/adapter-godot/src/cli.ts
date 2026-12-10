@@ -191,7 +191,7 @@ export class GodotCli {
       resources.push({
         type: matchValue(attrs, /type="([^"]*)"/),
         path: matchValue(attrs, /path="([^"]*)"/),
-        id: matchValue(attrs, /id="?([^"\s]+)"?/),
+        id: extResourceId(attrs),
       });
     }
 
@@ -1039,6 +1039,24 @@ function parseVersion(s: string | undefined): string | undefined {
   if (!s) return undefined;
   const m = s.match(/\b(\d+\.\d+(?:\.\d+)?[^\s]*)\b/);
   return m ? m[1] : undefined;
+}
+
+/** Read only the ID field inside the already-extracted ext_resource header. */
+function extResourceId(attrs: string): string | null {
+  // Godot tokenizes the field name, '=' and value independently. Quoted strings
+  // and semicolon comments must be consumed whole, even without separating spaces.
+  // Keep the original numeric spelling so it agrees with the node's ExtResource reference.
+  const tokens = attrs.matchAll(/;[^\n]*|"(?:\\[\s\S]|[^"\\])*(?:"|$)|[A-Za-z_]\w*|((?:[+-]?\d+(?:\.\d*)?|-\.\d+)(?:[eE][+-]?\d+)?)|[^\s]/g);
+  let state: 'field' | 'equals' | 'value' = 'field';
+  for (const [token, number] of tokens) {
+    if (token.startsWith(';')) continue;
+    if (state === 'value') {
+      return number ?? matchValue(token, /^"((?:\\[\s\S]|[^"\\])+)"$/);
+    }
+    if (state === 'equals' && token === '=') state = 'value';
+    else state = token === 'id' ? 'equals' : 'field';
+  }
+  return null;
 }
 
 function matchValue(text: string, re: RegExp): string | null {
