@@ -826,6 +826,64 @@ describe('file_read line windows', () => {
   }
 });
 
+describe('file_read_many selection and delivery metadata', () => {
+  for (const mode of ['ordinary', 'managed'] as const) {
+    it.skipIf(mode === 'managed' && !supportsBackend)(`${mode}: distinguishes content from omissions without changing the legacy files map`, async () => {
+      const h = fixture();
+      const marker = '[binary file omitted]';
+      writeFileSync(join(h.root, 'marker.txt'), marker);
+      writeFileSync(join(h.root, 'empty.txt'), '');
+      writeFileSync(join(h.root, 'extra.txt'), 'x');
+      const paths = ['marker.txt', 'marker.txt', 'binary', 'empty.txt', 'extra.txt', 'missing.txt', 'unselected.txt'];
+      const read = async (maxFiles: number, includeMetadata?: boolean) => {
+        const args = { maxFiles, maxBytes: Buffer.byteLength(marker), ...(includeMetadata === undefined ? {} : { includeMetadata }) };
+        return mode === 'managed' ? h.readMany(paths, undefined, args) : h.registry.call('file_read_many', { paths, ...args });
+      };
+      const legacy = await read(6);
+      expect(legacy).toMatchObject({ ok: true, data: { files: {
+        'marker.txt': marker, binary: marker, 'empty.txt': '', 'extra.txt': '[skipped: byte budget exceeded]',
+        'missing.txt': expect.stringContaining('[error:'),
+      } } });
+      const files = (legacy.data as { files: Record<string, string> }).files;
+      expect(legacy.data).toEqual({ files });
+      expect((await read(6, false)).data).toEqual({ files });
+      expect(Object.keys(files)).toEqual(['marker.txt', 'binary', 'empty.txt', 'extra.txt', 'missing.txt']);
+      const detail = await read(6, true);
+      expect(detail.ok).toBe(true);
+      const detailMap = (detail.data as { files: Record<string, string> }).files;
+      expect(Object.getPrototypeOf(detailMap)).toBeNull();
+      expect(Object.getPrototypeOf(files)).toBe(Object.prototype);
+      expect(detail.data).toEqual({
+        files,
+        metadata: {
+          requestedPositions: 7, selectedPositions: 6, omittedPositions: 1,
+          outcomes: [
+            { path: 'marker.txt', status: 'text' }, { path: 'binary', status: 'binary' },
+            { path: 'empty.txt', status: 'text' }, { path: 'extra.txt', status: 'byte_budget' },
+            { path: 'missing.txt', status: 'error' },
+          ],
+        },
+      });
+      expect(await read(0, true)).toMatchObject({ ok: true, data: {
+        files: {}, metadata: { requestedPositions: 7, selectedPositions: 0, omittedPositions: 7, outcomes: [] },
+      } });
+
+      writeFileSync(join(h.root, 'toString'), 'one');
+      writeFileSync(join(h.root, 'constructor'), 'two');
+      const literals = ['toString', 'constructor'];
+      const observed = mode === 'managed' ? await h.readMany(literals, undefined, { includeMetadata: true })
+        : await h.registry.call('file_read_many', { paths: literals, includeMetadata: true });
+      expect(observed.ok).toBe(true);
+      const wire = JSON.parse(JSON.stringify(observed.data)) as {
+        files: Record<string, string>; metadata: { outcomes: Array<{ path: string; status: string }> };
+      };
+      expect(wire.metadata.outcomes).toEqual(literals.map(path => ({ path, status: 'text' })));
+      expect(Object.keys(wire.files)).toEqual(wire.metadata.outcomes.map(outcome => outcome.path));
+      expect(Object.entries(wire.files)).toEqual([['toString', 'one'], ['constructor', 'two']]);
+    });
+  }
+});
+
 describe('file_read_many exact selected paths', () => {
   for (const mode of ['ordinary', 'managed'] as const) {
     it.skipIf(mode === 'managed' && !supportsBackend)(`${mode}: budgets each selected literal once, without widening maxFiles`, async () => {

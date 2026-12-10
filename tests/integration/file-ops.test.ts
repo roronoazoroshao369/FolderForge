@@ -70,6 +70,18 @@ describe('file tools integration (Q8)', () => {
     expect(res.content).toBe('line two');
   });
 
+  it('reports the whole-file read limit without recommending ineffective line-window retries', async () => {
+    const { registry } = setup(ws);
+    writeFileSync(join(ws, 'large.txt'), Buffer.alloc(2_000_001, 0x61));
+    for (const window of [{}, { offset: 1, limit: 1 }]) {
+      const result = await registry.call('file_read', { path: 'large.txt', ...window });
+      expect(result.ok).toBe(false);
+      expect(result.data).toBeUndefined();
+      expect(result.error).toContain('2000000 bytes');
+      expect(result.error).not.toContain('Use offset/limit chunking');
+    }
+  });
+
   it('writes a new file and returns a diff', async () => {
     const { registry } = setup(ws);
     await registry.call('workspace_activate', { path: ws });
@@ -196,6 +208,10 @@ describe('file tools integration (Q8)', () => {
     expect(names).toContain('src/nested');
     expect(names).toContain('src/nested/deep.txt');
     expect(res.entries.find((e) => e.path === 'src/nested')?.type).toBe('dir');
+    expect(res).not.toHaveProperty('unreadDirectories');
+    const capped = data(await registry.call('list_directory', { path: 'src', recursive: true, maxEntries: 1 }));
+    expect(capped).toMatchObject({ count: 1, truncated: true });
+    expect(capped).not.toHaveProperty('unreadDirectories');
   });
 
   describe('list_directory traversal errors', () => {
@@ -261,7 +277,7 @@ describe('file tools integration (Q8)', () => {
       writeFileSync(join(ws, 'src', 'nested', 'child.txt'), 'fixture');
       expect(await listWithReadError('src/nested', true, 'EACCES')).toMatchObject({
         ok: true, data: {
-          count: 2, truncated: false, skippedUnsafe: [],
+          count: 2, truncated: false, skippedUnsafe: [], unreadDirectories: ['src/nested'],
           entries: [{ path: 'src/hello.txt', type: 'file' }, { path: 'src/nested', type: 'dir' }],
         },
       });

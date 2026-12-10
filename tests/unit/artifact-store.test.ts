@@ -47,6 +47,20 @@ describe('ArtifactStore', () => {
     expect(readFileSync(join(store.root, '.gitignore'), 'utf8')).toContain('!.gitignore');
   });
 
+  it.each([
+    { title: 'emoji at the limit', label: 'a'.repeat(255) + '🎨', expected: 'a'.repeat(255) + '🎨' },
+    { title: 'long emoji label', label: '🖼'.repeat(256) + ' draft', expected: '🖼'.repeat(256) },
+    { title: 'long ASCII label', label: 'b'.repeat(257), expected: 'b'.repeat(256) },
+  ])('preserves complete characters in artifact labels: $title', ({ label, expected }) => {
+    const data = Buffer.from('Concept art revision');
+    const stored = new ArtifactStore(root).put(data, 'text/plain', { label });
+    expect(stored.label).toBe(expected);
+
+    const reopened = new ArtifactStore(root);
+    expect(reopened.read(stored.id)).toEqual({ metadata: stored, data });
+    expect(reopened.list()).toEqual([stored]);
+  });
+
   it('fails closed when stored bytes are modified after metadata creation', () => {
     const store = new ArtifactStore(root);
     const artifact = store.put(Buffer.from('trusted'), 'text/plain');

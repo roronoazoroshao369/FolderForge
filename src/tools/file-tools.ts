@@ -441,7 +441,7 @@ export function fileTools(): ToolDefinition[] {
   return [
     defineTool({
       name: 'file_read',
-      description: 'Read a text file within the workspace, with optional line offset/limit.',
+      description: `Read a workspace text file of up to ${TEXT_LIMIT} bytes. Optional offset/limit select lines after loading, not byte ranges.`,
       group: 'file',
       mutates: false,
       inputSchema: {
@@ -466,7 +466,7 @@ export function fileTools(): ToolDefinition[] {
         } else {
           const st = statSync(abs);
           if (st.size > TEXT_LIMIT) {
-            return { ok: false, error: `File too large (${st.size} bytes). Use offset/limit chunking.` };
+            return { ok: false, error: `File too large (${st.size} bytes). file_read supports up to ${TEXT_LIMIT} bytes; offset/limit select lines after loading.` };
           }
           buf = readFileSync(abs);
           size = st.size;
@@ -484,52 +484,67 @@ export function fileTools(): ToolDefinition[] {
 
     defineTool({
       name: 'file_read_many',
-      description: 'Read multiple text files at once (bounded by count and bytes).',
+      description: 'Read multiple text files. Returns a files map; includeMetadata adds per-path outcomes and counts of requested, selected, and omitted input positions.',
       group: 'file',
       mutates: false,
       inputSchema: {
         type: 'object',
         properties: {
           paths: { type: 'array', items: { type: 'string' } },
-          maxFiles: { type: 'number' },
-          maxBytes: { type: 'number' },
+          maxFiles: { type: 'number', description: 'Input positions to select before removing literal duplicates (default 25).' },
+          maxBytes: { type: 'number', description: 'Total input bytes allowed for returned text (default 500000). A file that does not fit is skipped.' },
+          includeMetadata: { type: 'boolean', description: 'Also list outcomes for unique selected paths: text, binary, byte_budget, or error. Unselected paths are not inspected.' },
         },
         required: ['paths'],
       },
       handler: async (args, ctx) => {
         // The result is keyed by the literal request path. Keep the original selection
         // boundary, but don't reread or charge a repeated key inside that selection.
-        const selected = (args.paths as string[]).slice(0, Number(args.maxFiles ?? 25));
+        const requested = args.paths as string[];
+        const selected = requested.slice(0, Number(args.maxFiles ?? 25));
         const paths = new Set(selected);
         const maxBytes = Number(args.maxBytes ?? 500_000);
         const managed = ctx.control?.workspaceAttachment && supportsWorkspaceRootHandlePlatform();
         const readBatch = (readFile: (path: string) => Buffer) => {
           let total = 0;
-          const out: Record<string, string> = {};
+          const detailed = args.includeMetadata === true;
+          // Detailed outcomes must have a matching own data entry for every literal name.
+          // Leave the ordinary response's historical map untouched.
+          const files: Record<string, string> = detailed ? Object.create(null) as Record<string, string> : {};
+          type Status = 'text' | 'binary' | 'byte_budget' | 'error';
+          const outcomes: Array<{ path: string; status: Status }> | undefined = detailed ? [] : undefined;
+          const record = (path: string, status: Status, value: string) => {
+            files[path] = value;
+            outcomes?.push({ path, status });
+          };
           for (const p of paths) {
             try {
               const buf = readFile(p);
               if (isProbablyBinary(buf)) {
-                out[p] = '[binary file omitted]';
+                record(p, 'binary', '[binary file omitted]');
                 continue;
               }
               if (total + buf.length > maxBytes) {
-                out[p] = '[skipped: byte budget exceeded]';
+                record(p, 'byte_budget', '[skipped: byte budget exceeded]');
                 continue;
               }
               total += buf.length;
-              out[p] = ctx.container.policy.secret.redact(buf.toString('utf8'));
+              record(p, 'text', ctx.container.policy.secret.redact(buf.toString('utf8')));
             } catch (err) {
               if (managed && err instanceof Error && MANAGED_READ_FATAL_ERRORS.has(err.message)) throw err;
-              out[p] = `[error: ${String(err)}]`;
+              record(p, 'error', `[error: ${String(err)}]`);
             }
           }
-          return out;
+          if (!outcomes) return { files };
+          return { files, metadata: {
+            requestedPositions: requested.length, selectedPositions: selected.length,
+            omittedPositions: requested.length - selected.length, outcomes,
+          } };
         };
-        const out = managed
+        const data = managed
           ? await withManagedFileReads(ctx, readBatch)
           : readBatch(p => readFileSync(ctx.container.policy.path.resolveSafe(p, ctx.projectRoot)));
-        return { ok: true, data: { files: out } };
+        return { ok: true, data };
       },
     }),
 
@@ -707,7 +722,7 @@ export function fileTools(): ToolDefinition[] {
       name: 'list_directory',
       description:
         'List the entries of a directory within the workspace. Returns files and ' +
-        'subdirectories with type and size. Non-recursive by default.',
+        'subdirectories with type and size. Non-recursive by default. Recursive results include unreadDirectories when already-listed subdirectories could not be enumerated.',
       group: 'file',
       mutates: false,
       inputSchema: {
@@ -727,6 +742,7 @@ export function fileTools(): ToolDefinition[] {
         const recursive = args.recursive === true;
         const entries: Array<{ path: string; type: 'file' | 'dir'; size: number }> = [];
         const skippedUnsafe: Array<{ path: string; reason: 'symlink' | 'special' | 'path_escape' }> = [];
+        const unreadDirectories: string[] = [];
         let truncated = false;
 
         const normalizedRelative = (abs: string): string =>
@@ -779,7 +795,7 @@ export function fileTools(): ToolDefinition[] {
               type: isDir ? 'dir' : 'file',
               size: isDir ? 0 : st.size,
             });
-            if (recursive && isDir) walk(abs);
+            if (recursive && isDir && !walk(abs)) unreadDirectories.push(rel);
           }
           return true;
         };
@@ -793,6 +809,7 @@ export function fileTools(): ToolDefinition[] {
             count: entries.length,
             truncated,
             skippedUnsafe,
+            ...(unreadDirectories.length ? { unreadDirectories } : {}),
             entries,
           },
         };

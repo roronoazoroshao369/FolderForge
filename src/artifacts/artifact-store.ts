@@ -55,6 +55,18 @@ function positiveInteger(value: number | undefined, fallback: number, name: stri
   return normalized;
 }
 
+/** Match the tool schema's 256 Unicode code points, not JavaScript's UTF-16 units. */
+function boundedLabel(label: string): string {
+  if (label.length <= 256) return label;
+  let end = 0;
+  let count = 0;
+  for (const char of label) {
+    end += char.length;
+    if (++count === 256) break;
+  }
+  return label.slice(0, end);
+}
+
 function writeAtomic(path: string, data: Buffer | string): void {
   const temp = `${path}.tmp-${process.pid}-${randomUUID()}`;
   writeFileSync(temp, data, { mode: 0o600 });
@@ -174,7 +186,7 @@ export class ArtifactStore implements ArtifactStorePort<ArtifactMetadata> {
       bytes: data.byteLength,
       createdAt: new Date().toISOString(),
       ...(details.sourceTool ? { sourceTool: details.sourceTool.slice(0, 128) } : {}),
-      ...(details.label ? { label: details.label.slice(0, 256) } : {}),
+      ...(details.label ? { label: boundedLabel(details.label) } : {}),
       ...dimensions,
     };
     writeAtomic(this.objectPath(sha256), data);
