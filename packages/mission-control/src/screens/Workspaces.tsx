@@ -31,12 +31,25 @@ export function WorkspacesScreen() {
     }
   };
 
-  const rows = (ws.data?.workspaces ?? []).map((w) => {
+  const reported = ws.data?.workspaces;
+  // An unreadable row makes the inventory incomplete; don't count it as a registration.
+  const workspaces = Array.isArray(reported) && reported.every(w => {
+    if (!w || typeof w !== 'object') return false;
+    const path = w.projectRoot ?? w.path ?? w.root;
+    const marker = w.current ?? w.active ?? w.isCurrent;
+    return typeof path === 'string' && path.length > 0 && (marker === undefined || typeof marker === 'boolean');
+  }) ? reported : null;
+  const stale = workspaces !== null && ws.error !== null;
+  const count = workspaces === null
+    ? (ws.loading ? 'Loading workspace list…' : 'Workspace count unavailable')
+    : `${stale ? 'Last known: ' : ''}${workspaces.length} registered`;
+  const rows = (workspaces ?? []).map((w) => {
     const path = w.projectRoot ?? w.path ?? w.root ?? '';
     const current = Boolean(w.current ?? w.active ?? w.isCurrent);
+    const status = current ? 'current' : 'registered';
     return [
       <Code key="p" className="inline-block max-w-[320px] truncate align-middle">{path}</Code>,
-      <StatePill key="s" value={current ? 'current' : 'registered'} />,
+      <StatePill key="s" value={stale ? `last known ${status}` : status} />,
       current ? (
         <span key="a" className="text-muted">—</span>
       ) : (
@@ -81,9 +94,14 @@ export function WorkspacesScreen() {
         <ErrorNote message={action.error} />
       </Card>
 
-      <Card title="Activated workspaces" hint={`${rows.length} registered`}>
-        {ws.loading ? (
+      <Card title="Activated workspaces" hint={<span role="status">{count}</span>}>
+        {stale ? (
+          <p className="mt-0 text-sm text-muted">Refresh failed. The current workspace may have changed.</p>
+        ) : null}
+        {workspaces === null && ws.loading ? (
           <SkeletonRows rows={2} />
+        ) : workspaces === null ? (
+          <EmptyState icon={<FolderGit2 size={22} />} title="Workspace list unavailable" />
         ) : (
           <DataTable
             head={['Workspace', 'Status', 'Action']}
@@ -91,13 +109,12 @@ export function WorkspacesScreen() {
             empty={
               <EmptyState
                 icon={<FolderGit2 size={22} />}
-                title="No workspaces registered"
-                hint="Add a folder above to start governing it."
+                title={stale ? 'Last known workspace list was empty' : 'No workspaces registered'}
+                hint={stale ? undefined : 'Add a folder above to start governing it.'}
               />
             }
           />
         )}
-        <ErrorNote message={ws.error} />
       </Card>
     </div>
   );
