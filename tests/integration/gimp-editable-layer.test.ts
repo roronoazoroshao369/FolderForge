@@ -70,7 +70,7 @@ it.skipIf(!nativeRequested)('reopens both named layers in native GIMP and verifi
     const work = subdir('art');
     const script = readFileSync(new URL('../fixtures/gimp-editable-2d/fixture.py', import.meta.url), 'utf8');
     // Only this committed recipe is passed to stock GIMP. No shell, inherited user profile, or document input.
-    const child = spawnSync('gimp', ['--new-instance', '--no-interface', '--no-splash',
+    const child = spawnSync('gimp-console', ['--new-instance', '--no-interface', '--no-splash',
       '--batch-interpreter=python-fu-eval', '--batch', 'exec(' + JSON.stringify(script) + ', {})', '--quit'], {
       cwd: work, encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL', maxBuffer: 1_048_576,
       env: {
