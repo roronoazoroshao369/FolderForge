@@ -210,8 +210,8 @@ function planFilePatch(before: string, args: Record<string, unknown>): FileEditP
     if (!before.includes(String(args.oldText))) {
       return { result: contextFailure('Patch context not found.', before, String(args.oldText)) };
     }
-    // Keep file_patch's first-occurrence replacement semantics.
-    after = before.replace(String(args.oldText), String(args.newText));
+    // Replace only the first match; newText is literal content, not a replacement template.
+    after = before.replace(String(args.oldText), () => String(args.newText));
   } else {
     after = String(args.newText);
   }
