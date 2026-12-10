@@ -79,13 +79,17 @@ describe('dashboard tools endpoints', () => {
     expect(response.status).toBe(200);
     const body = (await response.json()) as {
       tools?: ToolView[];
-      presets?: Record<string, { groups: string[]; toolCount: number }>;
+      presets?: Record<string, { groups: string[]; toolCount: number; note?: string }>;
     };
     expect(Array.isArray(body.tools)).toBe(true);
     expect(body.tools!.length).toBeGreaterThan(100);
     const names = new Set(body.tools!.map((t) => t.name));
     expect(names.has('file_read')).toBe(true);
     expect(names.has('provision_update')).toBe(true);
+    const adaptive = body.presets?.adaptive;
+    expect(adaptive?.toolCount).toBeGreaterThan(0);
+    expect(adaptive?.note).toMatch(/client scope/i);
+    expect(adaptive?.note).not.toMatch(/\d+(?:\.\d+)?\s*%/);
     for (const preset of Object.keys(GROUP_PRESETS)) {
       expect(body.presets?.[preset]?.toolCount).toBeGreaterThan(0);
     }
