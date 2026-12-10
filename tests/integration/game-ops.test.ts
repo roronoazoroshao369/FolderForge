@@ -119,6 +119,36 @@ describe('game tools integration (Godot Step 1 - read tier)', () => {
     expect(res.resources[0]?.path).toBe('res://player.gd');
   });
 
+  it.each([
+    { label: 'Godot 4 UID before ID', format: 3, uid: 'uid="uid://b123abc" ', path: 'res://player.tscn', id: '"1_player"', expected: '1_player' },
+    { label: 'Godot 3 numeric ID', format: 2, uid: '', path: 'res://player.tscn', id: '1', expected: '1' },
+    { label: 'Godot 3 decimal ID', format: 2, uid: '', path: 'res://player.tscn', id: '1.0', expected: '1.0' },
+    { label: 'Godot 3 positive exponent', format: 2, uid: '', path: 'res://player.tscn', id: '1e+1', expected: '1e+1' },
+    { label: 'Godot 3 negative exponent', format: 2, uid: '', path: 'res://player.tscn', id: '10e-1', expected: '10e-1' },
+    { label: 'Godot 3 negative leading-dot number', format: 2, uid: '', path: 'res://player.tscn', id: '-.5e1', expected: '-.5e1' },
+    { label: 'quoted numeric ID', format: 2, uid: '', path: 'res://player.tscn', id: '"2"', expected: '2' },
+    { label: 'ID-like text in a quoted path', format: 3, uid: '', path: 'res://Player id=alt.tscn', id: '"3_player"', expected: '3_player' },
+    { label: 'adjacent attributes', format: 3, uid: '', path: 'res://player.tscn', gap: '', id: '"1_player"', expected: '1_player' },
+    { label: 'comment after quoted ID', format: 3, uid: '', path: 'res://player.tscn', id: '"1"', tail: '; ordinary note\n', expected: '1' },
+    { label: 'comment after numeric ID', format: 2, uid: '', path: 'res://player.tscn', id: '1', tail: '; ordinary note\n', expected: '1' },
+    { label: 'ID-like text inside a comment', format: 3, uid: '', path: 'res://player.tscn', gap: '; ignored id="decoy"\n', id: '"1_real"', expected: '1_real' },
+  ])('matches an instanced node to its external resource: $label', async ({ format, uid, path, gap = ' ', id, tail = '', expected }) => {
+    writeFileSync(join(ws, 'main.tscn'), `[gd_scene load_steps=2 format=${format}]
+
+[ext_resource type="PackedScene" ${uid}path="${path}"${gap}id=${id}${tail}]
+
+[node name="Main" type="Node2D"]
+[node name="Player" parent="." instance=ExtResource(${id})]
+`);
+    const { registry } = setup(ws);
+    const scene = data<{
+      resources: Array<{ type: string; path: string; id: string }>;
+      nodes: Array<{ name: string; instance: string | null }>;
+    }>(await registry.call('game_read_scene', { projectPath: ws, scenePath: 'res://main.tscn' }));
+    expect(scene.resources).toEqual([{ type: 'PackedScene', path, id: expected }]);
+    expect(scene.nodes.find(node => node.name === 'Player')?.instance).toBe(scene.resources[0]?.id);
+  });
+
   it('errors clearly on a missing scene path', async () => {
     const { registry } = setup(ws);
     const res = await registry.call('game_read_scene', { projectPath: ws });
