@@ -25,7 +25,7 @@ function png(red: number): Buffer {
 
 // Baseline and progressive 2×2 grayscale JPEG fixtures. These verify JPEG
 // result handling; they are not a captured browser screenshot.
-const jpegFixtures = [
+const jpegFixtures: [string, string] = [
   '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAACAAIBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/AGV//9k=',
   '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wgALCAACAAIBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAv/aAAgBAQAAAAE//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oACAEBAAAAEP8A/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxB//9k=',
 ];
@@ -169,14 +169,15 @@ describe('browser artifact, visual, and accessibility quality tools', () => {
     expect(callTool).toHaveBeenCalledWith('browser_click', { element: 'submit button', target: 'e17' });
   });
 
-  it('persists browser screenshots while preserving the MCP image block', async () => {
+  it.each([{}, { type: 'png' }])('persists browser screenshots while preserving the MCP image block: %j', async (format) => {
     const bytes = png(10);
     const callTool = vi.fn(async () => ({
       content: [{ type: 'image', mimeType: 'image/png', data: bytes.toString('base64') }],
     }));
     const ctx = context(root, callTool);
 
-    const result = await tools.get('browser_screenshot')!.handler({ fullPage: true }, ctx);
+    const args = { fullPage: true, ...format };
+    const result = await tools.get('browser_screenshot')!.handler(args, ctx);
     expect(result.ok).toBe(true);
     expect(result.content).toEqual([
       { kind: 'image', mimeType: 'image/png', data: bytes.toString('base64') },
@@ -185,7 +186,7 @@ describe('browser artifact, visual, and accessibility quality tools', () => {
       artifact: { id: expect.stringMatching(/^art_[a-f0-9]{64}$/), mimeType: 'image/png', width: 1, height: 1 },
     });
     expect(ctx.container.artifacts.stats()).toMatchObject({ count: 1, bytes: bytes.length });
-    expect(callTool).toHaveBeenCalledWith('browser_take_screenshot', { fullPage: true });
+    expect(callTool).toHaveBeenCalledWith('browser_take_screenshot', args);
   });
 
   it.each(jpegFixtures.map((data, index) => [index === 0 ? 'baseline' : 'progressive', data]))(
@@ -202,6 +203,37 @@ describe('browser artifact, visual, and accessibility quality tools', () => {
       expect(callTool).toHaveBeenCalledWith('browser_take_screenshot', { type: 'jpeg' });
     }
   );
+
+  it.each([
+    ['browser_screenshot', 'png', 'image/jpeg', jpegFixtures[0]],
+    ['browser_screenshot', 'jpeg', 'image/png', png(10).toString('base64')],
+    ['browser_visual_compare', 'png', 'image/jpeg', jpegFixtures[0]],
+  ] as const)('rejects a %s request for %s when the child returns %s', async (name, type, mimeType, data) => {
+    const callTool = vi.fn(async () => ({ content: [{ type: 'image', mimeType, data }] }));
+    const ctx = context(root, callTool);
+    const args = name === 'browser_screenshot' ? { type } : {
+      baselineId: ctx.container.artifacts.put(png(0), 'image/png').id,
+    };
+    const before = ctx.container.artifacts.stats();
+    const result = await tools.get(name)!.handler(args, ctx);
+    expect(callTool).toHaveBeenCalledTimes(1);
+    expect(callTool).toHaveBeenCalledWith('browser_take_screenshot', { type });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('requested format') });
+    expect(result.content?.some((block) => block.kind === 'image') ?? false).toBe(false);
+    expect(result.data).not.toHaveProperty('artifact');
+    expect(result.data).not.toHaveProperty('comparison');
+    expect(ctx.container.artifacts.stats()).toEqual(before);
+  });
+
+  it('keeps a valid child JPEG when no screenshot format was specified', async () => {
+    const data = jpegFixtures[0];
+    const callTool = vi.fn(async () => ({ content: [{ type: 'image', mimeType: 'image/jpeg', data }] }));
+    const ctx = context(root, callTool);
+    const result = await tools.get('browser_screenshot')!.handler({}, ctx);
+    expect(callTool).toHaveBeenCalledWith('browser_take_screenshot', {});
+    expect(result).toMatchObject({ ok: true, data: { artifact: { mimeType: 'image/jpeg' } } });
+    expect(result.content).toEqual([{ kind: 'image', mimeType: 'image/jpeg', data }]);
+  });
 
   it('does not certify a JPEG screenshot whose deduplicated artifact is corrupt', async () => {
     const data = jpegFixtures[0]!;

@@ -336,7 +336,8 @@ export function persistBrowserImage(
   result: ToolResult,
   ctx: ToolContext,
   sourceTool: string,
-  label?: string
+  label?: string,
+  requestedFormat?: 'png' | 'jpeg',
 ): ToolResult {
   if (!result.ok) return screenshotFailure(result, result.error ?? 'Screenshot capture failed.');
   const images = result.content?.filter(
@@ -345,6 +346,9 @@ export function persistBrowserImage(
   const image = images?.[0];
   if (!image) return screenshotFailure(result, 'Screenshot returned no MCP image block.');
   if (images?.length !== 1) return screenshotFailure(result, 'Expected one image block for a single screenshot.');
+  if (requestedFormat && image.mimeType !== `image/${requestedFormat}`) {
+    return screenshotFailure(result, `Screenshot image does not match the requested format (${requestedFormat}).`);
+  }
   let data: Buffer;
   try {
     data = decodeScreenshot(image);
@@ -425,7 +429,10 @@ async function routeToPlaywright(
   }
   const result = await callPlaywright(ctx, PW_MAP[toolName] ?? toolName, args, toolName);
   return toolName === 'browser_screenshot'
-    ? persistBrowserImage(result, ctx, toolName, typeof args.filename === 'string' ? args.filename : undefined)
+    ? persistBrowserImage(
+      result, ctx, toolName, typeof args.filename === 'string' ? args.filename : undefined,
+      args.type === 'png' || args.type === 'jpeg' ? args.type : undefined,
+    )
     : result;
 }
 
@@ -670,7 +677,8 @@ export function browserTools(): ToolDefinition[] {
         required: ['baselineId'],
       },
       handler: async (args, ctx) => {
-        const screenshotArgs: Record<string, unknown> = { type: 'png' };
+        const type = 'png';
+        const screenshotArgs: Record<string, unknown> = { type };
         for (const key of ['element', 'ref', 'fullPage', 'target'] as const) {
           if (args[key] !== undefined) screenshotArgs[key] = args[key];
         }
@@ -678,7 +686,8 @@ export function browserTools(): ToolDefinition[] {
           await callPlaywright(ctx, 'browser_take_screenshot', screenshotArgs, 'browser_visual_compare'),
           ctx,
           'browser_visual_compare',
-          `Visual comparison against ${String(args.baselineId ?? '')}`
+          `Visual comparison against ${String(args.baselineId ?? '')}`,
+          type,
         );
         if (!captured.ok) return captured;
         const artifact = isRecord(captured.data) && isRecord(captured.data.artifact)

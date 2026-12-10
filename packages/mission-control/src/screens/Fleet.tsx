@@ -482,6 +482,7 @@ export function FleetScreen() {
     return () => { cancelled = true; };
   }, [fleet.data?.instances]);
 
+  const connectionTunnel = connectFor ? tunnelByPort.get(connectFor.port) : undefined;
   const oauthMissing = authMode === 'oauth' && (!oauthResource.trim() || !oauthIssuer.trim());
 
   return (
@@ -956,7 +957,8 @@ export function FleetScreen() {
       ) : null}
       {logsFor ? <LogsModal instance={instances.find(instance => instance.id === logsFor.id) ?? logsFor} onClose={() => setLogsFor(null)} /> : null}
       {connectFor ? (
-        <ConnectModal instance={connectFor} publicUrl={tunnelByPort.get(connectFor.port)?.publicUrl} onClose={() => setConnectFor(null)} />
+        <ConnectModal instance={connectFor} publicUrl={connectionTunnel?.publicUrl}
+          publicTunnelState={connectionTunnel?.state} onClose={() => setConnectFor(null)} />
       ) : null}
     </div>
   );
@@ -1422,7 +1424,21 @@ function FleetLogOutput(props: { endpoint: string; onClose: () => void }) {
   );
 }
 
-function ConnectModal(props: { instance: FleetInstance; publicUrl?: string; onClose: () => void }) {
+function secureTunnelSupervisorLabel(instance: FleetInstance): string {
+  if (openAiTunnelUiState(instance).stopping) return 'termination unverified';
+  const state = instance.openAiTunnel?.state;
+  switch (state) {
+    case 'stopped':
+    case 'starting':
+    case 'running':
+    case 'failed':
+      return state;
+    default:
+      return 'unknown';
+  }
+}
+
+export function ConnectModal(props: { instance: FleetInstance; publicUrl?: string; publicTunnelState?: string; onClose: () => void }) {
   const toast = useToast();
   const localEndpoint = `http://127.0.0.1:${props.instance.port}/mcp`;
   const endpoint = props.publicUrl ? `${props.publicUrl}/mcp` : localEndpoint;
@@ -1450,9 +1466,22 @@ function ConnectModal(props: { instance: FleetInstance; publicUrl?: string; onCl
   return (
     <Modal open title={`Connect a client — ${props.instance.id}`} onClose={props.onClose}>
       <div className="grid gap-3">
-        {props.publicUrl ? <Banner tone="info">A Cloudflare tunnel is live; this snippet uses its public URL. Local endpoint: <Code>{localEndpoint}</Code></Banner> : <Banner tone="info">Loopback endpoint for clients on this machine.</Banner>}
+        {props.publicUrl ? (
+          <Banner tone="info">
+            Cloudflare tunnel state reported by Fleet: {props.publicTunnelState ?? 'unknown'}.
+            This snippet uses its public URL. Public reachability is not verified here.
+            Local endpoint: <Code>{localEndpoint}</Code>
+          </Banner>
+        ) : <Banner tone="info">Loopback endpoint for clients on this machine.</Banner>}
         <p className="m-0 text-xs text-muted">{explanation}</p>
-        {props.instance.openAiTunnel ? <Banner tone="info">For ChatGPT Secure MCP Tunnel, connect with tunnel ID <Code>{props.instance.openAiTunnel.tunnelId}</Code> rather than this local URL.</Banner> : null}
+        {props.instance.openAiTunnel ? (
+          <Banner tone="info">
+            Configured ChatGPT Secure MCP Tunnel ID: <Code>{props.instance.openAiTunnel.tunnelId}</Code>.
+            Use this ID rather than an MCP URL for Secure MCP Tunnel setup.
+            Supervisor state in the selected Fleet snapshot: {secureTunnelSupervisorLabel(props.instance)}.
+            A ChatGPT connection is not verified here.
+          </Banner>
+        ) : null}
         <pre className="overflow-auto rounded-lg border border-border-soft bg-[#0b1119] p-3 font-mono text-[11px] leading-relaxed">{snippet}</pre>
         <div className="flex justify-end gap-2"><Button size="sm" onClick={() => navigator.clipboard.writeText(snippet).then(() => toast('success', 'Client config copied')).catch(() => undefined)}><Copy size={13} aria-hidden /> Copy config</Button><Button size="sm" variant="ghost" onClick={props.onClose}>Done</Button></div>
       </div>

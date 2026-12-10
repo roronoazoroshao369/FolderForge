@@ -69,7 +69,8 @@ export function detectProject(root: string): ProjectInfo {
   else if (isRegularFile(join(root, 'yarn.lock'))) packageManagers.add('yarn');
   else if (isRegularFile(join(root, 'package-lock.json'))) packageManagers.add('npm');
   else if (isRegularFile(join(root, 'package.json'))) packageManagers.add('npm');
-  if (isRegularFile(join(root, 'pyproject.toml'))) packageManagers.add('pip');
+  // Both Python package markers above use the same pip convention as detectCommands.
+  if (languageHints.has('python')) packageManagers.add('pip');
   if (isRegularFile(join(root, 'go.mod'))) packageManagers.add('go');
   if (isRegularFile(join(root, 'Cargo.toml'))) packageManagers.add('cargo');
 

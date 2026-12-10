@@ -53,6 +53,28 @@ it('reopens the editable SVG before and after revising its named shape', async (
   await revise();
 });
 
+it.each([0, 410])('shows the named SVG revision after %i unchanged layers', async (layers) => {
+  const { call } = fixture(isolatedFixture());
+  const groups = (part: string) => Array.from({ length: layers }, (_, i) => `<g id="${part}-${i}"/>`);
+  const head = ['<svg xmlns="http://www.w3.org/2000/svg">', ...groups('under')];
+  const tail = [...groups('over'), '</svg>'];
+  const source = (fill: string) => [...head, badge(fill), ...tail].join('\n');
+  await call('file_write', { path: SOURCE, content: source(BLUE) });
+  const revised = await call('file_edit_block', { path: SOURCE, oldText: badge(BLUE), newText: badge(ORANGE) });
+  expect((await call('file_read', { path: SOURCE })).data).toMatchObject({ content: source(ORANGE) });
+
+  const headers = [`--- ${SOURCE} (before)`, `+++ ${SOURCE} (after)`];
+  const body = [...head.map((line) => `  ${line}`), `- ${badge(BLUE)}`, `+ ${badge(ORANGE)}`,
+    ...tail.map((line) => `  ${line}`)];
+  if (!layers) {
+    expect(revised.diff).toBe([...headers, ...body].join('\n'));
+  } else {
+    // The 400-line preview retains both headers and the edit; the final count is additional.
+    expect(revised.diff?.split('\n')).toEqual([...headers, '... (408 earlier lines omitted)',
+      ...body.slice(408, -19), '... (19 more lines)']);
+  }
+});
+
 it.skipIf(process.env.FF_NATIVE_BROWSER_GOLDEN !== '1')('renders and retrieves both PNG revisions of the persisted SVG', async () => {
   const runtime = resolvePlaywrightMcpRuntime();
   expect(existsSync(runtime.chromiumExecutablePath), 'Exact child Chromium is required').toBe(true);
