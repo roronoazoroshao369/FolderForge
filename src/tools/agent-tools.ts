@@ -48,6 +48,7 @@ function countOccurrences(text: string, needle: string): number {
 }
 
 function boundedDiff(before: string, after: string, path: string): string {
+  if (before === after) return simpleDiff(before, after, path);
   const beforeLines = before.split('\n').length;
   const afterLines = after.split('\n').length;
   if (beforeLines > 1200 || afterLines > 1200) {

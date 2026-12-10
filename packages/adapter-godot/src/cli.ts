@@ -185,8 +185,12 @@ export class GodotCli {
     if (!abs.ok) return { ok: false, error: abs.error };
     const file = abs.path;
     if (!existsSync(file)) return { ok: false, error: `Scene not found: ${scenePath}` };
-    if (file.endsWith('.scn')) {
+    const extension = extOf(file);
+    if (extension === '.scn') {
       return { ok: false, error: 'Binary .scn scenes are not supported; provide a text .tscn file.' };
+    }
+    if (extension !== '.tscn') {
+      return { ok: false, error: 'Expected a text .tscn scene file.' };
     }
     const text = readFileSync(file, 'utf8');
 
