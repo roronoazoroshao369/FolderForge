@@ -1,5 +1,6 @@
 import { defineTool } from './registry.js';
 import type { ToolDefinition } from '../core/types.js';
+import type { ProcessManager } from '../managers/process-manager.js';
 import { buildSandboxedShellLaunch, removeSandboxContainer } from '../sandbox/launcher.js';
 
 export function processTools(): ToolDefinition[] {
@@ -154,11 +155,21 @@ export function processTools(): ToolDefinition[] {
 
     defineTool({
       name: 'process_list',
-      description: 'List process sessions managed by FolderForge.',
+      description:
+        'List process sessions managed by FolderForge. A killed status can mean a stop was requested. ' +
+        'terminalObserved is true once FolderForge observes that the tracked supervisor exited or failed to start; ' +
+        'it does not report whether descendants have exited.',
       group: 'process',
       mutates: false,
       inputSchema: { type: 'object', properties: {} },
-      handler: async (_args, ctx) => ({ ok: true, data: { sessions: ctx.container.processes.list() } }),
+      handler: async (_args, ctx) => {
+        const processes: Pick<ProcessManager, 'list' | 'hasObservedExit'> = ctx.container.processes;
+        const sessions = processes.list().map((session) => ({
+          ...session,
+          terminalObserved: processes.hasObservedExit(session.sessionId),
+        }));
+        return { ok: true, data: { sessions } };
+      },
     }),
   ];
 }
