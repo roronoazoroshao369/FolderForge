@@ -48,6 +48,19 @@ Supported runtime placeholders are `{pluginDir}` and `{projectRoot}`. The comman
 must be a bare executable name or a `./` path that remains inside the copied
 plugin package.
 
+### Optional app label
+
+A v1 manifest may include `"declaredApp": "blender"`. Only this exact lowercase
+value is recognized. It is the plugin author's label, not a check that Blender
+is installed or can launch. It supplies no app version and grants no permissions.
+An absent or unrecognized value is omitted; it does not mean Blender is unavailable.
+
+Install and update copy the label to the installation record. `plugin_list` and
+lifecycle results that return that record can show it. `plugin_inspect` returns
+both the stored record and the validated manifest. Older records are not
+backfilled, so `manifest.declaredApp` can be present when `installed.declaredApp`
+is absent.
+
 ## Lifecycle tools
 
 - `plugin_list` and `plugin_inspect` are read-only.

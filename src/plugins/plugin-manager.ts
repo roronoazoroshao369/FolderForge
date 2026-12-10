@@ -38,12 +38,16 @@ function removeTree(path: string): void {
   rmSync(path, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
 }
 
+/** Plugin-author metadata only; not an installation, launch, or capability check. */
+type DeclaredPluginApp = 'blender';
+
 export interface PluginManifest {
   schemaVersion: 1;
   id: string;
   name: string;
   version: string;
   description?: string;
+  declaredApp?: DeclaredPluginApp;
   compatibility?: { folderforge?: string; mcpProtocol?: string };
   runtime: {
     command: string;
@@ -74,6 +78,7 @@ export interface InstalledPlugin {
   name: string;
   version: string;
   description?: string;
+  declaredApp?: DeclaredPluginApp;
   enabled: boolean;
   source: string;
   installDir: string;
@@ -233,6 +238,7 @@ export function validatePluginManifest(raw: unknown, currentVersion: string): Pl
     name,
     version,
     ...(typeof value.description === 'string' ? { description: value.description } : {}),
+    ...(Object.hasOwn(value, 'declaredApp') && value.declaredApp === 'blender' ? { declaredApp: value.declaredApp } : {}),
     compatibility: {
       folderforge,
       ...(typeof compatibility.mcpProtocol === 'string' ? { mcpProtocol: compatibility.mcpProtocol } : {}),
@@ -547,6 +553,7 @@ export class PluginManager {
       name: manifest.name,
       version: manifest.version,
       ...(manifest.description ? { description: manifest.description } : {}),
+      ...(manifest.declaredApp ? { declaredApp: manifest.declaredApp } : {}),
       enabled,
       source,
       installDir,

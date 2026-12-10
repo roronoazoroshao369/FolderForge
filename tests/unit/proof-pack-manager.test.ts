@@ -66,6 +66,52 @@ describe('ProofPackManager', () => {
     expect(readFileSync(join(pack.directory, 'changes.diff'), 'utf8')).toContain('diff --git');
   });
 
+  it('shows bound artifact lookup metadata in the human report without reading assets', () => {
+    const projectRoot = root();
+    const cases = ['editable', 'render', 'export', 'missing', 'mismatched', 'child', 'truncated',
+      'unsuccessful', 'skipped', 'wrong-digest', 'bad-size', 'bad-mime', 'wrong-plan', 'not-run'];
+    const mimeTypes = ['application/octet-stream', 'image/png', 'model/gltf-binary'];
+    const hashes = cases.map((_, i) => String(i + 1).padStart(64, '0'));
+    const ids = hashes.map((hash) => `art_${hash}`);
+    const run = new WorkflowManager(projectRoot).create({
+      name: 'Creative asset receipts',
+      roles: { reader: { allowedTools: ['artifact_get', 'child_result'] } },
+      steps: cases.map((id, i) => ({
+        id, role: 'reader', tool: ['child', 'wrong-plan'].includes(id) ? 'child_result' : 'artifact_get', args: { id: ids[i] },
+      })),
+    });
+    run.state = 'completed';
+    run.steps.forEach((step, i) => {
+      if (step.id === 'wrong-plan') step.tool = 'artifact_get';
+      step.attempts = step.id === 'not-run' ? 0 : 1;
+      step.state = step.id === 'skipped' ? 'skipped' : 'succeeded';
+      step.resolvedArgs = { id: step.id === 'mismatched' ? ids[0] : ids[i] };
+      step.evidence = {
+        ok: step.id !== 'unsuccessful',
+        ...(step.id === 'truncated' ? { truncated: true } : {}),
+        data: step.id === 'missing' ? {} : { artifact: {
+          id: ids[i], sha256: step.id === 'wrong-digest' ? hashes[0] : hashes[i],
+          bytes: step.id === 'bad-size' ? 1.5 : i + 10,
+          mimeType: step.id === 'bad-mime' ? 'not a media type' : (mimeTypes[i] ?? 'image/png'),
+          label: 'unused studio label', sourceTool: 'unused fixture annotation',
+        } },
+        content: [{ kind: 'text', text: 'unused inline content' }],
+      };
+    });
+    const manager = new ProofPackManager(projectRoot, (text) => text);
+    const pack = manager.create({ run, approvals: [], auditEvents: [], auditVerification: {
+      ok: true, schemaVersion: 2, records: 0, headHash: null, signedRecords: 0,
+      verifiedSignatures: 0, unverifiedSignatures: 0, issues: [],
+    } });
+    const markdown = readFileSync(join(pack.directory, 'report.md'), 'utf8');
+    const receipts = markdown.split('\n').filter((line) => line.startsWith('| `art_'));
+    expect(receipts).toEqual(mimeTypes.map((mimeType, i) =>
+      `| \`${ids[i]}\` | \`${hashes[i]}\` | ${i + 10} | \`${mimeType}\` | \`${cases[i]}\` |`));
+    expect(markdown).toContain('Metadata only');
+    expect(markdown).not.toMatch(/unused studio label|unused fixture annotation|unused inline content/);
+    expect(manager.verify(pack.id).manifestSha256).toBe(pack.manifestSha256);
+  });
+
   it('carries structured verification evidence into task Proof Packs', () => {
     const projectRoot = root();
     const workflows = new WorkflowManager(projectRoot);

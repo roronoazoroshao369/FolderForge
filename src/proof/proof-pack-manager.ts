@@ -82,6 +82,42 @@ function terminalState(state: WorkflowRun['state']): boolean {
   return state === 'completed' || state === 'failed' || state === 'cancelled';
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Project only recorded artifact_get metadata, never dereference a receipt or trust child output. */
+function artifactLookupSection(run: WorkflowRun): string[] {
+  const rows: string[] = [];
+  for (const step of run.steps) {
+    const evidence = step.evidence;
+    if (step.tool !== 'artifact_get' || step.state !== 'succeeded' ||
+        !Number.isSafeInteger(step.attempts) || step.attempts < 1 || !/^[a-z][a-z0-9_-]{0,62}$/i.test(step.id) ||
+        evidence?.ok !== true || evidence.truncated || !isRecord(evidence.data)) continue;
+    if (!run.definition.steps.some((plan) =>
+      plan.id === step.id && plan.role === step.role && plan.tool === 'artifact_get')) continue;
+    const metadata = evidence.data.artifact;
+    if (!isRecord(metadata)) continue;
+    const { id, sha256, bytes, mimeType } = metadata;
+    if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256) ||
+        id !== `art_${sha256}` || id !== step.resolvedArgs?.id ||
+        typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 1 ||
+        typeof mimeType !== 'string' || mimeType.length > 255 ||
+        !/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(mimeType)) continue;
+    rows.push(`| \`${id}\` | \`${sha256}\` | ${bytes} | \`${mimeType}\` | \`${step.id}\` |`);
+  }
+  return rows.length ? [
+    '## Artifact lookups',
+    '',
+    'Metadata only, as recorded by `artifact_get`. This report does not read the assets or establish delivery.',
+    '',
+    '| Artifact ID | SHA-256 | Bytes | Media type | Step |',
+    '| --- | --- | ---: | --- | --- |',
+    ...rows,
+    '',
+  ] : [];
+}
+
 export class ProofPackManager {
   private readonly root: string;
 
@@ -123,7 +159,7 @@ export class ProofPackManager {
       );
       const files: Record<string, string> = {
         'report.json': `${JSON.stringify(report, null, 2)}\n`,
-        'report.md': this.markdown(report),
+        'report.md': this.markdown(report, input.run),
         'changes.diff': changes ? `${changes}\n` : '',
         'approvals.json': `${JSON.stringify(approvals, null, 2)}\n`,
         'audit-events.json': `${JSON.stringify(input.auditEvents, null, 2)}\n`,
@@ -281,7 +317,7 @@ export class ProofPackManager {
     };
   }
 
-  private markdown(report: Record<string, unknown>): string {
+  private markdown(report: Record<string, unknown>, run: WorkflowRun): string {
     const workflow = report.workflow as Record<string, unknown>;
     const criteria = report.acceptanceCriteria as string[];
     const limitations = report.knownLimitations as string[];
@@ -313,6 +349,7 @@ export class ProofPackManager {
         return `| ${markdownEscape(boundedString(step.id))} | ${markdownEscape(boundedString(step.role))} | ${markdownEscape(boundedString(step.tool))} | ${markdownEscape(boundedString(result?.state))} |`;
       }),
       '',
+      ...artifactLookupSection(run),
       '## Known limitations',
       '',
       ...(limitations.length
