@@ -39,6 +39,7 @@ jobs:
         shell: bash
         env:
           FF_GODOT_VIEWPORT_GOLDEN: '1'
+          FF_GODOT_VIEWPORT_RPC: "1"
         run: |
           set -euo pipefail
           work="$(mktemp -d "$RUNNER_TEMP/ua021-godot.XXXXXXXX")"
