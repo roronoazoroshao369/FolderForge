@@ -57,7 +57,8 @@ describe.skipIf(process.platform !== 'linux' || process.env.FOLDERFORGE_TEST_MAN
         const principal = withExecutionContext(agent, project, 'fixture-session');
         expect(mgr.list()).toHaveLength(0);
         const grant = mgr.create({ workspaceRoot: project, principalId: principal.id, sessionId: principal.sessionId!,
-          profile: 'develop', grantedScopes: toolsForTile.map(name => 'tool:' + name) });
+          profile: 'develop', networkPolicy: 'none', grantedScopes: toolsForTile.map(name => 'tool:' + name) });
+        expect(grant.networkPolicy).toBe('none');
         const allowed = definitions.filter(def => {
           const result = mgr.check(principal, project, { name: def.name, group: def.group, risk: def.risk,
             mutates: def.mutates, args: {} });
