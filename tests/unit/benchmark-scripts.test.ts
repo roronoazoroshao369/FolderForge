@@ -78,7 +78,7 @@ describe('benchmark result validation and comparison scripts', () => {
     );
     expect(compared.status).toBe(0);
     expect(compared.stdout).toContain('| FolderForge 1.0.0 | 40 | 80.0% | 100.0% |');
-    expect(compared.stdout).toContain('Latency is comparable');
+    expect(compared.stdout).toContain('Latency is shown because all results declare the same');
   });
 
   it('rejects missing runs, duplicate identities, and stale manifest hashes', () => {
@@ -147,6 +147,46 @@ describe('benchmark result validation and comparison scripts', () => {
     const complete = compare(first, second, third);
     expect(tokenCells(complete)).toEqual(['0', '10', '20']);
     expect(complete).not.toContain('withheld');
+  });
+
+  it('withholds verified-bundle latency when declared model versions differ', () => {
+    const writeBundle = (name: string, model: string, hardware: string) => {
+      const input = result(name, hardware) as {
+        system: { model: string };
+        runs: Array<{ taskId: string; run: number; evidenceFile?: string; evidenceSha256: string }>;
+      };
+      input.system.model = model;
+      for (const run of input.runs) {
+        run.evidenceFile = `${name}-${run.taskId}-${run.run}.json`;
+        const evidence = JSON.stringify({ taskId: run.taskId, run: run.run, fixture: name });
+        writeFileSync(join(root, run.evidenceFile), evidence);
+        run.evidenceSha256 = createHash('sha256').update(evidence).digest('hex');
+      }
+      const file = join(root, `${name}.json`);
+      writeFileSync(file, JSON.stringify(input));
+      return file;
+    };
+    const first = writeBundle('First', 'model-v1', 'machine-a');
+    const compareWith = (model: string, hardware: string) => {
+      const second = writeBundle('Second', model, hardware);
+      const compared = spawnSync(process.execPath, ['scripts/compare-benchmarks.mjs', first, second], { encoding: 'utf8' });
+      expect(compared.status).toBe(0);
+      expect(compared.stdout).toContain('Every run evidence file was read');
+      const latency = compared.stdout.split('\n')
+        .filter(line => /^\| (?:First|Second) 1\.0\.0 \|/.test(line))
+        .map(line => line.split('|')[5]!.trim());
+      return { latency, output: compared.stdout };
+    };
+
+    const mismatch = compareWith('model-v2', 'machine-a');
+    expect(mismatch.latency).toEqual(['n/a*', 'n/a*']);
+    expect(mismatch.output).toMatch(/latency is hidden.*model versions/i);
+    const matched = compareWith('model-v1', 'machine-a');
+    expect(matched.latency).toEqual(['1002 ms', '1002 ms']);
+    expect(matched.output).toMatch(/declare the same OS\/hardware fingerprint and model version/i);
+    const differentHardware = compareWith('model-v1', 'machine-b');
+    expect(differentHardware.latency).toEqual(['n/a*', 'n/a*']);
+    expect(differentHardware.output).toMatch(/latency is hidden.*OS\/hardware/i);
   });
 
   it('hides latency when hardware declarations differ', () => {
