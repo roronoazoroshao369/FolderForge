@@ -1,6 +1,6 @@
 # GIMP editable-layer fixture
 
-This optional Linux integration test uses an already installed GIMP 3 with its stock Python batch interpreter. It does not install GIMP, use the desktop, read user documents, or contact a service. Run from a disposable checkout with the repository dependencies already available:
+This optional Linux integration test uses an already installed GIMP 3 with its stock Python batch interpreter. It does not install GIMP, use the desktop, or read user documents. The fixture itself requires no external service; its private profile does not enforce network restrictions on installed third-party plugins. Run from a disposable checkout with the repository dependencies already available:
 
 ```sh
 FF_NATIVE_GIMP_GOLDEN=1 ./node_modules/.bin/vitest run tests/integration/gimp-editable-layer.test.ts
