@@ -1,13 +1,23 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { Wrench } from 'lucide-react';
 import { useApi } from '../hooks';
-import { Card, Code, EmptyState, ErrorNote, PageHeader, RiskBadge, SearchInput, SkeletonRows } from '../ui';
+import { Card, Code, EmptyState, PageHeader, RiskBadge, SearchInput, SkeletonRows } from '../ui';
 import type { ToolRecord, ToolsCatalog } from '../types';
 
 export function ToolsScreen() {
   const catalog = useApi<ToolsCatalog>('/tools');
   const [filter, setFilter] = useState('');
-  const tools = useMemo(() => catalog.data?.tools ?? [], [catalog.data]);
+  return <ToolsCatalogView catalog={catalog} filter={filter} onFilterChange={setFilter} />;
+}
+
+export function ToolsCatalogView({ catalog, filter, onFilterChange }: {
+  catalog: { data: ToolsCatalog | null; loading: boolean; error: string | null };
+  filter: string;
+  onFilterChange: (value: string) => void;
+}) {
+  const observed = Array.isArray(catalog.data?.tools) ? catalog.data.tools : null;
+  const stale = catalog.error !== null;
+  const tools = observed ?? [];
   const q = filter.trim().toLowerCase();
   const filtered = q
     ? tools.filter(
@@ -25,10 +35,17 @@ export function ToolsScreen() {
   }
   const presets = Object.entries(catalog.data?.presets ?? {});
 
+  const count = observed
+    ? `${stale ? 'Last known: ' : ''}${filtered.length} of ${tools.length} tools`
+    : catalog.loading ? 'Loading catalog…' : 'Tool count unavailable';
+
   return (
     <div className="grid gap-6">
       <PageHeader title="Tools" subtitle="Every governed tool in the registry, grouped by capability." />
 
+      {stale && (observed !== null || presets.length > 0) ? (
+        <p role="status" className="m-0 text-sm text-muted">Refresh failed. Showing the last known catalog data.</p>
+      ) : null}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
         {presets.map(([name, p]) => (
           <div key={name} className="rounded-xl border border-border bg-[#0c1220] p-4">
@@ -41,15 +58,18 @@ export function ToolsScreen() {
         ))}
       </div>
 
-      <Card title="Catalog" hint={`${filtered.length} of ${tools.length} tools`}>
+      <Card title="Catalog" hint={count}>
         <div className="mb-4 max-w-md">
-          <SearchInput value={filter} onChange={setFilter} placeholder="Filter by name, group, or description" />
+          <SearchInput value={filter} onChange={onFilterChange} placeholder="Filter by name, group, or description" />
         </div>
-        <ErrorNote message={catalog.error} />
-        {catalog.loading ? (
+        {!observed && catalog.loading ? (
           <SkeletonRows rows={6} />
+        ) : !observed ? (
+          <EmptyState icon={<Wrench size={22} />} title="Tool catalog unavailable" hint="No tool list is available to display." />
+        ) : tools.length === 0 ? (
+          <EmptyState icon={<Wrench size={22} />} title={stale ? 'Last known catalog was empty' : 'No tools listed'} />
         ) : filtered.length === 0 ? (
-          <EmptyState icon={<Wrench size={22} />} title="No tools match" hint="Try a different filter." />
+          <EmptyState icon={<Wrench size={22} />} title={stale ? 'No matches in the last known catalog' : 'No tools match'} hint="Try a different filter." />
         ) : (
           [...byGroup.entries()].map(([group, list]) => (
             <div key={group} className="mb-5 last:mb-0">
