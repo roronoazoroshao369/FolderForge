@@ -157,11 +157,13 @@ export class GodotCli {
       };
     }
     const text = readFileSync(projectFile, 'utf8');
+    // A quoted display name can contain literal quotes and backslashes.
+    const encodedName = matchValue(text, /config\/name\s*=\s*"((?:\\[\s\S]|[^"\\])*)"/);
     return {
       ok: true,
       data: {
         projectRoot: root,
-        name: matchValue(text, /config\/name\s*=\s*"([^"]*)"/),
+        name: encodedName?.replace(/\\(["\\])/g, '$1') ?? null,
         configVersion: numberOrNull(matchValue(text, /config_version\s*=\s*(\d+)/)),
         mainScene: matchValue(text, /run\/main_scene\s*=\s*"([^"]*)"/),
         hasProjectFile: true,
