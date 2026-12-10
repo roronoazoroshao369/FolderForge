@@ -33,7 +33,7 @@ function privateRunner() {
     local.every(addr => addr.internal && (addr.address === LOOPBACK || addr.address === '::1')),
     'Expected an UP loopback-only network namespace with no other interfaces');
   const allowed = new Set([
-    'PATH', 'HOME', 'TMPDIR', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR',
+    'PATH', 'HOME', 'TMPDIR', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR',
     'DISPLAY', 'XAUTHORITY', 'LIBGL_ALWAYS_SOFTWARE', 'LC_ALL', 'LANG', 'TZ', 'PWD', '_', 'SHLVL',
     'FF_GODOT_VIEWPORT_MANAGED_SDK', 'FF_UA021_RUN_ROOT', 'FOLDERFORGE_TEST_GODOT',
     // Vitest/Vite add these to the otherwise empty process environment.
@@ -54,7 +54,7 @@ function privateRunner() {
     return path;
   }
   privatePath(root, true);
-  for (const key of ['HOME', 'TMPDIR', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR']) {
+  for (const key of ['HOME', 'TMPDIR', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR']) {
     privatePath(env[key], true);
   }
   const auth = privatePath(env.XAUTHORITY, false);
