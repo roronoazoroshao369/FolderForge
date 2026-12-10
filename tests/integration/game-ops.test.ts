@@ -149,6 +149,19 @@ describe('game tools integration (Godot Step 1 - read tier)', () => {
     expect(scene.nodes.find(node => node.name === 'Player')?.instance).toBe(scene.resources[0]?.id);
   });
 
+  it('rejects a listed SVG asset instead of reporting an empty scene', async () => {
+    const { registry } = setup(ws);
+    const result = await registry.call('game_read_scene', { projectPath: ws, scenePath: 'res://assets/icon.svg' });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('.tscn') });
+  });
+
+  it('keeps the binary scene diagnostic for .scn files', async () => {
+    writeFileSync(join(ws, 'cached.scn'), Buffer.alloc(0));
+    const { registry } = setup(ws);
+    const result = await registry.call('game_read_scene', { projectPath: ws, scenePath: 'res://cached.scn' });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('Binary .scn') });
+  });
+
   it('errors clearly on a missing scene path', async () => {
     const { registry } = setup(ws);
     const res = await registry.call('game_read_scene', { projectPath: ws });
