@@ -51,3 +51,192 @@ jobs:
           unzip -p "$work/godot.zip" 'Godot_v4.7.2-stable_linux.x86_64' > "$work/godot"
           chmod 0700 "$work/godot"
           FOLDERFORGE_TEST_GODOT="$work/godot" ./node_modules/.bin/vitest run tests/integration/blender-godot-e2e.test.ts --reporter=verbose
+
+  managed-sdk:
+    name: Same-session Godot SDK receipt (disposable private container)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.24.0'
+          package-manager-cache: false
+      - name: Run the exact managed SDK test and verify native retirement
+        # dash does not read BASH_ENV; clear the environment before either Bash starts.
+        shell: /usr/bin/dash {0}
+        env:
+          EXACT_HOST: ${{ github.event_name == 'push' && github.repository == 'roronoazoroshao/FolderForge' && github.ref == 'refs/heads/validation/dot-ua021-native-20261209' && github.workflow_ref == 'roronoazoroshao/FolderForge/.github/workflows/dot-ua021-native-validation.yml@refs/heads/validation/dot-ua021-native-20261209' && github.sha == github.event.after && github.sha == github.workflow_sha && runner.environment == 'github-hosted' && runner.os == 'Linux' && runner.arch == 'X64' }}
+          EVENT_SHA: ${{ github.sha }}
+        run: |
+          # The outer shell prints only fixed labels. Never pass untrusted tool,
+          # archive or container output into the Actions workflow command parser.
+          if /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent \
+            /bin/bash --noprofile --norc -s -- "$EXACT_HOST" "$EVENT_SHA" "$GITHUB_WORKSPACE" "$RUNNER_TEMP" >/dev/null 2>&1 <<'HOST'
+          set -euo pipefail
+          umask 077
+          [[ $1 == true && $2 =~ ^[0-9a-f]{40}$ && $3 == /* && $4 == /* ]]
+          sha=$2
+          cd -- "$3"
+          [[ $(git rev-parse --verify HEAD) == "$sha" ]]
+          work=$(mktemp -d -- "$4/ua021-host.XXXXXXXX")
+          cleanup() {
+            local cid id
+            for cid in "$work/compiler-cid" "$work/fixture-cid"; do
+              [[ -f "$cid" ]] || continue
+              id=$(cat -- "$cid")
+              if [[ "$id" =~ ^[0-9a-f]{64}$ ]]; then docker rm -f "$id" >/dev/null 2>&1 || :; fi
+            done
+            rm -rf -- "$work"
+          }
+          trap cleanup EXIT
+          trap 'exit 1' HUP INT TERM
+          export HOME="$work/host-home" TMPDIR="$work/host-tmp" DOCKER_CONFIG="$work/docker-config"
+          mkdir -m 0700 -- "$HOME" "$TMPDIR" "$DOCKER_CONFIG" "$work/source"
+          df=tests/fixtures/ua021-managed-runtime.Dockerfile
+          git show "$sha:$df" > "$work/Dockerfile"
+          printf '%s  %s\n' '6dfc2d1bbda464f3b61a255ecd7ad18c9d53fb97294a38b75e82dfda40704703' "$work/Dockerfile" | sha256sum --check --status
+          # With plain Dockerfile text on stdin, Docker receives an empty build context.
+          DOCKER_BUILDKIT=1 docker build --platform=linux/amd64 --iidfile "$work/iid" - < "$work/Dockerfile"
+          image=$(cat -- "$work/iid")
+          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ $(docker image inspect -f '{{.Os}}/{{.Architecture}} {{.Config.User}}{{if .Config.Entrypoint}} entrypoint{{end}}{{if .Config.Volumes}} volume{{end}}' "$image") == 'linux/amd64 65532:65532' ]]
+
+          # Stage only tracked fixture inputs, never the checkout, runner temp or owner HOME.
+          files=(package.json package-lock.json tsconfig.json vitest.ua021-managed.config.ts src
+            packages/adapter-godot/{package.json,tsconfig.json,src}
+            addons/folderforge_bridge/runtime_bridge.gd tests/fixtures/{godot-viewport-golden,run-ua021-managed-sdk-ci.sh}
+            tests/integration/{godot-managed-sdk-live.test,godot-managed-sdk-viewport-fixture,godot-managed-sdk-game-flow,godot-private-viewport-fixture}.ts)
+          git ls-tree -r "$sha" -- "${files[@]}" > "$work/source-tree"
+          if grep -qvE '^100(644|755) blob ' "$work/source-tree"; then exit 1; fi
+          git archive --format=tar "$sha" -- "${files[@]}" | tar -xf - -C "$work/source"
+          cd -- "$work/source"
+          nodebin=/opt/hostedtoolcache/node/22.24.0/x64/bin
+          [[ "$("$nodebin/node" --version)" == v22.24.0 ]]
+          "$nodebin/node" --input-type=commonjs - <<'LOCK'
+          const l = require('./package-lock.json');
+          if (l.lockfileVersion !== 3 || !Object.keys(l.packages).length) process.exit(1);
+          for (const [key, p] of Object.entries(l.packages)) {
+            if (!key) continue;
+            if (!key.startsWith('node_modules/') || p.link ||
+                !/^https:\/\/registry\.npmjs\.org\//.test(p.resolved) ||
+                !/^sha512-[A-Za-z0-9+/]{86}==$/.test(p.integrity)) process.exit(1);
+          }
+          LOCK
+          : > "$work/npm-user.conf"
+          : > "$work/npm-global.conf"
+          NPM_CONFIG_USERCONFIG="$work/npm-user.conf" NPM_CONFIG_GLOBALCONFIG="$work/npm-global.conf" \
+            PATH="$nodebin:/usr/bin:/bin" "$nodebin/npm" ci --ignore-scripts --no-audit --no-fund
+          # Npm's relative .bin links must stay inside staged dependencies. No imported
+          # sockets, special files, absolute links, saved homes or host-generated Vite caches.
+          /usr/bin/python3 -I - <<'TREE'
+          import os, pathlib, stat
+          root = pathlib.Path('node_modules').resolve(strict=True)
+          for top, dirs, files in os.walk(root, followlinks=False):
+              for name in dirs + files:
+                  p = pathlib.Path(top) / name
+                  mode = p.lstat().st_mode
+                  if stat.S_ISLNK(mode):
+                      if os.path.isabs(os.readlink(p)) or not p.resolve(strict=True).is_relative_to(root):
+                          raise SystemExit('nonlocal dependency link')
+                  elif not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                      raise SystemExit('unexpected dependency file type')
+          TREE
+          for cache in node_modules/.vite node_modules/.vite-temp; do
+            [[ ! -e "$cache" && ! -L "$cache" ]]
+            mkdir -- "$cache"
+          done
+          chmod -R a+rX,go-w -- "$work/source"
+          sandbox=(--rm --platform linux/amd64 --pull=never --read-only --user 65532:65532
+            --network none --ipc=private --cgroupns=private --cap-drop ALL --security-opt=no-new-privileges
+            --pids-limit 384 --memory 3g --workdir /workspace --entrypoint /usr/bin/env
+            --mount "type=bind,src=$work/source,dst=/workspace,readonly,bind-recursive=disabled")
+          # Do not execute dependency code on the host. Capture only ordinary emitted
+          # compiler files; the native-test container then sees immutable JS and sources.
+          if ! (
+            ulimit -f 32768 || exit 1
+            docker run "${sandbox[@]}" --cidfile "$work/compiler-cid" \
+              --tmpfs /out:rw,noexec,nodev,nosuid,uid=65532,gid=65532,mode=0700,size=64m \
+              "$image" -i PATH=/usr/bin:/bin /bin/bash --noprofile --norc -c '
+                set -eu
+                "$1" node_modules/typescript/bin/tsc -p packages/adapter-godot/tsconfig.json --outDir /out/dist >/dev/null 2>&1
+                exec tar -C /out/dist -cf - .
+              ' bash "$nodebin/node" > "$work/adapter.tar"
+          ) 2>/dev/null; then exit 70; fi
+          if ! /usr/bin/python3 -I - "$work/adapter.tar" <<'ADAPTER'
+          import pathlib, re, shutil, sys, tarfile
+          dest = pathlib.Path('packages/adapter-godot/dist')
+          dest.mkdir()
+          seen = set()
+          size = 0
+          with tarfile.open(sys.argv[1], 'r:') as archive:
+              for item in archive:
+                  p = pathlib.PurePosixPath(item.name)
+                  size += item.size
+                  if (p.is_absolute() or any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', k) for k in p.parts)
+                          or p in seen or len(seen) >= 4096 or size > 32*1024*1024 or item.size < 0):
+                      raise SystemExit('invalid adapter path')
+                  seen.add(p)
+                  if item.isdir():
+                      (dest / p).mkdir(parents=True, exist_ok=True)
+                  elif item.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and item.size <= 8*1024*1024:
+                      suffix = next((s for s in ('.js', '.d.ts', '.js.map', '.d.ts.map') if p.name.endswith(s)), None)
+                      if not suffix or not (dest.parent / 'src' / p.with_name(p.name[:-len(suffix)] + '.ts')).is_file():
+                          raise SystemExit('unexpected adapter output')
+                      (dest / p).parent.mkdir(parents=True, exist_ok=True)
+                      with archive.extractfile(item) as src, (dest / p).open('xb') as out:
+                          shutil.copyfileobj(src, out)
+                  else:
+                      raise SystemExit('invalid adapter emission')
+          if not (dest / 'index.js').is_file():
+              raise SystemExit('missing adapter index')
+          ADAPTER
+          then exit 71; fi
+          chmod -R a+rX,go-w -- packages/adapter-godot/dist
+
+          curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --retry 2 \
+            'https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip' \
+            --output "$work/godot.zip"
+          printf '%s  %s\n' 'cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4' "$work/godot.zip" | sha256sum --check --status
+          unzip -p "$work/godot.zip" 'Godot_v4.7.2-stable_linux.x86_64' > "$work/engine.seed"
+          chmod 0444 "$work/engine.seed"
+          read -r digest _ < <(sha256sum "$work/engine.seed")
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          repo=roronoazoroshao/FolderForge
+          ref=refs/heads/validation/dot-ua021-native-20261209
+          # No host network, PID/IPC namespace, devices, sockets, ports or writable
+          # host volumes. Only the private verified engine temp needs execute permission.
+          if ! docker run "${sandbox[@]}" --cidfile "$work/fixture-cid" \
+              --mount "type=bind,src=$work/engine.seed,dst=/engine.seed,readonly" \
+              --tmpfs /run/ua021:rw,exec,nodev,nosuid,uid=65532,gid=65532,mode=0700,size=768m \
+              --tmpfs /tmp:rw,noexec,nodev,nosuid,mode=1777,size=64m \
+              --tmpfs /tmp/.X11-unix:rw,noexec,nodev,nosuid,uid=0,gid=0,mode=1777,size=1m \
+              --tmpfs /workspace/node_modules/.vite:rw,noexec,nodev,nosuid,uid=65532,gid=65532,mode=0700,size=128m \
+              --tmpfs /workspace/node_modules/.vite-temp:rw,noexec,nodev,nosuid,uid=65532,gid=65532,mode=0700,size=32m \
+              "$image" -i \
+              PATH="$nodebin:/usr/bin:/bin" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=push \
+              GITHUB_REPOSITORY="$repo" GITHUB_REF="$ref" GITHUB_SHA="$sha" \
+              GITHUB_WORKFLOW_REF="$repo/.github/workflows/dot-ua021-native-validation.yml@$ref" \
+              RUNNER_ENVIRONMENT=github-hosted RUNNER_OS=Linux GITHUB_WORKSPACE=/workspace RUNNER_TEMP=/run/ua021 \
+              /bin/bash --noprofile --norc -c '
+                set -euo pipefail
+                umask 077
+                dir=$(mktemp -d -- "$RUNNER_TEMP/ua021-godot.XXXXXXXX")
+                install -m 0700 -- /engine.seed "$dir/godot"
+                printf "%s  %s\n" "$1" "$dir/godot" | sha256sum --check --status
+                exec /bin/bash --noprofile --norc tests/fixtures/run-ua021-managed-sdk-ci.sh "$dir/godot"
+              ' bash "$digest" >/dev/null 2>&1; then exit 72; fi
+          HOST
+          then
+            printf '%s\n' 'Exact managed SDK tile test passed; owned native group retirement verified.'
+          else
+            case $? in
+              70) printf '%s\n' 'Offline adapter compilation failed; no native acceptance evidence.' ;;
+              71) printf '%s\n' 'Compiled adapter validation failed; no native acceptance evidence.' ;;
+              72) printf '%s\n' 'Managed SDK fixture failed; no native acceptance evidence.' ;;
+               *) printf '%s\n' 'Managed SDK setup failed; no native acceptance evidence.' ;;
+            esac >&2
+            exit 1
+          fi
