@@ -1,4 +1,5 @@
 import { execa } from 'execa';
+import { listSceneConnections } from './scene-connections.js';
 import {
   existsSync,
   readFileSync,
@@ -930,10 +931,10 @@ export class GodotCli {
   ): GodotCliResult<{ resPath: string; connections: string[]; op: string }> {
     const loaded = this.loadScene(projectRoot, scenePath);
     if (!loaded.ok) return { ok: false, error: loaded.error };
-    const list = () => (loaded.text.match(/\[connection[^\]]*\]/g) ?? []);
+
     const resPath = toResPath(projectRoot, loaded.path);
     if (op === 'list') {
-      return { ok: true, data: { resPath, op, connections: list() } };
+      return { ok: true, data: { resPath, op, connections: listSceneConnections(loaded.text) } };
     }
     const { signal, from, to, method } = spec;
     if (!signal || !from || !to || !method) {
@@ -943,14 +944,14 @@ export class GodotCli {
     if (op === 'connect') {
       const text = `${loaded.text.replace(/\s*$/, '')}\n\n${line}\n`;
       writeFileSync(loaded.path, text, 'utf8');
-      return { ok: true, data: { resPath, op, connections: text.match(/\[connection[^\]]*\]/g) ?? [] } };
+      return { ok: true, data: { resPath, op, connections: listSceneConnections(text) } };
     }
     // disconnect
     const re = new RegExp(`\\n?${escapeRe(line)}\\n?`);
     if (!re.test(loaded.text)) return { ok: false, error: 'No matching connection to disconnect.' };
     const text = loaded.text.replace(re, '\n').replace(/\n{3,}/g, '\n\n');
     writeFileSync(loaded.path, text, 'utf8');
-    return { ok: true, data: { resPath, op, connections: text.match(/\[connection[^\]]*\]/g) ?? [] } };
+    return { ok: true, data: { resPath, op, connections: listSceneConnections(text) } };
   }
 
   /**
