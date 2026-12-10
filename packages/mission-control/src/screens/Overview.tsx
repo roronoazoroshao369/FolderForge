@@ -210,7 +210,7 @@ export function OverviewScreen() {
             <p className="text-sm text-muted" role="status">Fleet status unavailable.</p>
           ) : (
             <DataTable
-              head={['Instance', 'Port', 'State']}
+              head={['Instance', 'MCP port', 'Fleet state']}
               rows={instances.map((i) => [
                 <Code key="id">{i.id}</Code>,
                 <Code key="p">{i.port}</Code>,
