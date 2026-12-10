@@ -795,57 +795,42 @@ function checkAdapters(config: FolderForgeConfig, env: NodeJS.ProcessEnv, findin
   }
 }
 
-function defaultPlaywrightProbe(): { packagePath: string; executablePath: string; exists: boolean } {
-  const runtime = resolvePlaywrightMcpRuntime(requireFromDoctor);
-  return {
-    packagePath: `${runtime.playwrightPackageJsonPath} (${runtime.playwrightVersion}; @playwright/mcp ${runtime.mcpVersion})`,
-    executablePath: runtime.chromiumExecutablePath,
-    exists: existsSync(runtime.chromiumExecutablePath),
-  };
+function defaultPlaywrightProbe(): { exists: boolean } {
+  const { chromiumExecutablePath } = resolvePlaywrightMcpRuntime(requireFromDoctor);
+  try {
+    return { exists: statSync(chromiumExecutablePath).isFile() };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { exists: false };
+    throw error;
+  }
 }
 
 function checkPlaywright(
   config: FolderForgeConfig,
   findings: DoctorFinding[],
-  probe: () => { packagePath: string; executablePath: string; exists: boolean } = defaultPlaywrightProbe
+  probe: () => { exists: boolean } = defaultPlaywrightProbe
 ): void {
-  const enabled = config.adapters.playwright?.enabled === true;
+  // The bundled file is an installation prerequisite, not a probe of a custom browser or adapter.
+  let state: 'present' | 'missing' | 'unknown';
   try {
-    const result = probe();
-    if (result.exists) {
-      findings.push(
-        finding(
-          'playwright.chromium',
-          'pass',
-          'info',
-          'Playwright and Chromium are available.',
-          `package=${result.packagePath}; chromium=${result.executablePath}`
-        )
-      );
-    } else {
-      findings.push(
-        finding(
-          'playwright.chromium',
-          enabled ? 'fail' : 'warn',
-          enabled ? 'error' : 'warning',
-          'Playwright is installed but the Chromium executable is missing.',
-          result.executablePath,
-          'Run folderforge setup browser explicitly when browser tools are needed.'
-        )
-      );
-    }
-  } catch (error) {
-    findings.push(
-      finding(
-        'playwright.chromium',
-        enabled ? 'fail' : 'warn',
-        enabled ? 'error' : 'warning',
-        'Playwright or Chromium could not be resolved.',
-        errorText(error),
-        'Install package dependencies, then run folderforge setup browser explicitly.'
-      )
-    );
+    state = probe().exists ? 'present' : 'missing';
+  } catch {
+    state = 'unknown';
   }
+  const enabled = config.adapters.playwright?.enabled === true;
+  findings.push(finding(
+    'playwright.chromium',
+    state === 'present' ? 'pass' : enabled ? 'fail' : 'warn',
+    state === 'present' ? 'info' : enabled ? 'error' : 'warning',
+    state === 'present' ? 'The bundled Chromium regular file is present.'
+      : state === 'missing' ? 'The bundled Chromium regular file is missing.'
+      : 'The bundled Chromium file could not be checked.',
+    `bundledChromiumFile=${state}; browser launch not tested`,
+    state === 'missing' ? 'Run folderforge setup browser if you intend to use the bundled browser.'
+      : state === 'unknown' ? 'Check the package installation and file access if you intend to use the bundled browser.'
+      : '',
+  ));
 }
 
 async function defaultAdapterReadinessProbe(
