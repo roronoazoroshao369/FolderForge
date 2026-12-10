@@ -1,9 +1,34 @@
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
+import {
+  isPackageLocalPlaywright,
+  PACKAGE_LOCAL_PLAYWRIGHT_COMMAND,
+  resolvePlaywrightMcpRuntime,
+} from '../adapters/child-mcp/resolve.js';
 import { defineTool } from './registry.js';
-import type { ToolDefinition } from '../core/types.js';
+import type { AdapterDef, ToolDefinition } from '../core/types.js';
 import { detectCommands } from '../workspace/project-detector.js';
 import { onboardProject } from '../workspace/onboarding.js';
 import { TASK_PRESETS } from './task-presets.js';
+
+/** File presence only: this does not launch a browser or prove that it can start. */
+function bundledChromiumFile(def: AdapterDef | null): 'present' | 'missing' | 'unknown' {
+  if (!def || !isPackageLocalPlaywright('playwright', def)) return 'unknown';
+  // The legacy generated command already has an argument allowlist in isPackageLocalPlaywright.
+  if (
+    (def.command === PACKAGE_LOCAL_PLAYWRIGHT_COMMAND && def.args.some((arg) => arg !== '--isolated')) ||
+    (def.sandbox && def.sandbox.mode !== 'process') ||
+    def.cwd || def.inheritEnv === false || Object.keys(def.env ?? {}).length > 0 ||
+    Object.keys(process.env).some((key) => /^PLAYWRIGHT_MCP_/i.test(key))
+  ) {
+    return 'unknown';
+  }
+  try {
+    const { chromiumExecutablePath } = resolvePlaywrightMcpRuntime();
+    return statSync(chromiumExecutablePath, { throwIfNoEntry: false })?.isFile() ? 'present' : 'missing';
+  } catch {
+    return 'unknown';
+  }
+}
 
 export function workspaceTools(): ToolDefinition[] {
   return [
@@ -137,7 +162,15 @@ export function workspaceTools(): ToolDefinition[] {
             gitRepo: active?.git ?? false,
             packageManager: cmds.packageManager,
             commandsDetected: Object.keys(cmds.scripts),
-            adapters: { serena, playwright },
+            adapters: {
+              serena,
+              playwright: playwright.enabled
+                ? {
+                    ...playwright,
+                    bundledChromiumFile: bundledChromiumFile(ctx.container.adapters.definition('playwright')),
+                  }
+                : playwright,
+            },
             policyLoaded: true,
             mode: ctx.container.policy.getMode(),
           },
