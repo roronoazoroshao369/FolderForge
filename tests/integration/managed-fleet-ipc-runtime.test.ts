@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { projectPrincipalId, scopedSessionId } from '../../src/core/principal.js';
+import type { AuditEnvelopeV2 } from '../../src/evidence/ports.js';
 import { ProcessManager } from '../../src/managers/process-manager.js';
 import { TrustedHostConsentService } from '../../src/operator/trusted-host-consent.js';
 import { TrustedHostStore } from '../../src/operator/trusted-host-store.js';
@@ -183,65 +185,95 @@ async function fixture(authMode: 'token' | 'api-key' = 'token', beforeSpawn?: (c
   };
 }
 
+/** Same owner, readonly tuple, private channels and unique roots for both two-slot cases. */
+async function openManagedMetadataPair() {
+  const parent = mkdtempSync(join(tmpdir(), 'ff-two-root-managed-'));
+  const { fleet, store, consent, clients, children, fallback } = managedParent(parent, parent);
+  const tuple = { terminalExecution: 'trusted-host', toolsPreset: 'readonly', policyMode: 'readonly' } as const;
+  const openSlot = async (marker: 'alpha.marker' | 'bravo.marker') => {
+    const root = mkdtempSync(join(parent, 'project-'));
+    mkdirSync(join(root, 'markers'));
+    writeFileSync(join(root, 'markers', marker), '');
+    const created = fleet.create({ projectPath: root, ...tuple, authMode: 'token', port: await freePort() });
+    const { id, port, tokenSha256 } = created.instance;
+    if (!tokenSha256) throw new Error('Missing generated fixture credential digest');
+    const intent = consent.requestProfile(id, tuple, { id: 'credential:fixture-owner', role: 'admin' });
+    const approved = store.readPending(intent.requestId)!;
+    store.consumeLocalApproval(intent.requestId, approved.scopeHash);
+    expect(approved.identity.workspaceRealpath).toBe(realpathSync.native(root));
+    const started = fleet.start(id);
+    if (!started.leaseId || !started.pid) throw new Error('Missing fixture child lease or PID');
+    const url = new URL(`http://127.0.0.1:${port}/mcp`);
+    await waitManagedReady(fleet, id, url);
+    const client = new Client({ name: 'two-root-metadata-fixture', version: '1' }, { capabilities: {} });
+    clients.push(client);
+    const transport = new StreamableHTTPClientTransport(url, {
+      requestInit: { headers: { authorization: `Bearer ${created.token}` } },
+    });
+    await client.connect(transport);
+    const session = transport.sessionId;
+    if (!session) throw new Error('Missing original SDK session');
+    return { id, client, transport, session, approved, lease: started.leaseId, pid: started.pid,
+      principalTag: tokenSha256.slice(0, 24) };
+  };
+  const read = (client: Client) => client.callTool({
+    name: 'list_directory', arguments: { path: 'markers', recursive: false, maxEntries: 2 },
+  });
+  const expectMarker = async (client: Client, marker: string) => {
+    const result = await read(client);
+    expect(result.isError).not.toBe(true);
+    const block = Array.isArray(result.content) ? result.content[0] : undefined;
+    if (block?.type !== 'text') throw new Error('Missing marker metadata');
+    expect(JSON.parse(block.text)).toMatchObject({ data: {
+      path: 'markers', recursive: false, count: 1, truncated: false,
+      entries: [{ path: `markers/${marker}`, type: 'file', size: 0 }],
+    } });
+  };
+
+  // Start A before reserving B's port: freePort must not return the same unused listener twice.
+  const a = await openSlot('alpha.marker');
+  const b = await openSlot('bravo.marker');
+  expect(a.approved.identity.workspaceRealpath).not.toBe(b.approved.identity.workspaceRealpath);
+  expect(a.approved.requestId).not.toBe(b.approved.requestId);
+  expect(a.principalTag !== b.principalTag).toBe(true);
+  expect(a.lease).not.toBe(b.lease);
+  expect(a.pid).not.toBe(b.pid);
+  expect(a.session).not.toBe(b.session);
+  expect(children.map(child => child.pid)).toEqual([a.pid, b.pid]);
+  expect(fallback()).toBe(0);
+  return { a, b, fleet, store, children, expectMarker, read };
+}
+
+type MetadataSlot = Awaited<ReturnType<typeof openManagedMetadataPair>>['a'];
+
+// Read only the generated fixture's own audit. Read-only operations have no operationId;
+// each new slot issues exactly one list_directory, correlated by verified session and root.
+function listingEvents(slot: MetadataSlot) {
+  const root = slot.approved.identity.workspaceRealpath;
+  const principal = 'credential:' + slot.principalTag;
+  const session = scopedSessionId(principal, slot.session);
+  const journal = join(root, '.folderforge', 'audit', 'audit.v2.jsonl');
+  const raw = readFileSync(journal, 'utf8');
+  return raw.split('\n').slice(0, -1)
+    .map(line => (JSON.parse(line) as AuditEnvelopeV2).event)
+    .filter(event => event.tool === 'list_directory' && event.detail?.requesterId === principal &&
+      event.detail.sessionId === session && event.detail.projectId === projectPrincipalId(root))
+    .map(event => event.type);
+}
+
+function within<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(label)), ms);
+    promise.then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
+  });
+}
+
 describe.skipIf(process.platform === 'win32')(`actual ${packaged ? 'packaged' : 'source'} managed static Fleet IPC`, () => {
   // Source-only unless explicitly enabled on a disposable POSIX CI runner with no owner credentials.
   // This checks application-level trusted-host routing, not OS isolation or Workspace Capsule C2/C6.
   it.skipIf(process.env.CI !== 'true' || process.env.FF_DISPOSABLE_TWO_ROOT_IPC !== '1')(
     'keeps the original B SDK session bound to its marker when only A is revoked', async () => {
-      const parent = mkdtempSync(join(tmpdir(), 'ff-two-root-managed-'));
-      const { fleet, store, consent, clients, children, fallback } = managedParent(parent, parent);
-      const tuple = { terminalExecution: 'trusted-host', toolsPreset: 'readonly', policyMode: 'readonly' } as const;
-      const openSlot = async (marker: 'alpha.marker' | 'bravo.marker') => {
-        const root = mkdtempSync(join(parent, 'project-'));
-        mkdirSync(join(root, 'markers'));
-        writeFileSync(join(root, 'markers', marker), '');
-        const created = fleet.create({ projectPath: root, ...tuple, authMode: 'token', port: await freePort() });
-        const { id, port, tokenSha256 } = created.instance;
-        if (!tokenSha256) throw new Error('Missing generated fixture credential digest');
-        const intent = consent.requestProfile(id, tuple, { id: 'credential:fixture-owner', role: 'admin' });
-        const approved = store.readPending(intent.requestId)!;
-        store.consumeLocalApproval(intent.requestId, approved.scopeHash);
-        expect(approved.identity.workspaceRealpath).toBe(realpathSync.native(root));
-        const started = fleet.start(id);
-        if (!started.leaseId || !started.pid) throw new Error('Missing fixture child lease or PID');
-        const url = new URL(`http://127.0.0.1:${port}/mcp`);
-        await waitManagedReady(fleet, id, url);
-        const client = new Client({ name: 'two-root-metadata-fixture', version: '1' }, { capabilities: {} });
-        clients.push(client);
-        const transport = new StreamableHTTPClientTransport(url, {
-          requestInit: { headers: { authorization: `Bearer ${created.token}` } },
-        });
-        await client.connect(transport);
-        const session = transport.sessionId;
-        if (!session) throw new Error('Missing original SDK session');
-        return { id, client, transport, session, approved, lease: started.leaseId, pid: started.pid,
-          principalTag: tokenSha256.slice(0, 24) };
-      };
-      const read = (client: Client) => client.callTool({
-        name: 'list_directory', arguments: { path: 'markers', recursive: false, maxEntries: 2 },
-      });
-      const expectMarker = async (client: Client, marker: string) => {
-        const result = await read(client);
-        expect(result.isError).not.toBe(true);
-        const block = Array.isArray(result.content) ? result.content[0] : undefined;
-        if (block?.type !== 'text') throw new Error('Missing marker metadata');
-        expect(JSON.parse(block.text)).toMatchObject({ data: {
-          path: 'markers', recursive: false, count: 1, truncated: false,
-          entries: [{ path: `markers/${marker}`, type: 'file', size: 0 }],
-        } });
-      };
-
-      // Start A before reserving B's port: freePort must not return the same unused listener twice.
-      const a = await openSlot('alpha.marker');
-      const b = await openSlot('bravo.marker');
-      expect(a.approved.identity.workspaceRealpath).not.toBe(b.approved.identity.workspaceRealpath);
-      expect(a.approved.requestId).not.toBe(b.approved.requestId);
-      expect(a.principalTag !== b.principalTag).toBe(true);
-      expect(a.lease).not.toBe(b.lease);
-      expect(a.pid).not.toBe(b.pid);
-      expect(a.session).not.toBe(b.session);
-      expect(children.map(child => child.pid)).toEqual([a.pid, b.pid]);
-      expect(fallback()).toBe(0);
+      const { a, b, fleet, store, expectMarker, read } = await openManagedMetadataPair();
       await expectMarker(a.client, 'alpha.marker');
       await expectMarker(b.client, 'bravo.marker');
 
@@ -255,6 +287,75 @@ describe.skipIf(process.platform === 'win32')(`actual ${packaged ? 'packaged' : 
       expect(b.transport.sessionId).toBe(b.session);
       expect(fleet.getCurrentForAuthorization(b.id)).toMatchObject({ pid: b.pid, leaseId: b.lease, state: 'running' });
       expect(fleet.effectiveExecutionStatus(b.id).runtimeVerified).toBe(true);
+    }, 35_000,
+  );
+
+  // Evidence of overlap in the application's governed calls, not simultaneous filesystem
+  // syscalls, throughput, or OS isolation. No shared setup/tunnel or host credentials.
+  it.skipIf(packaged || process.env.CI !== 'true' || process.env.FF_DISPOSABLE_TWO_ROOT_OVERLAP !== '1')(
+    'completes B’s own metadata read while A’s audited registry call is still outstanding', async () => {
+      const { a, b, fleet, children, expectMarker } = await openManagedMetadataPair();
+      const channel = children.find(child => child.pid === a.pid)!;
+      const send = channel.send;
+      const principal = 'credential:' + a.principalTag;
+      const session = scopedSessionId(principal, a.session);
+      let parked!: () => void;
+      let failed!: (error: unknown) => void;
+      const atGate = new Promise<void>((resolve, reject) => { parked = resolve; failed = reject; });
+      let forwardParked: (() => void) | undefined;
+      type Reply = { type?: string; ok?: boolean; requestId?: string; result?: {
+        authority?: string; principalId?: string; sessionId?: string; canonicalRoot?: string; leaseId?: string;
+      } };
+      expect(listingEvents(a)).toEqual([]);
+      expect(listingEvents(b)).toEqual([]);
+      // Keep the actual successful parent decision and arguments, including send's callback.
+      // Only A's already-started registry call may park a reply; no synthetic authorization.
+      channel.send = ((message: Reply, ...rest: unknown[]) => {
+        const forward = () => Reflect.apply(send, channel, [message, ...rest]) as boolean;
+        const result = message?.result;
+        if (!forwardParked && message?.type === 'ff-fleet-response' && message.ok === true &&
+            typeof message.requestId === 'string' && result?.authority === 'managed-launch' &&
+            result.principalId === principal && result.sessionId === session &&
+            result.canonicalRoot === a.approved.identity.workspaceRealpath && result.leaseId === a.lease) {
+          try {
+            const events = listingEvents(a);
+            if (events.length === 1 && events[0] === 'tool_call') {
+              forwardParked = () => { forward(); };
+              parked();
+              return true;
+            }
+          } catch (error) { failed(error); }
+        }
+        return forward();
+      }) as ChildProcess['send'];
+
+      let pendingA: Promise<void> | undefined;
+      let pendingB: Promise<void> | undefined;
+      try {
+        pendingA = expectMarker(a.client, 'alpha.marker');
+        await within(Promise.race([
+          atGate,
+          pendingA.then(() => { throw new Error('A finished without reaching the in-registry gate'); }),
+        ]), 3_000, 'A did not enter the audited operation');
+        expect(listingEvents(a)).toEqual(['tool_call']);
+        pendingB = expectMarker(b.client, 'bravo.marker');
+        // Release in finally, below the existing five-second private IPC deadline, including on failure.
+        await within(pendingB, 2_500, 'B did not finish while A was parked');
+        expect(listingEvents(b)).toEqual(['tool_call', 'tool_result']);
+        expect(listingEvents(a)).toEqual(['tool_call']);
+      } finally {
+        channel.send = send;
+        try { forwardParked?.(); } finally {
+          await within(Promise.allSettled([pendingA, pendingB]), 4_000, 'Slot calls did not settle after release');
+        }
+      }
+      await pendingA;
+      expect(listingEvents(a)).toEqual(['tool_call', 'tool_result']);
+      for (const slot of [a, b]) {
+        expect(slot.transport.sessionId).toBe(slot.session);
+        expect(fleet.getCurrentForAuthorization(slot.id)).toMatchObject({ pid: slot.pid, leaseId: slot.lease, state: 'running' });
+        expect(fleet.effectiveExecutionStatus(slot.id).runtimeVerified).toBe(true);
+      }
     }, 35_000,
   );
 
