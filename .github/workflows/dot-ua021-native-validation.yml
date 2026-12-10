@@ -99,7 +99,61 @@ jobs:
           git show "$sha:$df" > "$work/Dockerfile" || exit 75
           printf '%s  %s\n' '6dfc2d1bbda464f3b61a255ecd7ad18c9d53fb97294a38b75e82dfda40704703' "$work/Dockerfile" | sha256sum --check --status || exit 75
           # With plain Dockerfile text on stdin, Docker receives an empty build context.
-          DOCKER_BUILDKIT=1 docker build --platform=linux/amd64 --iidfile "$work/iid" - < "$work/Dockerfile" || exit 76
+          # Inspect only BuildKit SolveStatus.vertexes metadata, never a process log.
+          # Drain privately, even on unknown/oversized data. Do not persist any build output.
+          build_phase() {
+            /usr/bin/python3 -I - 3<&0 <<'OBSERVER'
+          import json, os, re, sys
+          ca = "https://snapshot.ubuntu.com/ubuntu/20261209T000000Z/pool/main/c/ca-certificates/ca-certificates_20261130ubuntu0.24.04.1_all.deb"
+          node = "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz"
+          base = "docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486"
+          def phase(name):
+              step = re.sub(r"^\[(?:inputs|stage-1) [0-9]+/[0-9]+\] ", "", name, count=1)
+              if name == "[internal] load metadata for " + base or step == "FROM " + base:
+                  return 88
+              for address, dest, code in ((ca, "/ca.deb", 89), (node, "/node.tar.xz", 90)):
+                  if name == address or re.fullmatch(r"ADD (?:--checksum=sha256:[0-9a-f]{64} )?" + re.escape(address + " " + dest), step):
+                      return code
+              if re.match(r"^\[stage-1 [0-9]+/[0-9]+\] RUN ", name):
+                  return 91
+              return 76
+          seen = set()
+          with os.fdopen(3, "rb") as stream:
+              remaining = 16 * 1024 * 1024
+              while line := stream.readline(256 * 1024):
+                  remaining -= len(line)
+                  if remaining < 0 or not line.endswith(b"\n"):
+                      seen.add(76)
+                      while stream.read(65536):
+                          pass
+                      break
+                  if not line.startswith(b'{"vertexes":'):
+                      continue
+                  try:
+                      for v in json.loads(line)["vertexes"]:
+                          if not v.get("error"):
+                              continue
+                          if v["error"] == "context canceled":
+                              continue
+                          if not (v.get("completed") and re.fullmatch(r"sha256:[0-9a-f]{64}", v.get("digest", ""))):
+                              seen.add(76)
+                              continue
+                          seen.add(phase(v["name"]))
+                  except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                      seen.add(76)
+          sys.exit(seen.pop() if len(seen) == 1 else 76 if seen else 0)
+          OBSERVER
+          }
+          # Render progress differently; solve exactly once with the same empty context.
+          build_status=(0 0)
+          DOCKER_BUILDKIT=1 docker build --progress=rawjson --platform=linux/amd64 --iidfile "$work/iid" - < "$work/Dockerfile" 2>&1 >/dev/null |
+            build_phase || build_status=("${PIPESTATUS[@]}")
+          if (( build_status[0] != 0 )); then
+            case ${build_status[1]} in
+              88|89|90|91) exit "${build_status[1]}" ;;
+              *) exit 76 ;;
+            esac
+          fi
           image=$(cat -- "$work/iid") || exit 77
           [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 77
           [[ $(docker image inspect -f '{{.Os}}/{{.Architecture}} {{.Config.User}}{{if .Config.Entrypoint}} entrypoint{{end}}{{if .Config.Volumes}} volume{{end}}' "$image") == 'linux/amd64 65532:65532' ]] || exit 77
@@ -251,6 +305,10 @@ jobs:
               85) printf '%s\n' 'Pinned engine download failed; no native acceptance evidence.' ;;
               86) printf '%s\n' 'Engine archive checksum verification failed; no native acceptance evidence.' ;;
               87) printf '%s\n' 'Verified engine staging failed; no native acceptance evidence.' ;;
+              88) printf '%s\n' 'Pinned Ubuntu base image resolution failed; no native acceptance evidence.' ;;
+              89) printf '%s\n' 'Pinned CA bundle build input failed; no native acceptance evidence.' ;;
+              90) printf '%s\n' 'Pinned Node archive build input failed; no native acceptance evidence.' ;;
+              91) printf '%s\n' 'Image provisioning RUN failed; no native acceptance evidence.' ;;
                *) printf '%s\n' 'Managed SDK setup failed; no native acceptance evidence.' ;;
             esac >&2
             exit 1
