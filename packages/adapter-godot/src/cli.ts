@@ -678,17 +678,33 @@ export class GodotCli {
     action: string,
     keys: string[] = []
   ): GodotCliResult<{ action: string; op: string }> {
+    const resolved = this.safeResolve(projectRoot, 'project.godot');
+    if (!resolved.ok) return { ok: false, error: resolved.error };
+    if (!existsSync(resolved.path)) return { ok: false, error: 'No project.godot found in the project root.' };
+    const text = readFileSync(resolved.path, 'utf8');
+    const location = locateInputAction(text, action);
+    if (location === false) return { ok: false, error: 'Input action is not a complete dictionary; project.godot was not changed.' };
     if (op === 'remove') {
-      const r = this.removeProjectKey(projectRoot, 'input', action);
-      if (!r.ok) return { ok: false, error: r.error ?? 'Godot operation failed' };
-      return { ok: true, data: { action, op } };
+      if ('entry' in location) {
+        const { lineStart, lineEnd } = location.entry;
+        writeFileSync(resolved.path, text.slice(0, lineStart) + text.slice(lineEnd), 'utf8');
+      }
+    } else {
+      const events = keys.map((k) => `Object(InputEventKey,"keycode":${JSON.stringify(k)})`).join(', ');
+      const literal = `{\n"deadzone": 0.5,\n"events": [${events}]\n}`;
+      // This generated Variant is a dictionary, not a string to auto-quote.
+      if ('entry' in location) {
+        const { valueStart, valueEnd } = location.entry;
+        writeFileSync(resolved.path, text.slice(0, valueStart) + literal + text.slice(valueEnd), 'utf8');
+      } else {
+        const at = location.insertAt ?? text.length;
+        const before = text.slice(0, at);
+        const eol = text.includes('\r\n') ? '\r\n' : '\n';
+        const separator = before && !before.endsWith('\n') ? eol : '';
+        const header = location.insertAt === null ? `${eol}[input]${eol}${eol}` : '';
+        writeFileSync(resolved.path, `${before}${separator}${header}${action}=${literal}${eol}${text.slice(at)}`, 'utf8');
+      }
     }
-    const events = keys
-      .map((k) => `Object(InputEventKey,"keycode":${JSON.stringify(k)})`)
-      .join(', ');
-    const literal = `{\n"deadzone": 0.5,\n"events": [${events}]\n}`;
-    const r = this.modifyProjectSettings(projectRoot, 'input', action, literal);
-    if (!r.ok) return { ok: false, error: r.error ?? 'Godot operation failed' };
     return { ok: true, data: { action, op } };
   }
 
@@ -1202,6 +1218,59 @@ function upsertResourceProperty(text: string, property: string, value: string): 
     newBlock = `${line}\n${block.replace(/^\n/, '')}`;
   }
   return text.slice(0, blockStart) + newBlock + text.slice(blockEnd);
+}
+
+/** Find a complete input dictionary or an insertion point within the same recognized section. */
+function locateInputAction(text: string, action: string): {
+  entry: { lineStart: number; valueStart: number; valueEnd: number; lineEnd: number };
+} | { insertAt: number | null } | false {
+  if (!action || /[\r\n]/.test(action)) return false;
+  const markers = new RegExp(
+    ';[^\\n]*|"(?:\\\\[\\s\\S]|[^"\\\\])*(?:"|$)|^[ \\t]*\\[([^\\]\\r\\n]+)\\][ \\t]*(?:;[^\\r\\n]*)?\\r?$' +
+    '|^[ \\t]*(' + escapeRe(action) + ')[ \\t]*=[ \\t]*', 'gm');
+  let section = '';
+  let inputEnd: number | null = null;
+  for (const m of text.matchAll(markers)) {
+    if (m[1] !== undefined) {
+      if (section === 'input' && inputEnd === null) inputEnd = m.index;
+      section = m[1];
+    }
+    if (section !== 'input' || m[2] === undefined) continue;
+    const lineStart = m.index;
+    const valueStart = lineStart + m[0].length;
+    // Earlier versions wrapped this exact generated multiline dictionary in extra quotes.
+    const wrapped = text[valueStart] === '"' && /^"\{\r?\n"deadzone": 0\.5,\r?\n"events": \[/.test(text.slice(valueStart));
+    const start = valueStart + (wrapped ? 1 : 0);
+    if (text[start] !== '{') return false;
+    const stack = ['}'];
+    // Skip single-line strings/comments. Never cross a new assignment or section to find a closing brace.
+    const syntax = /"(?:\\[^\r\n]|[^"\\\r\n])*"|;[^\n]*|^[ \t]*\[[^[\]{}():=",;\r\n]+\][ \t]*(?:;[^\r\n]*)?\r?$|[()[\]{}="]/gm;
+    syntax.lastIndex = start + 1;
+    for (let token = syntax.exec(text); token; token = syntax.exec(text)) {
+      const s = token[0];
+      if (s.startsWith(';') || (s.startsWith('"') && s.length > 1)) continue;
+      if (s === '{' || s === '[' || s === '(') stack.push(s === '{' ? '}' : s === '[' ? ']' : ')');
+      else if (s !== stack.pop()) return false;
+      if (stack.length) continue;
+      let valueEnd = syntax.lastIndex;
+      if (wrapped) {
+        if (text[valueEnd] !== '"') return false;
+        valueEnd++;
+      }
+      const tail = /^[ \t]*(?:;[^\r\n]*)?(?:\r?\n|$)/.exec(text.slice(valueEnd));
+      if (!tail) return false;
+      return { entry: { lineStart, valueStart, valueEnd, lineEnd: valueEnd + tail[0].length } };
+    }
+    return false;
+  }
+  if (section === 'input' && inputEnd === null) inputEnd = text.length;
+  // Keep existing blank separator lines after the new entry, not between it and its peers.
+  while (inputEnd !== null && inputEnd > 0 && text[inputEnd - 1] === '\n') {
+    const line = text.lastIndexOf('\n', inputEnd - 2) + 1;
+    if (text.slice(line, inputEnd).trim() !== '') break;
+    inputEnd = line;
+  }
+  return { insertAt: inputEnd };
 }
 
 /**
