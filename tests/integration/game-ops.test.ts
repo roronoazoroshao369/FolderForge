@@ -1419,6 +1419,24 @@ describe('game tools integration (Godot Step 5c - project mgmt + CLI tier)', () 
     expect(cfg.content).toContain('name="Linux/X11"');
   });
 
+  it.each([
+    { label: 'quoted nickname', key: 'name', value: 'Windows "Playtest"', literal: String.raw`"Windows \"Playtest\""`, plain: true },
+    { label: 'backslash path', key: 'export_path', value: String.raw`builds\release\game.exe`, literal: String.raw`"builds\\release\\game.exe"`, plain: true },
+    { label: 'prequoted name', key: 'name', value: '"Linux Desktop"', literal: '"Linux Desktop"', plain: false },
+    { label: 'raw boolean', key: 'runnable', value: 'true', literal: 'true', plain: false },
+  ])('preserves export preset value: $label', async ({ key, value, literal, plain }) => {
+    const { registry } = setup(ws, 'danger');
+    const otherPreset = '[preset.1]\nname="Unchanged"\n';
+    writeFileSync(join(ws, 'export_presets.cfg'), `[preset.0]\n${key}=""\n\n${otherPreset}`);
+    data(await registry.call('game_manage_export_presets', { projectPath: ws, preset: 'preset.0', key, value }));
+    const { content } = data<{ content: string }>(
+      await registry.call('game_read_file', { projectPath: ws, filePath: 'export_presets.cfg' })
+    );
+    expect(content).toBe(`[preset.0]\n${key}=${literal}\n\n${otherPreset}`);
+    // Quotes and backslashes have the same escapes in JSON and Godot string literals.
+    if (plain) expect(JSON.parse(content.split('\n')[1]!.slice(key.length + 1))).toBe(value);
+  });
+
   it('launches and stops a managed Godot process (PROC channel)', async () => {
     const { container, registry } = setup(ws, 'danger');
     // Use the current executable as a harmless cross-platform stand-in. It may
