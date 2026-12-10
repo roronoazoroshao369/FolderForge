@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useReducer, useState } from 'react';
 import { ArrowUp, Check, FolderPlus, Home, Loader2, RotateCw } from 'lucide-react';
 import { api } from './api';
+import { initialBrowseView, reduceBrowse } from './folder-picker-listing';
 import { Button, Input, Modal } from './ui';
 import type { BrowseResult } from './types';
 
@@ -8,44 +9,45 @@ import type { BrowseResult } from './types';
  * Server-bounded directory picker. Browsing is restricted by the control
  * plane to the widest governable directory (status.workspace.browsePoint).
  */
-export function FolderPicker(props: {
+interface FolderPickerProps {
   open: boolean;
   initialPath?: string;
   onClose: () => void;
   onSelect: (path: string) => void;
-}) {
-  const [browse, setBrowse] = useState<BrowseResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+}
+
+export function FolderPicker(props: FolderPickerProps) {
+  // A new opening must not offer a previous opening's selection before its first read.
+  return props.open ? <OpenFolderPicker key={props.initialPath} {...props} /> : null;
+}
+
+function OpenFolderPicker(props: FolderPickerProps) {
+  const [{ browse, pending, error, requestedPath }, dispatch] = useReducer(reduceBrowse, initialBrowseView);
+  const busy = pending !== null;
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
 
   const load = useCallback(async (path?: string, offset = 0) => {
-    setBusy(true);
-    setError(null);
+    const request = { path, offset };
+    dispatch({ type: 'start', request });
     try {
       const result = await api<BrowseResult>('/fs/browse', {
         method: 'POST',
         body: path ? { path, offset } : { offset },
       });
-      setBrowse(previous => offset > 0 && previous?.path === result.path
-        ? { ...result, directories: [...previous.directories, ...result.directories] }
-        : result);
+      dispatch({ type: 'success', request, result });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
+      dispatch({ type: 'failure', request, error: e instanceof Error ? e.message : String(e) });
     }
   }, []);
 
   useEffect(() => {
-    if (!props.open) return;
     void load(props.initialPath);
-  }, [props.open, props.initialPath, load]);
+  }, [props.initialPath, load]);
 
   const createFolder = async () => {
     if (!browse || !newName.trim()) return;
-    setError(null);
+    dispatch({ type: 'message', error: null });
     try {
       const result = await api<{ ok: boolean; path: string }>('/fs/mkdir', {
         method: 'POST',
@@ -55,7 +57,7 @@ export function FolderPicker(props: {
       setNewName('');
       await load(result.path);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      dispatch({ type: 'message', error: e instanceof Error ? e.message : String(e) });
     }
   };
 
@@ -72,7 +74,7 @@ export function FolderPicker(props: {
           <Button size="sm" variant="ghost" title="Up one level" onClick={() => void load(browse?.parent)} disabled={busy || !browse?.canGoUp}>
             <ArrowUp size={14} aria-hidden />
           </Button>
-          <Button size="sm" variant="ghost" title="Reload" onClick={() => void load(browse?.path)} disabled={busy}>
+          <Button size="sm" variant="ghost" title="Reload" onClick={() => void load(browse?.path ?? requestedPath)} disabled={busy}>
             <RotateCw size={14} aria-hidden className={busy ? 'animate-spin' : ''} />
           </Button>
         </div>
