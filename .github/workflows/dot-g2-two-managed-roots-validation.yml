@@ -19,15 +19,14 @@ jobs:
         with:
           node-version: '22.23.0' # Linux toolchain recorded in docs/audit/AUDIT_REPORT.md
           package-manager-cache: false
-      - name: Run exactly the audited, read-only two-root case
+      - name: Run exactly the two audited read-only cases
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           fixture=tests/integration/managed-fleet-ipc-runtime.test.ts
           suite='actual source managed static Fleet IPC'
-          title='keeps the original B SDK session bound to its marker when only A is revoked'
-          test "$(git rev-parse "HEAD:$fixture")" = 8136532700b888c9d183729a64e58ac9331c4d2d
+          test "$(git rev-parse "HEAD:$fixture")" = 9906213235b8dc0940be738f4a6bd3f1b1975ad0
           scratch=$(mktemp -d "${RUNNER_TEMP}/dot-g2.XXXXXXXX")
           repo="$scratch/source"
           mkdir "$repo" "$scratch/home" "$scratch/tmp"
@@ -52,22 +51,29 @@ jobs:
             setupFiles: [], maxWorkers: 1, fileParallelism: false,
           } };
           CONFIG
-          report="$scratch/report.json"
-          "${clean[@]}" FF_DISPOSABLE_TWO_ROOT_IPC=1 \
-            "FOLDERFORGE_APPROVALS_PATH=$scratch/home/approvals.jsonl" \
-            timeout --kill-after=5s 90s ./node_modules/.bin/vitest run \
-            --config "$scratch/vitest.g2.mjs" "$fixture" \
-            --testNamePattern "^$suite > $title$" --reporter=json --outputFile "$report"
-          # Vitest can exit zero when a name filter matches nothing or the case
-          # is skipped. Check its structured result, not its exit code alone.
-          jq -e --arg file "$repo/$fixture" --arg suite "$suite" --arg title "$title" '
-            .success == true and .numFailedTests == 0 and .numPassedTests == 1
-            and (.testResults | length == 1)
-            and (.testResults[0] |
-              .name == $file and .status == "passed"
-              and ([.assertionResults[] | select(.title == $title)] | length == 1)
-              and ([.assertionResults[] | select(.status != "skipped")] |
-                length == 1 and .[0].status == "passed" and .[0].title == $title
-                and .[0].ancestorTitles[-1] == $suite))
-          ' "$report" > /dev/null
-          printf 'Passed: %s > %s\n' "$suite" "$title"
+          run_exact_case() {
+            local title="$1" opt_in="$2" report="$3"
+            "${clean[@]}" "$opt_in" \
+              "FOLDERFORGE_APPROVALS_PATH=$scratch/home/approvals.jsonl" \
+              timeout --kill-after=5s 90s ./node_modules/.bin/vitest run \
+              --config "$scratch/vitest.g2.mjs" "$fixture" \
+              --testNamePattern "^$suite > $title$" --reporter=json --outputFile "$report"
+            # Vitest can exit zero when a name filter matches nothing or the case
+            # is skipped. Check its structured result, not its exit code alone.
+            jq -e --arg file "$repo/$fixture" --arg suite "$suite" --arg title "$title" '
+              .success == true and .numFailedTests == 0 and .numPassedTests == 1
+              and (.testResults | length == 1)
+              and (.testResults[0] |
+                .name == $file and .status == "passed"
+                and ([.assertionResults[] | select(.title == $title)] | length == 1)
+                and ([.assertionResults[] | select(.status != "skipped")] |
+                  length == 1 and .[0].status == "passed" and .[0].title == $title
+                  and .[0].ancestorTitles[-1] == $suite))
+            ' "$report" > /dev/null
+            printf 'Passed: %s > %s\n' "$suite" "$title"
+          }
+          # Each run permits only its own fixture opt-in and checks its own fresh report.
+          run_exact_case 'keeps the original B SDK session bound to its marker when only A is revoked' \
+            'FF_DISPOSABLE_TWO_ROOT_IPC=1' "$scratch/selective-revocation.json"
+          run_exact_case 'completes B’s own metadata read while A’s audited registry call is still outstanding' \
+            'FF_DISPOSABLE_TWO_ROOT_OVERLAP=1' "$scratch/overlap.json"
