@@ -157,20 +157,23 @@ export function searchTools(): ToolDefinition[] {
         const kindFilter = args.kind === undefined ? null : String(args.kind);
         const glob = String(args.glob ?? '**/*.{ts,tsx,js,jsx,mjs,cjs,py,go,rs,java,rb,c,h,cpp,cs}');
         const limit = Number(args.limit ?? 200);
-        const escaped = escapeRegExp(name);
+        // Match declaration identifiers, not the displayed line. Preserve the previous
+        // literal exact-name route for dialect spellings outside ordinary identifiers.
+        const identifier = String.raw`[$_\p{ID_Start}][$\u200C\u200D\p{ID_Continue}]*`;
+        const fragment = /^[$\u200C\u200D\p{ID_Continue}]+$/u.test(name);
+        const symbol = fragment ? `(${identifier})` : `(${escapeRegExp(name)})`;
+        const end = fragment ? String.raw`(?![$\u200C\u200D\p{ID_Continue}])` : String.raw`\b`;
 
-        // Structural declaration patterns. Each entry maps a kind to a regex whose
-        // match indicates a declaration of `name`.
         const patterns: Array<{ kind: string; re: RegExp }> = [
-          { kind: 'function', re: new RegExp(`\\b(?:async\\s+)?function\\s+(${escaped})\\b`) },
-          { kind: 'function', re: new RegExp(`\\b(?:export\\s+)?(?:const|let|var)\\s+(${escaped})\\s*=\\s*(?:async\\s*)?\\(`) },
-          { kind: 'function', re: new RegExp(`\\bdef\\s+(${escaped})\\s*\\(`) }, // python
-          { kind: 'function', re: new RegExp(`\\bfunc\\s+(${escaped})\\s*\\(`) }, // go
-          { kind: 'class', re: new RegExp(`\\bclass\\s+(${escaped})\\b`) },
-          { kind: 'interface', re: new RegExp(`\\binterface\\s+(${escaped})\\b`) },
-          { kind: 'type', re: new RegExp(`\\btype\\s+(${escaped})\\b`) },
-          { kind: 'const', re: new RegExp(`\\b(?:export\\s+)?(?:const|let|var)\\s+(${escaped})\\b`) },
-          { kind: 'method', re: new RegExp(`^\\s*(?:public|private|protected|static|async|\\s)*\\b(${escaped})\\s*\\(`) },
+          { kind: 'function', re: new RegExp(`\\b(?:async\\s+)?function\\s+${symbol}${end}`, 'gu') },
+          { kind: 'function', re: new RegExp(`\\b(?:export\\s+)?(?:const|let|var)\\s+${symbol}\\s*=\\s*(?:async\\s*)?\\(`, 'gu') },
+          { kind: 'function', re: new RegExp(`\\bdef\\s+${symbol}\\s*\\(`, 'gu') }, // python
+          { kind: 'function', re: new RegExp(`\\bfunc\\s+${symbol}\\s*\\(`, 'gu') }, // go
+          { kind: 'class', re: new RegExp(`\\bclass\\s+${symbol}${end}`, 'gu') },
+          { kind: 'interface', re: new RegExp(`\\binterface\\s+${symbol}${end}`, 'gu') },
+          { kind: 'type', re: new RegExp(`\\btype\\s+${symbol}${end}`, 'gu') },
+          { kind: 'const', re: new RegExp(`\\b(?:export\\s+)?(?:const|let|var)\\s+${symbol}${end}`, 'gu') },
+          { kind: 'method', re: new RegExp(`^\\s*(?:public|private|protected|static|async|\\s)*\\b${symbol}\\s*\\(`, 'gu') },
         ].filter((p) => !kindFilter || p.kind === kindFilter);
 
         const files = await globFiles(glob, {
@@ -190,10 +193,16 @@ export function searchTools(): ToolDefinition[] {
             const st = lstatSync(safeFile);
             if (!st.isFile() || st.isSymbolicLink() || st.size > 2_000_000) continue;
             const lines = readFileSync(safeFile, 'utf8').split('\n');
+            // A Rust attribute or JavaScript private field is not a line comment.
+            // Shell is reached only via an explicit glob, not the default file set.
+            const nonCode = /\.(?:py|rb|sh|bash|ksh|zsh)$/i.test(safeFile)
+              ? NON_DECLARATION_TEXT_WITH_HASH : NON_DECLARATION_TEXT;
             for (let i = 0; i < lines.length; i++) {
               const line = lines[i]!;
+              if (/^\s*\*/.test(line)) continue;
+              const code = line.replace(nonCode, '\0');
               for (const { kind, re } of patterns) {
-                if (re.test(line)) {
+                if (hasDeclaredName(code, re, name)) {
                   results.push({
                     file: relative(ctx.projectRoot, file),
                     line: i + 1,
@@ -213,6 +222,19 @@ export function searchTools(): ToolDefinition[] {
       },
     }),
   ];
+}
+
+// Mask ordinary single-line comments and quoted literals for matching only. The
+// non-whitespace sentinel cannot join tokens into a declaration. Display the original line.
+const NON_DECLARATION_TEXT = /"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|`(?:\\.|[^`\\])*`?|\/\/.*|\/\*.*?(?:\*\/|$)/g;
+const NON_DECLARATION_TEXT_WITH_HASH = new RegExp(`${NON_DECLARATION_TEXT.source}|(?:^|\\s)#.*`, 'g');
+
+function hasDeclaredName(line: string, pattern: RegExp, name: string): boolean {
+  // A line may declare several symbols; still return at most one result for the line.
+  for (const match of line.matchAll(pattern)) {
+    if (match[1]!.includes(name)) return true;
+  }
+  return false;
 }
 
 function escapeRegExp(s: string): string {
