@@ -32,12 +32,18 @@ export function WorkspacesScreen() {
   };
 
   const reported = ws.data?.workspaces;
-  // An unreadable row makes the inventory incomplete; don't count it as a registration.
+  // An inventory must have identifiable rows and cannot have two current workspaces.
+  let seenCurrent = false;
   const workspaces = Array.isArray(reported) && reported.every(w => {
     if (!w || typeof w !== 'object') return false;
     const path = w.projectRoot ?? w.path ?? w.root;
     const marker = w.current ?? w.active ?? w.isCurrent;
-    return typeof path === 'string' && path.length > 0 && (marker === undefined || typeof marker === 'boolean');
+    if (typeof path !== 'string' || !/\S/.test(path) || (marker !== undefined && typeof marker !== 'boolean')) return false;
+    if (marker === true) {
+      if (seenCurrent) return false;
+      seenCurrent = true;
+    }
+    return true;
   }) ? reported : null;
   const stale = workspaces !== null && ws.error !== null;
   const count = workspaces === null

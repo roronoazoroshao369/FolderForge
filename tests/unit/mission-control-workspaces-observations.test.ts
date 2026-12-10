@@ -53,6 +53,29 @@ describe.skipIf(!installed && !required)('Mission Control workspace inventory ob
     },
   );
 
+  it('does not present a snapshot with two reported current rows as a usable inventory', () => {
+    const ambiguous = { workspaces: [{ root: 'alpha', current: true }, { root: 'beta', current: true }] };
+    for (const snapshot of [fresh(ambiguous), failed(ambiguous)]) {
+      const { text } = render(snapshot);
+      expect(text).toContain('Workspace list unavailable');
+      expect(text).not.toMatch(/2 registered|alpha (last known )?current|beta (last known )?current/);
+    }
+  });
+
+  it('does not count a whitespace-only path as a workspace', () => {
+    const { text } = render(fresh({ workspaces: [{ root: ' \t ', current: true }] }));
+    expect(text).toContain('Workspace list unavailable');
+    expect(text).not.toContain('1 registered');
+  });
+
+  it('renders a genuine path containing spaces exactly as supplied', () => {
+    const path = '/sample/ project  notes ';
+    const { html, text } = render(fresh({ workspaces: [{ root: path, current: false }] }));
+    expect(html).toContain('>' + path + '</code>');
+    expect(text).toContain('1 registered');
+    expect(text).toContain('registered Switch');
+  });
+
   it('reserves the empty inventory and add-folder guidance for an explicitly observed empty list', () => {
     const { text } = render(fresh({ workspaces: [] }));
     expect(text).toContain('0 registered');
