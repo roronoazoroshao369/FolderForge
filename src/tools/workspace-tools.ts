@@ -143,7 +143,10 @@ export function workspaceTools(): ToolDefinition[] {
 
     defineTool({
       name: 'workspace_health',
-      description: 'Run health checks: folder, git, package manager, adapters, detected commands, policy.',
+      description:
+        'Report folder, package manager, adapter, command and policy health. ' +
+        'gitRepo records whether a .git file or directory was detected at first activation of the current workspace session. ' +
+        'It is false with no active workspace and is not a live Git check.',
       group: 'workspace',
       mutates: false,
       inputSchema: { type: 'object', properties: {} },
