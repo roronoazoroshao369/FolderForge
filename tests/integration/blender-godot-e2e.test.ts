@@ -1,6 +1,6 @@
 import { PNG } from 'pngjs';
 import { describe, expect, it, vi } from 'vitest';
-import { capturePrivateTileFrames, fixtureShutdown, privateDisplayEnv } from './godot-private-viewport-fixture.js';
+import { capturePrivateTileFrames, fixtureFailure, fixtureShutdown, privateDisplayEnv } from './godot-private-viewport-fixture.js';
 
 // Shared UA-021 pixel oracle. The default suite uses only synthetic frames;
 // the separate native test is opt-in and requires its own virtual X server.
@@ -80,6 +80,39 @@ describe('UA-021 private viewport guards', () => {
     expect(env.HOME).toBe('/test/fixture');
   });
 
+  it('reports the last driver stage at the deadline without exposing arbitrary child output', () => {
+    vi.useFakeTimers();
+    let failure: Error | undefined;
+    const stdout = ['FF_TILE_STAGE:ready', 'FF_TILE_STAGE:waiting-before-draw',
+      'FF_TILE_STAGE:capturing-after --token secret-stage', 'tool --token private-argv',
+      'FF_TILE_PNGS:{"before":"synthetic-image-marker"}', '"\\'.repeat(4000)].join('\n');
+    const stderr = ['FF_TILE_STAGE:capturing-after', 'FIXTURE_AUTH_SECRET=private-env',
+      'SCRIPT ERROR: Parse Error: unexpected "--token private-arg"',
+      '   at: GDScript::reload (res://fixture_driver.gd:12)',
+      '   at: private_symbol (/tmp/private-fixture/fixture_driver.gd:12)',
+      '   at: private_symbol (res://private-secret.gd:11)',
+      '   at: private_symbol (res://fixture_driver.gd:12345678)',
+      '   at: private_symbol (res://fixture_driver.gd:8) --token private-argv'].join('\n');
+    const shutdown = fixtureShutdown(vi.fn(), reason => { failure = fixtureFailure(reason, stdout, stderr); });
+    try {
+      vi.advanceTimersByTime(30_000);
+      expect(failure?.message).toBe('Timed out waiting for private Xvfb/Godot fixture; stage=waiting-before-draw; events=script-parse; location=res://fixture_driver.gd:12');
+    } finally { shutdown.finish(); vi.useRealTimers(); }
+  });
+
+  it('reports only fixed startup and display failure classes before driver-ready', () => {
+    const stderr = ['xvfb-run: error: Xvfb failed to start --token hidden',
+      'ERROR: Can’t use arbitrary text', "ERROR: Can't open display: /private/location",
+      'ERROR: Failed to load script "res://private-secret.gd" with error "Parse error".',
+      'xvfb-run: error: --token another-secret', '"\\'.repeat(4000)].join('\n');
+    expect(fixtureFailure('process-exit', '', stderr).message).toBe(
+      'Private viewport fixture exited unsuccessfully; stage=before-driver-ready; events=xvfb-start,x11-display,script-load; location=none',
+    );
+    expect(fixtureFailure('process-exit', '', '"\\'.repeat(6000)).message).toBe(
+      'Private viewport fixture exited unsuccessfully; stage=before-driver-ready; events=none; location=none',
+    );
+  });
+
   it('allows graceful cleanup on timeout without escalating after close', () => {
     vi.useFakeTimers();
     const signal = vi.fn(), fail = vi.fn();
@@ -99,13 +132,13 @@ describe('UA-021 private viewport guards', () => {
     const signal = vi.fn(), fail = vi.fn();
     const shutdown = fixtureShutdown(signal, fail);
     try {
-      shutdown.stop('fixture output bound');
-      shutdown.stop('duplicate stop');
+      shutdown.stop('stdout-limit');
+      shutdown.stop('timeout');
       vi.advanceTimersByTime(1_999);
       expect(signal.mock.calls).toEqual([['SIGTERM']]);
       vi.advanceTimersByTime(1);
       expect(signal.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']]);
-      expect(fail.mock.calls).toEqual([['fixture output bound']]);
+      expect(fail.mock.calls).toEqual([['stdout-limit']]);
     } finally { shutdown.finish(); vi.useRealTimers(); }
   });
 

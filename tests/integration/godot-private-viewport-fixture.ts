@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { constants, accessSync, appendFileSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 
 const XVFB_RUN = '/usr/bin/xvfb-run';
 const PREFIX = 'FF_TILE_PNGS:';
@@ -13,6 +14,7 @@ const ASSET = new URL('../fixtures/godot-viewport-golden/', import.meta.url);
 const DRIVER = `extends "res://fixture_bridge.gd"
 
 func _ready() -> void:
+	print("FF_TILE_STAGE:ready")
 	set_process(false)
 	call_deferred("_run_tile_fixture")
 
@@ -22,16 +24,20 @@ func _run_tile_fixture() -> void:
 		printerr("Expected Godot 4.7.2 with the disposable X11 display")
 		get_tree().quit(2)
 		return
+	print("FF_TILE_STAGE:waiting-before-draw")
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
+	print("FF_TILE_STAGE:capturing-before")
 	var before := _op_capture_screenshot({})
 	if not before.ok or not _op_input_action({"action": "fixture_move_right", "pressed": true}).ok:
 		printerr("Initial capture or named input failed")
 		get_tree().quit(2)
 		return
+	print("FF_TILE_STAGE:waiting-after-input")
 	# Wait for the scene's process tick and its completed render, not wall time.
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
+	print("FF_TILE_STAGE:capturing-after")
 	var after := _op_capture_screenshot({})
 	if not after.ok or not _op_input_action({"action": "fixture_move_right", "pressed": false}).ok:
 		printerr("Final capture or named input release failed")
@@ -60,11 +66,20 @@ export function privateDisplayEnv(root: string): NodeJS.ProcessEnv {
   };
 }
 
+const FAILURE_REASONS = {
+  timeout: 'Timed out waiting for private Xvfb/Godot fixture',
+  'stdout-limit': 'Private viewport fixture exceeded its expected stdout bound',
+  'process-exit': 'Private viewport fixture exited unsuccessfully',
+  'signal-error': 'Failed to signal the private viewport fixture',
+  'spawn-error': 'Failed to launch the private viewport fixture',
+} as const;
+type FixtureFailure = keyof typeof FAILURE_REASONS;
+
 // Keep the wrapper alive long enough to run its normal Xvfb cleanup trap.
-export function fixtureShutdown(signalGroup: (signal: 'SIGTERM' | 'SIGKILL') => void, fail: (why: string) => void) {
+export function fixtureShutdown(signalGroup: (signal: 'SIGTERM' | 'SIGKILL') => void, fail: (why: FixtureFailure) => void) {
   let stopping = false, finished = false;
   let grace: ReturnType<typeof setTimeout> | undefined;
-  const stop = (why: string) => {
+  const stop = (why: FixtureFailure) => {
     if (finished || stopping) return;
     stopping = true;
     clearTimeout(deadline);
@@ -72,7 +87,7 @@ export function fixtureShutdown(signalGroup: (signal: 'SIGTERM' | 'SIGKILL') => 
     grace = setTimeout(() => { if (!finished) signalGroup('SIGKILL'); }, 2_000);
     signalGroup('SIGTERM');
   };
-  const deadline = setTimeout(() => stop('Timed out waiting for private Xvfb/Godot fixture'), 30_000);
+  const deadline = setTimeout(() => stop('timeout'), 30_000);
   return {
     stop, finish() {
       finished = true;
@@ -80,6 +95,38 @@ export function fixtureShutdown(signalGroup: (signal: 'SIGTERM' | 'SIGKILL') => 
       if (grace !== undefined) clearTimeout(grace);
     },
   };
+}
+
+// Child output is untrusted: emit only these literal codes and a narrowly
+// matched fixture location, never a tail of arbitrary text, argv, paths or PNGs.
+const ENGINE_SIGNALS: ReadonlyArray<readonly [string, RegExp]> = [
+  ['script-parse', /^(?:SCRIPT ERROR: )?Parse Error:/i],
+  ['script-compile', /^(?:SCRIPT ERROR: )?Compile Error:/i],
+  ['script-runtime', /^SCRIPT ERROR:/i],
+  ['script-load', /^ERROR: (?:Failed to load script|Failed to instantiate an autoload|Can't autoload)/i],
+  ['xvfb-start', /^xvfb-run: error:/i],
+  ['x11-display', /^(?:ERROR: )?(?:Can't open display|Cannot open display|X11 Display is not available|Unable to open X display)/i],
+  ['driver-config', /^Expected Godot 4\.7\.2 with the disposable X11 display$/],
+  ['initial-capture-input', /^Initial capture or named input failed$/],
+  ['final-capture-input', /^Final capture or named input release failed$/],
+];
+
+export function fixtureFailure(reason: FixtureFailure, stdout: string, stderr: string): Error {
+  let stage = 'before-driver-ready', location = 'none';
+  const events = new Set<string>();
+  for (const [value, isStdout] of [[stdout, true], [stderr, false]] as const) {
+    for (const raw of value.split(/\r?\n/)) {
+      const line = stripVTControlCharacters(raw).trim();
+      if (!line || line.startsWith(PREFIX)) continue;
+      const marker = isStdout && /^FF_TILE_STAGE:(ready|waiting-before-draw|capturing-before|waiting-after-input|capturing-after)$/.exec(line);
+      if (marker) { stage = marker[1]!; continue; }
+      const event = ENGINE_SIGNALS.find(([, pattern]) => pattern.test(line));
+      if (event) events.add(event[0]);
+      const trace = /^at: [A-Za-z0-9_:]+ \((res:\/\/(?:fixture_driver\.gd|fixture_bridge\.gd|move_tile\.gd|main\.tscn|project\.godot):[1-9]\d{0,4})\)$/.exec(line);
+      if (trace) location = trace[1]!;
+    }
+  }
+  return new Error(FAILURE_REASONS[reason] + '; stage=' + stage + '; events=' + ([...events].join(',') || 'none') + '; location=' + location);
 }
 
 async function captureWithXvfb(godot: string, project: string, root: string): Promise<string> {
@@ -91,23 +138,23 @@ async function captureWithXvfb(godot: string, project: string, root: string): Pr
       godot, '--path', project, '--display-driver', 'x11', '--rendering-method', 'gl_compatibility',
       '--audio-driver', 'Dummy', '--max-fps', '60',
     ], { cwd: project, env: privateDisplayEnv(root), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '', err = '', failure: Error | undefined;
+    let out = '', err = '', failure: FixtureFailure | undefined;
     const shutdown = fixtureShutdown(signal => {
       if (!child.pid) return;
       // Signal only the detached fixture group; do not remove global X locks/sockets.
       try { process.kill(-child.pid, signal); } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'ESRCH') failure = e as Error;
+        if ((e as NodeJS.ErrnoException).code !== 'ESRCH') failure ??= 'signal-error';
       }
-    }, why => { failure = new Error(why); });
+    }, why => { failure = why; });
     child.stdout.on('data', (buf: Buffer) => {
       if (out.length + buf.length <= 128 * 1024) out += buf.toString();
-      else shutdown.stop('Private viewport fixture exceeded its expected stdout bound');
+      else shutdown.stop('stdout-limit');
     });
     child.stderr.on('data', (buf: Buffer) => { err = (err + buf.toString()).slice(-2048); });
-    child.once('error', e => { shutdown.finish(); reject(e); });
-    child.once('close', (code, signal) => {
+    child.once('error', () => { shutdown.finish(); reject(fixtureFailure('spawn-error', out, err)); });
+    child.once('close', code => {
       shutdown.finish();
-      if (failure || code !== 0) reject(failure ?? new Error(`Private viewport fixture failed (${code ?? signal}): ${err}`));
+      if (failure || code !== 0) reject(fixtureFailure(failure ?? 'process-exit', out, err));
       else resolve(out);
     });
   });
@@ -134,8 +181,11 @@ export async function capturePrivateTileFrames(binary: string | undefined): Prom
     const output = await captureWithXvfb(godot, project, root);
     const rows = output.split(/\r?\n/).filter(row => row.startsWith(PREFIX));
     if (rows.length !== 1) throw new Error('Expected exactly one native tile frame pair');
-    const pair = JSON.parse(rows[0]!.slice(PREFIX.length)) as { before?: unknown; after?: unknown };
-    if (typeof pair.before !== 'string' || typeof pair.after !== 'string' || !pair.before || !pair.after) {
+    // Native JSON syntax errors may quote child data. Never publish that excerpt.
+    let pair: { before?: unknown; after?: unknown } | null;
+    try { pair = JSON.parse(rows[0]!.slice(PREFIX.length)); }
+    catch { throw new Error('Invalid native tile frame pair syntax'); }
+    if (!pair || typeof pair.before !== 'string' || typeof pair.after !== 'string' || !pair.before || !pair.after) {
       throw new Error('Native viewport did not return both PNGs');
     }
     return [Buffer.from(pair.before, 'base64'), Buffer.from(pair.after, 'base64')];
