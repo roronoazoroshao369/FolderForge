@@ -404,7 +404,7 @@ required); `game_locale` is a RUN-channel runtime tool.
 | Tool | Risk | Channel | Notes |
 | --- | --- | --- | --- |
 | `game_load_sprite` | HIGH | CLI | Ensures a `Texture2D` ext_resource + sets a node property (default `texture`) to `ExtResource("id")` |
-| `game_export_mesh_library` | HIGH | CLI | Writes a text MeshLibrary (`.meshlib`/`.tres`/`.res`) referencing the source scene; refuses to clobber unless `overwrite=true` |
+| `game_export_mesh_library` | HIGH | CLI | Writes a `.tres` MeshLibrary containing named items backed by supported embedded BoxMesh/PlaneMesh resources; refuses unsupported scenes and protects existing output by default |
 | `game_manage_scene_signals` | HIGH | CLI | `connect` / `disconnect` / `list` `[connection]` entries in a `.tscn` |
 | `game_manage_shader` | CRITICAL | CLI | Create/overwrite executable GPU code; approval-gated in `safe`/`dev`, autonomous in `danger` after hard checks |
 | `game_manage_theme_resource` | HIGH | CLI | Bootstrap or upsert properties in a Theme `.tres` |
@@ -465,12 +465,13 @@ Things this session discovered/decided that are NOT obvious from the code:
   `game_manage_resource`) edit `.tscn`/`.tres`/`.gdshader` files directly so they
   work offline with **no Godot binary installed** - this is the project-wide
   convention for the CLI channel and why the whole test suite runs without Godot.
-- **`game_export_mesh_library` is a deliberate approximation.** A true
-  MeshLibrary normally requires the editor/engine to bake meshes. The headless
-  path writes a valid text MeshLibrary resource that *references* the source
-  scene, so it produces a real verifiable artifact offline. If a real Godot
-  binary becomes available, this is the first tool to revisit for engine-backed
-  baking.
+- **`game_export_mesh_library` is an offline primitive exporter, not a native bake.**
+  Use a `format=3` scene with a `Node3D` root and direct `MeshInstance3D` children.
+  Each child must reference an embedded `BoxMesh` or `PlaneMesh` (defaults or `size`
+  only); the `.tres` contains one named item per child and retains shared meshes.
+  External geometry, transforms, material overrides, collisions, other properties,
+  and `.res`/`.meshlib` outputs are unsupported. On unsupported input no output is
+  created or overwritten. The tool does not open the resulting library in Godot.
 - **`game_locale` is the only Step 5d tool on the RUN channel** (needs a live
   game). Its test only asserts the structured "no game running" error, mirroring
   every other runtime tool - the RUN channel is never unit-tested against a real

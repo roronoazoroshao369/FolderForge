@@ -111,6 +111,44 @@ describe('benchmark result validation and comparison scripts', () => {
     expect(source).not.toContain('Object.values(result.pass).every(Boolean)');
   });
 
+  it('withholds cross-system token averages until every run reports tokens, including zero', () => {
+    const first = join(root, 'complete-zero.json');
+    const second = join(root, 'partial.json');
+    const third = join(root, 'complete-nonzero.json');
+    const measured = (name: string, count: number) => {
+      const input = result(name, 'same-machine') as { runs: { tokens?: number }[] };
+      input.runs.forEach(run => { run.tokens = count; });
+      return input;
+    };
+    writeFileSync(first, JSON.stringify(measured('Zero', 0)));
+    writeFileSync(third, JSON.stringify(measured('Nonzero', 20)));
+    const partial = measured('Partial', 10);
+    delete partial.runs[0]!.tokens;
+    const compare = (...selected: string[]) => {
+      writeFileSync(second, JSON.stringify(partial));
+      const table = spawnSync(process.execPath,
+        ['scripts/compare-benchmarks.mjs', '--allow-unverified', ...selected], { encoding: 'utf8' });
+      expect(table.status).toBe(0);
+      return table.stdout;
+    };
+    const tokenCells = (table: string) => table.split('\n')
+      .filter(line => /^\| (?:Zero|Partial|Nonzero) 1\.0\.0 \|/.test(line))
+      .map(line => line.split('|')[7]!.trim());
+
+    const incomplete = compare(first, second, third);
+    expect(tokenCells(incomplete)).toEqual(['withheld*', 'not fully reported', 'withheld*']);
+    expect(incomplete).toContain('at least one run did not report tokens');
+
+    partial.runs.forEach(run => { delete run.tokens; });
+    expect(tokenCells(compare(first, second, third))).toEqual(['withheld*', 'not fully reported', 'withheld*']);
+    expect(tokenCells(compare(first, third))).toEqual(['0', '20']);
+
+    partial.runs.forEach(run => { run.tokens = 10; });
+    const complete = compare(first, second, third);
+    expect(tokenCells(complete)).toEqual(['0', '10', '20']);
+    expect(complete).not.toContain('withheld');
+  });
+
   it('hides latency when hardware declarations differ', () => {
     const first = join(root, 'first.json');
     const second = join(root, 'second.json');

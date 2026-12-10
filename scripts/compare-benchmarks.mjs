@@ -18,7 +18,11 @@ const sameHardware = new Set(summaries.map((item) => item.hardware)).size === 1;
 const percent = (value) => `${(value * 100).toFixed(1)}%`;
 const number = (value, digits = 1) => Number(value).toFixed(digits);
 const duration = (value) => sameHardware && value !== null ? `${Math.round(value)} ms` : 'n/a*';
-const tokens = (value) => value === null ? 'not reported' : number(value, 0);
+const allReportTokens = summaries.every((item) => item.averageTokens !== null);
+const tokens = (value) => {
+  if (value === null) return 'not fully reported';
+  return allReportTokens ? number(value, 0) : 'withheld*';
+};
 
 console.log('| System | Runs | Success | Security pass | Median duration | Avg tool calls | Avg tokens | Avg approvals | Unintended files |');
 console.log('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
@@ -29,6 +33,9 @@ console.log('');
 console.log(sameHardware
   ? '* Latency is comparable because every result declares the same OS/hardware fingerprint.'
   : '* Latency is hidden because the submitted results were produced on different OS/hardware fingerprints.');
+if (!allReportTokens) {
+  console.log('* Token averages are withheld for comparison because at least one run did not report tokens.');
+}
 console.log(allowUnverified
   ? '* Raw evidence verification was explicitly disabled; this table is diagnostic only and must not support a comparative claim.'
   : '* Every run evidence file was read and matched its committed SHA-256. This verifies bundle integrity, not the honesty or neutrality of the underlying harness.');
