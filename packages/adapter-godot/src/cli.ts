@@ -656,10 +656,26 @@ export class GodotCli {
     if (!abs.ok) return { ok: false, error: abs.error };
     if (!existsSync(abs.path)) return { ok: false, error: `File not found: ${filePath}` };
     const head = readFileSync(abs.path, 'utf8').slice(0, 2000);
-    return {
-      ok: true,
-      data: { resPath: toResPath(projectRoot, abs.path), uid: matchValue(head, /uid="?(uid:\/\/[^"\s\]]+)"?/) },
-    };
+    // Only the first tag identifies this file. A UID on a later ext_resource identifies a dependency.
+    const tokens = (head.match(/;[^\r\n]*|"(?:\\[\s\S]|[^"\\])*(?:"|$)|[[\]{}()=]|[^\s";[\]{}()=]+/g) ?? [])
+      .filter(token => !token.startsWith(';'));
+    let uid: string | null = null;
+    if (tokens[0] === '[' && (tokens[1] === 'gd_scene' || tokens[1] === 'gd_resource')) {
+      let depth = 0;
+      for (let i = 2; i < tokens.length; i++) {
+        const token = tokens[i]!;
+        if (depth === 0 && token === ']') break;
+        if (token === '[' || token === '{' || token === '(') depth++;
+        else if (token === ']' || token === '}' || token === ')') depth--;
+        else if (depth === 0 && token === 'uid' && tokens[i + 1] === '=') {
+          const value = tokens[i + 2] ?? '';
+          const id = value.startsWith('"') && value.endsWith('"') ? value.slice(1, -1) : value;
+          uid = /^uid:\/\/[^"\s\]]+$/.test(id) ? id : null;
+          break;
+        }
+      }
+    }
+    return { ok: true, data: { resPath: toResPath(projectRoot, abs.path), uid } };
   }
 
   /**
