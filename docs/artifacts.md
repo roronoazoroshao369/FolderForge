@@ -11,8 +11,20 @@ The default per-artifact payload bound is 20 MiB for memory and decoding safety.
 There is no total byte or object-count quota; listing uses pagination, and actual
 disk exhaustion is reported as an error. Stored
 objects are mode `0600` on POSIX, the store directory is mode `0700`, and a local
-`.gitignore` prevents accidental commits. `artifact_get` recomputes SHA-256 and
-checks the byte count before returning content. A modified object fails closed.
+`.gitignore` prevents accidental commits.
+
+By default, `artifact_get` returns stored metadata without reading the object
+bytes. Its ID (`art_<sha256>`) identifies the content. Storing identical bytes
+again reuses the original metadata, including any `sourceTool`; it does not
+record another producer run. With `includeContent: true`, the store reads the
+bytes and verifies their SHA-256 and byte count before returning inline
+content, subject to the size and content-type limits. A mismatch fails the read.
+
+Neither lookup records that another agent accepted the artifact. A workflow
+claim changes the owner of a workflow, and a worker's signed list of inputs
+identifies artifacts declared for its job. Neither is a consumer's
+acknowledgement of a specific digest. The proposed handoff receipt is tracked
+in [#309](https://github.com/roronoazoroshao/FolderForge/issues/309).
 
 The public tools are:
 
