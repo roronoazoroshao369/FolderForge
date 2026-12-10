@@ -325,11 +325,11 @@ function timeline(
   ]);
   return CHATGPT_LIFECYCLE_STAGES.map((stage) => {
     const status = map.get(stage) ?? "not_run";
+    const matchCurrentStatus = stage === "LOCAL_SERVER_READY" || stage === "PUBLIC_ENDPOINT_READY";
     const diagnostic = input.diagnostics?.find(
       (item) =>
         item.stage === stage &&
-        (stage !== "LOCAL_SERVER_READY" ||
-          (status !== "not_run" && item.status === status)),
+        (!matchCurrentStatus || (status !== "not_run" && item.status === status)),
     );
     return {
       stage,
