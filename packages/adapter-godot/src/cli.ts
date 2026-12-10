@@ -73,6 +73,8 @@ export interface GodotSceneInfo {
 export interface GodotProjectFile {
   path: string;
   resPath: string;
+  /** Adjacent .import file observed in this inventory; not evidence of a successful import. */
+  importMetadataResPath?: string;
   size: number;
   kind: 'scene' | 'script' | 'resource' | 'asset' | 'other';
 }
@@ -299,6 +301,13 @@ export class GodotCli {
       }
     };
     walk(base.path);
+    // Link only ordinary files already present in this scan, never read or follow a sidecar.
+    const sidecars = new Set(out.filter(file => file.resPath.endsWith('.import')).map(file => file.resPath));
+    for (const file of out) {
+      if (file.resPath.endsWith('.import')) continue;
+      const sidecar = file.resPath + '.import';
+      if (sidecars.has(sidecar)) file.importMetadataResPath = sidecar;
+    }
     out.sort((a, b) => a.resPath.localeCompare(b.resPath));
     return { ok: true, data: out };
   }

@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { PNG } from 'pngjs';
+import { PNG, type PNGWithMetadata } from 'pngjs';
 import type { ArtifactStorePort } from '../evidence/ports.js';
 
 const DEFAULT_MAX_ARTIFACT_BYTES = 20 * 1024 * 1024;
@@ -125,6 +125,16 @@ function strictScreenshotPngDimensions(data: Buffer): { width: number; height: n
     offset = end;
   }
   throw new Error('Invalid screenshot PNG chunk framing.');
+}
+
+// PNG sample depths divide 65535 exactly. Compare in that domain to preserve
+// sub-byte color changes, then express thresholds, metrics and the overlay in 8-bit units.
+const UNITS_PER_BYTE = 257;
+function sampleScale(image: PNGWithMetadata): number {
+  if (image.depth === 16) return 1;
+  // pngjs expands palette entries to 8-bit RGBA even when the indices are packed.
+  if (image.depth === 8 || image.palette) return UNITS_PER_BYTE;
+  return 65535 / (2 ** image.depth - 1);
 }
 
 export class ArtifactStore implements ArtifactStorePort<ArtifactMetadata> {
@@ -260,8 +270,8 @@ export class ArtifactStore implements ArtifactStorePort<ArtifactMetadata> {
       };
     }
 
-    let a: PNG;
-    let b: PNG;
+    let a: PNGWithMetadata;
+    let b: PNGWithMetadata;
     try {
       a = PNG.sync.read(baseline.data, { skipRescale: true });
       b = PNG.sync.read(actual.data, { skipRescale: true });
@@ -286,21 +296,24 @@ export class ArtifactStore implements ArtifactStorePort<ArtifactMetadata> {
       };
     }
 
+    const aScale = sampleScale(a);
+    const bScale = sampleScale(b);
+    const thresholdUnits = threshold * UNITS_PER_BYTE;
     const diff = new PNG({ width: a.width, height: a.height });
     let differentPixels = 0;
     let channelDelta = 0;
     for (let index = 0; index < a.data.length; index += 4) {
       let maxDelta = 0;
       for (let channel = 0; channel < 4; channel += 1) {
-        const delta = Math.abs(a.data[index + channel]! - b.data[index + channel]!);
+        const delta = Math.abs(a.data[index + channel]! * aScale - b.data[index + channel]! * bScale);
         channelDelta += delta;
         maxDelta = Math.max(maxDelta, delta);
       }
-      const changed = maxDelta > threshold;
+      const changed = maxDelta > thresholdUnits;
       if (changed) differentPixels += 1;
-      diff.data[index] = changed ? 255 : b.data[index]!;
-      diff.data[index + 1] = changed ? 0 : b.data[index + 1]!;
-      diff.data[index + 2] = changed ? 0 : b.data[index + 2]!;
+      diff.data[index] = changed ? 255 : Math.round(b.data[index]! * bScale / UNITS_PER_BYTE);
+      diff.data[index + 1] = changed ? 0 : Math.round(b.data[index + 1]! * bScale / UNITS_PER_BYTE);
+      diff.data[index + 2] = changed ? 0 : Math.round(b.data[index + 2]! * bScale / UNITS_PER_BYTE);
       diff.data[index + 3] = 255;
     }
     const pixels = a.width * a.height;
@@ -313,7 +326,7 @@ export class ArtifactStore implements ArtifactStorePort<ArtifactMetadata> {
       pixels,
       differentPixels,
       differencePercent: pixels === 0 ? 0 : (differentPixels / pixels) * 100,
-      meanChannelDelta: a.data.length === 0 ? 0 : channelDelta / a.data.length,
+      meanChannelDelta: a.data.length === 0 ? 0 : channelDelta / (a.data.length * UNITS_PER_BYTE),
       threshold,
     };
     if (options.storeDiff) {

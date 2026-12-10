@@ -3,7 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PNG } from 'pngjs';
-import { ArtifactStore } from '../../src/artifacts/artifact-store.js';
+import { ArtifactStore, type ArtifactComparison } from '../../src/artifacts/artifact-store.js';
+import type { ToolContext } from '../../src/core/types.js';
+import { artifactTools } from '../../src/tools/artifact-tools.js';
 
 function png(width: number, height: number, pixels: Array<[number, number, number, number]>): Buffer {
   const image = new PNG({ width, height });
@@ -216,6 +218,60 @@ describe('ArtifactStore', () => {
     expect(result.diffArtifact?.mimeType).toBe('image/png');
     expect(store.read(result.diffArtifact!.id).data.byteLength).toBeGreaterThan(0);
   });
+
+  function compareExports(before: Buffer, after: Buffer) {
+    const store = new ArtifactStore(root);
+    const baselineId = store.put(before, 'image/png').id;
+    const actualId = store.put(after, 'image/png').id;
+    const tool = artifactTools().find((entry) => entry.name === 'artifact_compare')!;
+    const compare = async (threshold = 0, storeDiff = false) => {
+      const result = await tool.handler({ baselineId, actualId, threshold, storeDiff }, {
+        projectRoot: root, config: {} as ToolContext['config'], container: { artifacts: store },
+      });
+      expect(result.ok).toBe(true);
+      return result.data as ArtifactComparison;
+    };
+    return { compare, store };
+  }
+
+  function rgba16(channels: number[]): Buffer {
+    const image = new PNG({ width: 1, height: 1 });
+    image.data = Buffer.from(Uint16Array.from(channels).buffer);
+    return PNG.sync.write(image, { bitDepth: 16 });
+  }
+
+  it('compares equivalent 8-bit and 16-bit RGBA exports as the same color', async () => {
+    const color: [number, number, number, number] = [33, 107, 193, 127];
+    const { compare } = compareExports(png(1, 1, [color]), rgba16(color.map((value) => value * 257)));
+    expect(await compare()).toMatchObject({ comparable: true, pixels: 1, differentPixels: 0, meanChannelDelta: 0 });
+  });
+
+  it('preserves a 16-bit alpha revision at threshold zero and scales the diff preview', async () => {
+    const { compare, store } = compareExports(rgba16([12000, 30001, 56000, 46000]), rgba16([12000, 30001, 56000, 46001]));
+    expect(await compare()).toMatchObject({ pixels: 1, differentPixels: 1, meanChannelDelta: 1 / (4 * 257) });
+    const tolerant = await compare(1, true);
+    expect(tolerant).toMatchObject({ differentPixels: 0, meanChannelDelta: 1 / (4 * 257) });
+    const preview = PNG.sync.read(store.read(tolerant.diffArtifact!.id).data);
+    expect([...preview.data]).toEqual([47, 117, 218, 255]); // existing diff overlay is opaque
+  });
+
+  it.each([[257, 0], [258, 1]])('applies the 8-bit threshold of one to a 16-bit channel delta of %i', async (delta, count) => {
+    const { compare } = compareExports(rgba16([12000, 0, 0, 65535]), rgba16([12000 + delta, 0, 0, 65535]));
+    expect(await compare(1)).toMatchObject({ differentPixels: count, meanChannelDelta: delta / (4 * 257) });
+  });
+
+  // Two 2×1 images with packed 1-bit samples: grayscale black/white and palette indices 0/1.
+  it.each([
+    ['grayscale', 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABAQAAAADcWUInAAAACklEQVR4nGNwAAAAQgBBKTf07wAAAABJRU5ErkJggg==',
+      [[0, 0, 0, 255], [255, 255, 255, 255]]],
+    ['indexed', 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABAQMAAADO7O3JAAAABlBMVEUlWcGxzV2m5hn+AAAACklEQVR4nGNwAAAAQgBBKTf07wAAAABJRU5ErkJggg==',
+      [[37, 89, 193, 255], [177, 205, 93, 255]]],
+  ] as Array<[string, string, Array<[number, number, number, number]>]>)(
+    'compares equivalent packed %s and RGBA exports without double-scaling colors', async (_kind, bytes, colors) => {
+      const { compare } = compareExports(Buffer.from(bytes, 'base64'), png(2, 1, colors));
+      expect(await compare()).toMatchObject({ pixels: 2, differentPixels: 0, meanChannelDelta: 0 });
+    },
+  );
 
   it('reports non-comparable images without writing a diff and deletes cleanly', () => {
     const store = new ArtifactStore(root);

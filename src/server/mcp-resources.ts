@@ -126,7 +126,7 @@ export class McpResourceCatalog {
       uri: 'folderforge://tasks',
       name: 'mcp-tasks',
       title: 'MCP tasks',
-      description: 'Tasks owned by the authenticated MCP principal.',
+      description: 'First page of tasks visible to this principal, newest first. Admin views can include other owners’ tasks. This resource returns no continuation cursor.',
       mimeType: 'application/json',
       annotations: { audience: ['assistant'], priority: 0.9 },
       read: async () => this.taskAuthority ? this.tasks.snapshotAuthorized(this.principal, await this.taskAuthority()) : this.tasks.snapshot(this.principal),

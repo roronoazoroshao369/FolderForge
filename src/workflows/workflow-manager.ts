@@ -352,6 +352,16 @@ export function checkWorkflowExpectation(
   evidence: WorkflowEvidence
 ): { passed: boolean; reason?: string } {
   if (!expectation) return { passed: true };
+  const testsEquality = Object.hasOwn(expectation, 'equals');
+  if (evidence.truncated) {
+    // A preview preserves data presence, but cannot establish data or whole-envelope equality.
+    const [root, field] = expectation.path.split('.').filter(Boolean);
+    const comparesLossyValue = testsEquality && (root === undefined || root === 'data');
+    const checksLossyField = root === 'data' && field !== undefined && expectation.exists !== undefined;
+    if (comparesLossyValue || checksLossyField) {
+      return { passed: false, reason: `Expectation ${expectation.path} is unverifiable: recorded tool data was truncated.` };
+    }
+  }
   const actual = getPath(evidence, expectation.path);
   if (expectation.exists !== undefined) {
     const exists = actual !== undefined;
@@ -359,7 +369,7 @@ export function checkWorkflowExpectation(
       return { passed: false, reason: `Expectation ${expectation.path} exists=${expectation.exists}; actual=${exists}.` };
     }
   }
-  if (Object.prototype.hasOwnProperty.call(expectation, 'equals') && stable(actual) !== stable(expectation.equals)) {
+  if (testsEquality && stable(actual) !== stable(expectation.equals)) {
     return {
       passed: false,
       reason: `Expectation ${expectation.path}=${stable(expectation.equals)}; actual=${stable(actual)}.`,

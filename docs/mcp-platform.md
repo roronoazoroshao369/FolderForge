@@ -14,7 +14,7 @@ The following bounded JSON resources are available:
 | `folderforge://git/status` | Branch, tracking state, bounded changed-file lists, and conflicts. |
 | `folderforge://processes` | Managed process metadata without stdout/stderr buffers. |
 | `folderforge://workflows` | Recent governed workflow state and bounded evidence metadata. |
-| `folderforge://tasks` | MCP tasks owned by the authenticated principal. |
+| `folderforge://tasks` | First page of tasks visible to the caller, newest first (up to 50, no continuation cursor). Admin views can include tasks owned by others. |
 | `folderforge://artifacts` | Bounded content-addressed artifact metadata and store statistics. |
 
 `resources/subscribe` is supported for these exact URIs. FolderForge fingerprints
