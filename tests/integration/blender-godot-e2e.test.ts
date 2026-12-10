@@ -52,6 +52,11 @@ describe('UA-021 synthetic tile pixel oracle', () => {
     expect(() => assertTileMovedRight(encode(leftTile), encode(rightTile))).not.toThrow();
   });
 
+  it.skipIf(process.env.FF_GODOT_VIEWPORT_PARSE_ONLY === '1')('verifies tile motion on synthetic frames retrieved by their SDK screenshot IDs', async () => {
+    const { retrieveScreenshotPair } = await import('./game-screenshot-sdk-fixture.js');
+    assertTileMovedRight(...await retrieveScreenshotPair([encode(leftTile), encode(rightTile)]));
+  });
+
   it('rejects a repeated frame', () => {
     expect(() => assertTileMovedRight(encode(leftTile), encode(leftTile))).toThrow('after: unexpected RGBA');
   });
@@ -209,13 +214,15 @@ it.skipIf(!parseOnly)('checks the three disposable Godot 4.7.2 scripts without r
   await checkPrivateTileScripts(process.env.FOLDERFORGE_TEST_GODOT);
 }, 20_000);
 
-// No ambient desktop, SDK/transport receipt, Blender import, or export claim.
+// Private native-rendered bytes through the SDK's synthetic loopback responder.
+// No ambient desktop, live game transport, external client, Blender import or export claim.
 // Provision Linux with xvfb-run, Xvfb, xauth, software GL and Godot 4.7.2.
 // Set FF_GODOT_VIEWPORT_GOLDEN=1 and FOLDERFORGE_TEST_GODOT=/absolute/path/to/godot.
 it.skipIf(parseOnly || process.env.FF_GODOT_VIEWPORT_GOLDEN !== '1')(
-  'checks actual game viewport pixels before and after the named input on private Xvfb',
+  'retrieves the private native viewport PNGs by SDK artifact ID and verifies the named input moved the tile',
   async () => {
-    const [before, after] = await capturePrivateTileFrames(process.env.FOLDERFORGE_TEST_GODOT);
-    assertTileMovedRight(before, after);
-  }, 50_000, // Three 5s script checks, then the unchanged 30s viewport deadline and 2s cleanup grace.
+    const { retrieveScreenshotPair } = await import('./game-screenshot-sdk-fixture.js');
+    const frames = await capturePrivateTileFrames(process.env.FOLDERFORGE_TEST_GODOT);
+    assertTileMovedRight(...await retrieveScreenshotPair(frames));
+  }, 65_000, // Three 5s script checks + 30s viewport + 2s shutdown grace + 12s SDK + setup margin.
 );
