@@ -33,6 +33,18 @@ function isProbablyBinary(buf: Buffer): boolean {
   return false;
 }
 
+/** Slice line numbers, but return the original text between the selected endpoints. */
+function readLineWindow(text: string, start: number, limit?: number): string {
+  const breaks = /\r\n|[\r\n]/g;
+  const starts = [0];
+  while (breaks.exec(text) !== null) starts.push(breaks.lastIndex);
+  // The final start may be text.length: it represents an empty line after a trailing break.
+  const selected = starts.slice(start, start + (limit ?? starts.length));
+  if (selected.length === 0) return '';
+  breaks.lastIndex = selected[selected.length - 1]!;
+  return text.slice(selected[0], breaks.exec(text)?.index ?? text.length);
+}
+
 function closeReadHandles(handles: WorkspaceRootHandle[]): void {
   let cleanupError: unknown;
   let failed = false;
@@ -464,10 +476,7 @@ export function fileTools(): ToolDefinition[] {
         }
         let text = ctx.container.policy.secret.redact(buf.toString('utf8'));
         if (args.offset !== undefined || args.limit !== undefined) {
-          const lines = text.split('\n');
-          const start = Number(args.offset ?? 0);
-          const count = args.limit !== undefined ? Number(args.limit) : lines.length;
-          text = lines.slice(start, start + count).join('\n');
+          text = readLineWindow(text, Number(args.offset ?? 0), args.limit === undefined ? undefined : Number(args.limit));
         }
         return { ok: true, data: { content: text, size } };
       },

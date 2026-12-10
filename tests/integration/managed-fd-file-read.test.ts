@@ -797,6 +797,35 @@ describe.skipIf(!supportsBackend)('managed read link count', () => {
   });
 });
 
+describe('file_read line windows', () => {
+  for (const mode of ['ordinary', 'managed'] as const) {
+    for (const [format, first, second, third] of [
+      ['LF', '\n', '\n', '\n'], ['CRLF', '\r\n', '\r\n', '\r\n'],
+      ['CR', '\r', '\r', '\r'], ['mixed', '\r\n', '\r', '\n'],
+    ] as const) {
+      it.skipIf(mode === 'managed' && !supportsBackend)(`${mode} ${format}: returns only separators between selected lines`, async () => {
+        const h = fixture();
+        const raw = `nörth${first}south${second}east${third}`;
+        writeFileSync(join(h.root, 'lines.txt'), raw);
+        const read = async (args: Record<string, number> = {}) => {
+          const result = mode === 'managed' ? await h.read('lines.txt', undefined, args)
+            : await h.registry.call('file_read', { path: 'lines.txt', ...args });
+          expect(result.ok).toBe(true);
+          return result.data;
+        };
+        const size = Buffer.byteLength(raw);
+        expect(await read()).toEqual({ content: raw, size });
+        expect(await read({ offset: 1, limit: 1 })).toEqual({ content: 'south', size });
+        expect(await read({ offset: 1, limit: 2 })).toEqual({ content: `south${second}east`, size });
+        expect(await read({ limit: 3 })).toEqual({ content: `nörth${first}south${second}east`, size });
+        expect(await read({ offset: 2 })).toEqual({ content: `east${third}`, size });
+        expect(await read({ offset: 3, limit: 1 })).toEqual({ content: '', size });
+        expect(await read({ limit: 0 })).toEqual({ content: '', size });
+      });
+    }
+  }
+});
+
 describe('file_read_many exact selected paths', () => {
   for (const mode of ['ordinary', 'managed'] as const) {
     it.skipIf(mode === 'managed' && !supportsBackend)(`${mode}: budgets each selected literal once, without widening maxFiles`, async () => {
