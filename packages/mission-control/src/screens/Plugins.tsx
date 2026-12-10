@@ -12,23 +12,57 @@ import {
   StatePill,
   useToast,
 } from '../ui';
-import type { MarketplaceEntry, PluginRecord } from '../types';
+import type { PluginRecord } from '../types';
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function displayText(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+function indexRow(value: unknown): value is Record<string, unknown> {
+  return record(value) && Boolean(displayText(value.id) ?? displayText(value.name));
+}
+
+// Display only bounded index observations. This does not verify a signature, install a package, or launch a plugin.
+function describeIndexEntry(entry: Record<string, unknown>) {
+  const publisher = record(entry.publisher) ? entry.publisher : undefined;
+  const moderation = record(entry.moderation) ? entry.moderation.state : undefined;
+  const label = moderation === 'listed' ? 'Listed' : moderation === 'yanked' ? 'Yanked'
+    : moderation === 'security-hold' ? 'Security hold' : 'Not reported';
+  const namedVersion = Boolean(displayText(entry.id) && displayText(entry.version));
+  const matchingPublisher = Boolean(displayText(entry.publisherId) && publisher?.id === entry.publisherId);
+  const positive = entry.trusted === true && namedVersion && matchingPublisher && entry.signatureValid === true
+    && publisher?.state === 'active' && moderation === 'listed';
+  return {
+    id: displayText(entry.id) ?? displayText(entry.name),
+    publisher: displayText(publisher?.name) ?? displayText(publisher?.id) ?? displayText(entry.publisher)
+      ?? displayText(entry.publisherId) ?? '—',
+    version: displayText(entry.version) ?? '—',
+    moderation: label,
+    trust: entry.trusted === false ? 'Not trusted by index' : positive ? 'Trusted by index' : 'Not confirmed',
+  };
+}
 
 export function PluginsScreen() {
   const toast = useToast();
   const plugins = useApi<{ plugins: PluginRecord[] }>('/plugins');
   const market = useApi<{
-    plugins?: MarketplaceEntry[];
-    results?: MarketplaceEntry[];
-    entries?: MarketplaceEntry[];
+    plugins?: unknown;
+    results?: unknown;
+    entries?: unknown;
   }>('/marketplace');
   const action = useAction();
   const installed = plugins.data?.plugins ?? [];
-  const entries = market.data?.plugins ?? market.data?.results ?? market.data?.entries ?? [];
+  const reported = market.data?.plugins ?? market.data?.results ?? market.data?.entries;
+  const entries = Array.isArray(reported) && reported.every(indexRow) ? reported.map(describeIndexEntry) : null;
+  const staleIndex = entries !== null && market.error !== null;
 
   return (
     <div className="grid gap-6">
-      <PageHeader title="Plugins & Marketplace" subtitle="Local plugins and the verified marketplace index." />
+      <PageHeader title="Plugins & Marketplace" subtitle="Local plugins and the marketplace index." />
 
       <Card title="Installed plugins" hint={`${installed.length} installed`}>
         {plugins.loading ? (
@@ -65,27 +99,31 @@ export function PluginsScreen() {
         <ErrorNote message={action.error ?? plugins.error} />
       </Card>
 
-      <Card title="Marketplace index" hint="verified packages">
-        {market.loading ? (
+      <Card title="Marketplace index" hint="Installation and tool availability are not checked here.">
+        {staleIndex ? <p role="status" className="mt-0 text-sm text-muted">Last known index. The latest refresh failed.</p> : null}
+        {entries === null && market.loading ? (
           <SkeletonRows rows={2} />
+        ) : entries === null ? (
+          <EmptyState icon={<Puzzle size={22} />} title="Marketplace index unavailable" />
         ) : (
           <DataTable
-            head={['Package', 'Publisher', 'Version']}
+            head={['Package', 'Publisher', 'Version', 'Moderation', 'Index trust']}
             rows={entries.map((e) => [
-              <Code key="id">{e.id ?? e.name ?? '—'}</Code>,
-              <Code key="p">{e.publisher ?? '—'}</Code>,
-              <Code key="v">{e.version ?? '—'}</Code>,
+              <Code key="id">{e.id}</Code>,
+              <Code key="p">{e.publisher}</Code>,
+              <Code key="v">{e.version}</Code>,
+              e.moderation,
+              e.trust,
             ])}
             empty={
               <EmptyState
                 icon={<Puzzle size={22} />}
-                title="Marketplace index is empty"
-                hint="Sync an index to browse verified packages."
+                title={staleIndex ? 'Last known index was empty' : 'Marketplace index is empty'}
+                hint={staleIndex ? undefined : 'Sync an index to browse package listings.'}
               />
             }
           />
         )}
-        <ErrorNote message={market.error} />
       </Card>
     </div>
   );
