@@ -63,6 +63,27 @@ describe.skipIf(!installed && !required)('Fleet connection setup observations', 
     expect(config.mcpServers['folderforge-fixture']?.url).toBe('http://127.0.0.1:7410/mcp');
   });
 
+  it.each([
+    ['missing', undefined, undefined, 'unknown'],
+    ['unrecognized', 'unexpected-label', undefined, 'unknown'],
+    ['object', { label: 'unexpected-label' }, undefined, 'unknown'],
+    ['object with stop marker', { label: 'unexpected-label' }, 'OPENAI_TUNNEL_STOP_UNVERIFIED', 'termination unverified'],
+  ] as const)('renders a bounded supervisor observation for a %s state', (_name, state, lastError, expected) => {
+    // Public JSON is not runtime-validated by the dashboard polling hook.
+    const snapshot = {
+      ...instance, openAiTunnel: {
+        tunnelId: 'tunnel_fixture', apiKeyEnv: 'FIXTURE_ENV', oauth: true,
+        ...(state !== undefined ? { state } : {}), ...(lastError ? { lastError } : {}),
+      },
+    } as unknown as FleetInstance;
+    const { text, config } = render({ instance: snapshot });
+    expect(text).toContain('Supervisor state in the selected Fleet snapshot: ' + expected);
+    expect(text).not.toContain('unexpected-label');
+    expect(text).toContain('Configured ChatGPT Secure MCP Tunnel ID: tunnel_fixture');
+    expect(text).toContain('A ChatGPT connection is not verified here.');
+    expect(config.mcpServers['folderforge-fixture']?.url).toBe('http://127.0.0.1:7410/mcp');
+  });
+
   it('preserves loopback-only setup guidance when neither tunnel is supplied', () => {
     const { text, config } = render({ instance });
     expect(text).toContain('Loopback endpoint for clients on this machine.');

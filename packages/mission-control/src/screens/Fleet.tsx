@@ -1424,6 +1424,20 @@ function FleetLogOutput(props: { endpoint: string; onClose: () => void }) {
   );
 }
 
+function secureTunnelSupervisorLabel(instance: FleetInstance): string {
+  if (openAiTunnelUiState(instance).stopping) return 'termination unverified';
+  const state = instance.openAiTunnel?.state;
+  switch (state) {
+    case 'stopped':
+    case 'starting':
+    case 'running':
+    case 'failed':
+      return state;
+    default:
+      return 'unknown';
+  }
+}
+
 export function ConnectModal(props: { instance: FleetInstance; publicUrl?: string; publicTunnelState?: string; onClose: () => void }) {
   const toast = useToast();
   const localEndpoint = `http://127.0.0.1:${props.instance.port}/mcp`;
@@ -1464,8 +1478,7 @@ export function ConnectModal(props: { instance: FleetInstance; publicUrl?: strin
           <Banner tone="info">
             Configured ChatGPT Secure MCP Tunnel ID: <Code>{props.instance.openAiTunnel.tunnelId}</Code>.
             Use this ID rather than an MCP URL for Secure MCP Tunnel setup.
-            Supervisor state in the selected Fleet snapshot: {openAiTunnelUiState(props.instance).stopping
-              ? 'termination unverified' : props.instance.openAiTunnel.state}.
+            Supervisor state in the selected Fleet snapshot: {secureTunnelSupervisorLabel(props.instance)}.
             A ChatGPT connection is not verified here.
           </Banner>
         ) : null}
