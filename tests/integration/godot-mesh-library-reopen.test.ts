@@ -30,7 +30,9 @@ func inspect_library() -> String:
 	var library := ResourceLoader.load("res://tiles.tres") as MeshLibrary
 	if library == null:
 		return "load"
-	if library.get_item_list() != PackedInt32Array([0, 1, 2]):
+	var ids := library.get_item_list()
+	ids.sort()
+	if ids != PackedInt32Array([0, 1, 2]):
 		return "item-ids"
 	if library.get_item_name(0) != "Brick" or library.get_item_name(1) != "Floor" or library.get_item_name(2) != "Spare Brick":
 		return "item-names"
