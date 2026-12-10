@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { PNG } from 'pngjs';
 import { describe, expect, it } from 'vitest';
 import { packageLocalPlaywrightDef, resolvePlaywrightMcpRuntime } from '../../src/adapters/child-mcp/resolve.js';
@@ -41,9 +41,8 @@ async function closeServer(server: Server | undefined): Promise<void> {
   });
 }
 
-function snapshotText(result: CallToolResult): string {
-  // The leading parent JSON block is not a browser snapshot; use promoted
-  // child text, where Playwright reports the actual DOM accessibility tree.
+function childText(result: CallToolResult): string {
+  // Ignore the parent's JSON wrapper; inspect only promoted Playwright child output.
   return result.content.slice(1).flatMap(block => block.type === 'text' ? [block.text] : []).join('\n');
 }
 
@@ -61,10 +60,37 @@ function observedState(snapshot: string): string | undefined {
     : undefined;
 }
 
-// Both RED and GREEN execute the identical oracle. A missing DOM heading,
-// HTTP mismatch or a failed transport cannot manufacture a GREEN state.
-function assertHealthy(api: unknown, snapshot: string): void {
-  expect({ api, dom: observedState(snapshot) }).toEqual({ api: { state: 'READY' }, dom: 'READY' });
+type Attempt = 'before' | 'after' | 'desktop' | 'mobile';
+
+// The pinned child returns numbered network rows and level-prefixed console rows.
+// Keep all matches (including incomplete/duplicate ones) so contradictory evidence fails.
+function readProbe(origin: string, attempt: Attempt, snapshot: string, network: string, consoleText: string) {
+  const endpoint = origin + '/api/status?attempt=' + attempt;
+  const page = origin + '/?attempt=' + attempt;
+  const statuses = network.split('\n').flatMap(line => {
+    const row = line.match(/^\d+\. \[GET\] (\S+)(?: => \[(\d{3}|FAILED)\](?: .*)?)?$/);
+    return row && row[1] === endpoint ? [row[2] ?? 'pending'] : [];
+  });
+  const messages = consoleText.split('\n').flatMap(line => {
+    const row = line.match(/^\[(\w+)\] probe:(\w+) (\S+) @ (\S+):\d+$/);
+    return row && row[2] === attempt && row[4] === page ? [row[1] + ':' + row[3]] : [];
+  });
+  const errors = consoleText.match(/^Total messages: \d+ \(Errors: (\d+), Warnings: \d+\)$/m)?.[1];
+  return { dom: observedState(snapshot), statuses, messages, errors };
+}
+
+function assertHealthy(probe: ReturnType<typeof readProbe>): void {
+  expect(probe).toEqual({ dom: 'READY', statuses: ['200'], messages: ['INFO:READY'], errors: '0' });
+}
+
+// Keep the original application contract independent of Chromium's fetch/log oracle.
+function assertAppState(directApi: { status: number; body: unknown }, snapshot: string, expected: 'BROKEN' | 'READY') {
+  const rendered = [...snapshot.matchAll(/heading "Service detail: (BROKEN|READY)"/g)].map(match => match[1]);
+  const evidence = { directApi, rendered };
+  expect(evidence).toEqual({
+    directApi: { status: expected === 'READY' ? 200 : 500, body: { state: expected } }, rendered: [expected],
+  });
+  return evidence;
 }
 
 function hasDistinctPixels(image: PNG): boolean {
@@ -83,11 +109,42 @@ describe('Golden A browser fixture oracle', () => {
     image.data[4] = 8;
     expect(hasDistinctPixels(image)).toBe(true);
   });
-  it('rejects the seeded bug and API/DOM disagreement without accepting missing evidence', () => {
-    expect(() => assertHealthy({ state: 'BROKEN' }, '- heading "State: BROKEN" [ref=e1]')).toThrow();
-    expect(() => assertHealthy({ state: 'READY' }, '- heading "State: BROKEN" [ref=e1]')).toThrow();
-    expect(() => assertHealthy({ state: 'READY' }, '')).toThrow();
-    expect(() => assertHealthy({ state: 'READY' }, '- heading "State: READY" [ref=e1]')).not.toThrow();
+  it('requires the same attempt’s complete network and console evidence, not just a READY heading', () => {
+    const origin = 'http://127.0.0.1:1234';
+    const attempt = 'after';
+    const endpoint = origin + '/api/status?attempt=after';
+    const page = origin + '/?attempt=after';
+    const snapshot = '- heading "State: READY" [ref=e1]';
+    const net = '2. [GET] ' + endpoint + ' => [200] OK';
+    const ok = '[INFO] probe:after READY @ ' + page + ':8';
+    const log = 'Total messages: 1 (Errors: 0, Warnings: 0)\n\n' + ok;
+    const read = (network: string, consoleText: string, dom = snapshot) =>
+      readProbe(origin, attempt, dom, network, consoleText);
+    expect(() => assertHealthy(read(net, log))).not.toThrow();
+    for (const [network, consoleText] of [
+      ['', log], [net, ''], [net.replace('after', 'before'), log], [net, log.replaceAll('after', 'before')],
+      [net.replace('[200]', '[500]'), log], [net + '\n' + net, log],
+      [net, log.replace('Errors: 0', 'Errors: 1')], [net, log + '\n[ERROR] probe:after BROKEN @ ' + page + ':9'],
+    ] as const) {
+      expect(() => assertHealthy(read(network, consoleText))).toThrow();
+    }
+    expect(() => assertHealthy(read(net, log, ''))).toThrow();
+    expect(() => assertHealthy(read(net, log, '- heading "State: BROKEN" [ref=e1]'))).toThrow();
+  });
+  it('checks the independent direct API and rendered service detail, not the static shell', () => {
+    const shell = '- heading "State: READY"';
+    const broken = shell + '\n- heading "Service detail: BROKEN"';
+    const ready = shell + '\n- heading "Service detail: READY"';
+    const red = { status: 500, body: { state: 'BROKEN' } };
+    const green = { status: 200, body: { state: 'READY' } };
+    expect(() => assertAppState(red, broken, 'BROKEN')).not.toThrow();
+    expect(() => assertAppState(green, ready, 'READY')).not.toThrow();
+    expect(() => assertAppState(red, ready, 'READY')).toThrow();
+    expect(() => assertAppState(green, broken, 'READY')).toThrow();
+    expect(() => assertAppState(green, shell, 'READY')).toThrow();
+    expect(() => assertAppState(green, ready + '\n' + broken, 'READY')).toThrow();
+  });
+  it('uses an exact observed snapshot ref for the repair form', () => {
     expect(snapshotRef('- button "Apply repair note" [ref=f2e3]', 'button', 'Apply repair note')).toBe('f2e3');
     expect(() => snapshotRef('- button "Apply repair note" [ref=#wrong]', 'button', 'Apply repair note')).toThrow();
   });
@@ -106,19 +163,32 @@ describe.skipIf(!REQUIRED)('Golden A native pinned child browser / authenticated
       app = createServer((req, res) => {
         const state = JSON.parse(readFileSync(join(root, SOURCE), 'utf8')) as { state: string };
         res.setHeader('cache-control', 'no-store');
-        if (req.url === '/api/status') {
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+        if (url.pathname === '/api/status') {
+          res.statusCode = state.state === 'READY' ? 200 : 500;
           res.setHeader('content-type', 'application/json');
           res.end(JSON.stringify(state));
-        } else if (req.url === '/') {
-          // The deliberately tiny local app derives its API and rendered DOM
-          // from the same repairable source file. No third-party requests.
+        } else if (url.pathname === '/') {
+          // The shell title is deliberately misleading. Its separate service detail
+          // exposes the original DOM contract without standing in for fetch/log evidence.
           const safeState = state.state === 'READY' ? 'READY' : 'BROKEN';
           res.setHeader('content-type', 'text/html; charset=utf-8');
           res.end(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Golden A fixture</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<body><h1>State: ${safeState}</h1><label>Repair note <input id="note"></label>
+<link rel="icon" href="data:,"><body><h1>State: READY</h1><label>Repair note <input id="note"></label>
 <button id="apply" style="position:absolute;left:${BUTTON_POSITION.left}px;top:${BUTTON_POSITION.top}px;box-sizing:border-box;width:${BUTTON.width}px;height:${BUTTON.height}px;background:#075985;color:white">Apply repair note</button>
-<p id="result" role="status"></p><script>const button=document.querySelector('#apply');button.onclick=()=>{const r=button.getBoundingClientRect();document.querySelector('#result').textContent='Applied: '+document.querySelector('#note').value+'; Button bounds: '+[r.x,r.y,r.width,r.height].join(',');};</script></body></html>`);
+<p id="result" role="status"></p><span id="probe"></span>
+<h2 style="position:absolute;left:20px;top:220px">Service detail: ${safeState}</h2><script>
+const attempt = new URLSearchParams(location.search).get('attempt');
+async function probe() {
+  const response = await fetch('/api/status?attempt=' + encodeURIComponent(attempt));
+  const body = await response.json();
+  const message = 'probe:' + attempt + ' ' + body.state;
+  if (response.ok) console.info(message); else console.error(message);
+  document.querySelector('#probe').textContent = 'Probe finished: ' + attempt;
+}
+void probe();
+const button=document.querySelector('#apply');button.onclick=()=>{const r=button.getBoundingClientRect();document.querySelector('#result').textContent='Applied: '+document.querySelector('#note').value+'; Button bounds: '+[r.x,r.y,r.width,r.height].join(',');};</script></body></html>`);
         } else {
           res.statusCode = 404;
           res.end();
@@ -145,7 +215,7 @@ describe.skipIf(!REQUIRED)('Golden A native pinned child browser / authenticated
       server = await startHttpTransport(principal => {
         const bound = withExecutionContext(principal, root);
         connectedPrincipal = bound;
-        return createMcpServer(registry, { name: 'native-browser-golden-fixture', version: '1', roots: [root], container, principal: bound });
+        return createMcpServer(registry, { name: 'native-browser-golden-fixture', version: '1', roots: [root], container: container!, principal: bound });
       }, {
         host: '127.0.0.1', port: 0, authMode: 'token', token,
         workspaceBinding: { root, currentRoot: () => container!.projectRoot() },
@@ -155,36 +225,45 @@ describe.skipIf(!REQUIRED)('Golden A native pinned child browser / authenticated
         requestInit: { headers: { authorization: `Bearer ${token}` } },
       }));
       const listed = (await client.listTools()).tools.map(tool => tool.name);
-      expect(listed).toEqual(expect.arrayContaining(['file_write', 'browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_set_viewport', 'browser_screenshot', 'artifact_get']));
+      expect(listed).toEqual(expect.arrayContaining(['file_write', 'browser_network', 'browser_console', 'browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_set_viewport', 'browser_screenshot', 'artifact_get']));
       expect(connectedPrincipal?.id).toBe(credentialPrincipalId(token));
       if (!connectedPrincipal?.sessionId) throw new Error('Missing authenticated fixture session');
       container.capsules.create({ workspaceRoot: root, principalId: credentialPrincipalId(token), sessionId: connectedPrincipal.sessionId,
         profile: 'develop', grantedScopes: ['group:file', 'group:browser', 'group:artifact'] });
       const call = async (name: string, args: Record<string, unknown> = {}): Promise<CallToolResult> => {
-        const result = await client!.callTool({ name, arguments: args }, undefined, { timeout: 45_000 });
+        const result = CallToolResultSchema.parse(await client!.callTool({ name, arguments: args }, undefined, { timeout: 45_000 }));
         expect(result.isError, `${name}: ${JSON.stringify(result.content.filter(block => block.type === 'text'))}`).not.toBe(true);
         return result;
       };
-      const observe = async () => {
-        const response = await fetch(`${appUrl}/api/status`);
-        expect(response.status).toBe(200);
-        const api: unknown = await response.json();
-        await call('browser_open', { url: appUrl });
-        const snapshot = snapshotText(await call('browser_snapshot'));
-        return { api, snapshot };
+      const observe = async (attempt: Attempt) => {
+        // A separate runner-side API read carries no browser-attempt marker. It
+        // cannot match a browser_network row and never substitutes for one.
+        const response = await fetch(appUrl + '/api/status');
+        const directApi = { status: response.status, body: await response.json() as unknown };
+        await call('browser_open', { url: appUrl + '/?attempt=' + attempt });
+        // Synchronize on an attempt-specific completion, not a rendering delay.
+        let snapshot = '';
+        await expect.poll(async () => {
+          snapshot = childText(await call('browser_snapshot'));
+          return snapshot;
+        }, { timeout: 8_000 }).toContain('Probe finished: ' + attempt);
+        const network = childText(await call('browser_network'));
+        const consoleText = childText(await call('browser_console'));
+        return { directApi, snapshot, probe: readProbe(appUrl, attempt, snapshot, network, consoleText) };
       };
       const source = await call('file_read', { path: SOURCE });
       expect(JSON.stringify(source)).toContain('BROKEN');
       // Required mode must fail closed, not skip or fall back to a host browser.
       expect(existsSync(runtime.chromiumExecutablePath), `Install exact child Chromium: ${runtime.chromiumExecutablePath}`).toBe(true);
-      const before = await observe();
-      expect(before.api).toEqual({ state: 'BROKEN' });
-      expect(observedState(before.snapshot)).toBe('BROKEN');
-      expect(() => assertHealthy(before.api, before.snapshot)).toThrow();
+      const before = await observe('before');
+      const redApp = assertAppState(before.directApi, before.snapshot, 'BROKEN');
+      expect(before.probe).toMatchObject({ dom: 'READY', statuses: ['500'], messages: ['ERROR:BROKEN'] });
+      expect(() => assertHealthy(before.probe)).toThrow();
       await call('file_write', { path: SOURCE, content: JSON.stringify({ state: 'READY' }) });
       expect(JSON.parse(readFileSync(join(root, SOURCE), 'utf8'))).toEqual({ state: 'READY' });
-      const after = await observe();
-      assertHealthy(after.api, after.snapshot);
+      const after = await observe('after');
+      const greenApp = assertAppState(after.directApi, after.snapshot, 'READY');
+      assertHealthy(after.probe);
 
       const snapshots: Array<{ label: string; id: string; sha256: string; width: number; height: number }> = [];
       const capture = async (label: string, args: Record<string, unknown>, size: { width: number; height: number }) => {
@@ -210,15 +289,16 @@ describe.skipIf(!REQUIRED)('Golden A native pinned child browser / authenticated
       };
       const applyRepairNote = async (snapshot: string, note: string) => {
         await call('browser_type', { element: 'Repair note', ref: snapshotRef(snapshot, 'textbox', 'Repair note'), text: note });
-        const typed = snapshotText(await call('browser_snapshot'));
+        const typed = childText(await call('browser_snapshot'));
         await call('browser_click', { element: 'Apply repair note', ref: snapshotRef(typed, 'button', 'Apply repair note') });
-        const result = snapshotText(await call('browser_snapshot'));
+        const result = childText(await call('browser_snapshot'));
         expect(result).toContain(`Applied: ${note}; Button bounds:`);
         return result;
       };
       await call('browser_set_viewport', DESKTOP);
-      const desktop = await observe();
-      assertHealthy(desktop.api, desktop.snapshot);
+      const desktop = await observe('desktop');
+      assertAppState(desktop.directApi, desktop.snapshot, 'READY');
+      assertHealthy(desktop.probe);
       const clicked = await applyRepairNote(desktop.snapshot, 'verified');
       // Playwright encloses the exact document rectangle in integer pixels.
       // A fractional origin can produce a 121x41 crop for a 120x40 button.
@@ -235,8 +315,9 @@ describe.skipIf(!REQUIRED)('Golden A native pinned child browser / authenticated
         estimatedMinimumPeakBytes: DESKTOP.width * DESKTOP.height * 64 + DESKTOP.height * 4 }));
       await capture('desktop', {}, DESKTOP);
       await call('browser_set_viewport', MOBILE);
-      const mobile = await observe();
-      assertHealthy(mobile.api, mobile.snapshot);
+      const mobile = await observe('mobile');
+      assertAppState(mobile.directApi, mobile.snapshot, 'READY');
+      assertHealthy(mobile.probe);
       expect(mobile.snapshot).not.toContain('verified');
       await applyRepairNote(mobile.snapshot, 'mobile-verified');
       await capture('mobile', {}, MOBILE);
@@ -244,7 +325,8 @@ describe.skipIf(!REQUIRED)('Golden A native pinned child browser / authenticated
       expect(launch).toMatchObject({ state: 'ready', launch: { source: 'package-local', packageVersion: runtime.mcpVersion } });
       await call('browser_close');
       console.log(JSON.stringify({ evidence: 'native-child-sdk-fixture-not-external-chat', mcpVersion: runtime.mcpVersion,
-        playwrightVersion: runtime.playwrightVersion, source: SOURCE, red: observedState(before.snapshot), green: observedState(after.snapshot), buttonBounds, snapshots }));
+        playwrightVersion: runtime.playwrightVersion, source: SOURCE, red: { app: redApp, browser: before.probe },
+        green: { app: greenApp, browser: after.probe }, buttonBounds, snapshots }));
     } finally {
       try {
         await client?.close();
