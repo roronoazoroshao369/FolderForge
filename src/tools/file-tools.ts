@@ -314,9 +314,20 @@ async function managedFileCopy(args: Record<string, unknown>, ctx: ToolContext):
   let mutationStarted = false;
   try {
     try {
+      const [sourcePath, destinationPath] = paths();
+      const directoryHandle = open();
+      const copiedDirectory = await directoryHandle.copyDirectoryTree(
+        sourcePath,
+        destinationPath,
+        (path) => { ctx.container.policy.path.resolveSafe(path, ctx.projectRoot); },
+        revalidate,
+        () => { mutationStarted = true; },
+      );
+      if (copiedDirectory) {
+        return { ok: true, data: { copied: true, directory: true, from, to } };
+      }
       const sourceHandle = open();
       const destinationHandle = open();
-      const [sourcePath, destinationPath] = paths();
       const source = sourceHandle.prepareRegularCopySource(sourcePath);
       const destination = destinationHandle.prepareRegularCopyDestination(destinationPath, args.overwrite === true);
       await revalidate();
@@ -598,7 +609,7 @@ export function fileTools(): ToolDefinition[] {
         properties: {
           from: { type: 'string', description: 'Source path.' },
           to: { type: 'string', description: 'Destination path.' },
-          overwrite: { type: 'boolean', description: 'Allow replacing an existing destination.' },
+          overwrite: { type: 'boolean', description: 'Allow replacing an existing destination on supported workspaces.' },
         },
         required: ['from', 'to'],
       },
@@ -627,8 +638,10 @@ export function fileTools(): ToolDefinition[] {
       name: 'file_copy',
       description:
         'Copy a file or directory within the workspace. Directories are copied ' +
-        'recursively in legacy mode. Managed Linux descriptor-backed copy supports regular files ' +
-        'with existing parent directories only. Refuses to overwrite unless overwrite=true.',
+        'recursively in legacy mode. Managed Linux x64/arm64 descriptor-backed copy supports ' +
+        'regular files and safe directory trees with existing parents; a managed directory ' +
+        'destination must be new. Unsupported managed platforms fail closed. Regular-file ' +
+        'overwrite requires overwrite=true.',
       group: 'file',
       mutates: true,
       inputSchema: {
@@ -636,12 +649,19 @@ export function fileTools(): ToolDefinition[] {
         properties: {
           from: { type: 'string', description: 'Source path.' },
           to: { type: 'string', description: 'Destination path.' },
-          overwrite: { type: 'boolean', description: 'Allow replacing an existing destination.' },
+          overwrite: { type: 'boolean', description: 'Allow replacing an existing destination where supported; managed directory copies require a new destination directory.' },
         },
         required: ['from', 'to'],
       },
       handler: async (args, ctx) => {
-        if (ctx.control?.workspaceAttachment && supportsWorkspaceRootHandlePlatform()) {
+        if (ctx.control?.workspaceAttachment) {
+          if (!supportsWorkspaceRootHandlePlatform()) {
+            return {
+              ok: false,
+              error: 'WORKSPACE_ROOT_COPY_UNSUPPORTED_PLATFORM: Managed file_copy requires Linux x64 or arm64.',
+              execution: 'not_started',
+            };
+          }
           return managedFileCopy(args, ctx);
         }
         const fromAbs = ctx.container.policy.path.resolveSafe(String(args.from), ctx.projectRoot);
