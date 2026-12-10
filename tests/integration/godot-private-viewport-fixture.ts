@@ -68,6 +68,7 @@ export function privateDisplayEnv(root: string): NodeJS.ProcessEnv {
 
 const FAILURE_REASONS = {
   timeout: 'Timed out waiting for private Xvfb/Godot fixture',
+  'stderr-limit': 'Private viewport fixture exceeded its expected stderr bound',
   'stdout-limit': 'Private viewport fixture exceeded its expected stdout bound',
   'process-exit': 'Private viewport fixture exited unsuccessfully',
   'signal-error': 'Failed to signal the private viewport fixture',
@@ -76,7 +77,7 @@ const FAILURE_REASONS = {
 type FixtureFailure = keyof typeof FAILURE_REASONS;
 
 // Keep the wrapper alive long enough to run its normal Xvfb cleanup trap.
-export function fixtureShutdown(signalGroup: (signal: 'SIGTERM' | 'SIGKILL') => void, fail: (why: FixtureFailure) => void) {
+export function fixtureShutdown(signalGroup: (signal: 'SIGTERM' | 'SIGKILL') => void, fail: (why: FixtureFailure) => void, deadlineMs = 30_000) {
   let stopping = false, finished = false;
   let grace: ReturnType<typeof setTimeout> | undefined;
   const stop = (why: FixtureFailure) => {
@@ -87,7 +88,7 @@ export function fixtureShutdown(signalGroup: (signal: 'SIGTERM' | 'SIGKILL') => 
     grace = setTimeout(() => { if (!finished) signalGroup('SIGKILL'); }, 2_000);
     signalGroup('SIGTERM');
   };
-  const deadline = setTimeout(() => stop('timeout'), 30_000);
+  const deadline = setTimeout(() => stop('timeout'), deadlineMs);
   return {
     stop, finish() {
       finished = true;
@@ -111,7 +112,7 @@ const ENGINE_SIGNALS: ReadonlyArray<readonly [string, RegExp]> = [
   ['final-capture-input', /^Final capture or named input release failed$/],
 ];
 
-export function fixtureFailure(reason: FixtureFailure, stdout: string, stderr: string): Error {
+function fixtureDiagnostics(stdout: string, stderr: string) {
   let stage = 'before-driver-ready', location = 'none';
   const events = new Set<string>();
   for (const [value, isStdout] of [[stdout, true], [stderr, false]] as const) {
@@ -126,18 +127,38 @@ export function fixtureFailure(reason: FixtureFailure, stdout: string, stderr: s
       if (trace) location = trace[1]!;
     }
   }
-  return new Error(FAILURE_REASONS[reason] + '; stage=' + stage + '; events=' + ([...events].join(',') || 'none') + '; location=' + location);
+  return { stage, events: [...events], location };
+}
+
+export function fixtureFailure(reason: FixtureFailure, stdout: string, stderr: string): Error {
+  const { stage, events, location } = fixtureDiagnostics(stdout, stderr);
+  return new Error(FAILURE_REASONS[reason] + '; stage=' + stage + '; events=' + (events.join(',') || 'none') + '; location=' + location);
+}
+
+const SCRIPTS = ['fixture_bridge.gd', 'fixture_driver.gd', 'move_tile.gd'] as const;
+type CheckScript = (typeof SCRIPTS)[number];
+
+export function parserFailure(script: CheckScript, reason: FixtureFailure | undefined, stdout: string, stderr: string): Error | undefined {
+  const { events, location } = fixtureDiagnostics(stdout, stderr);
+  const scriptEvents = events.filter(event => event.startsWith('script-'));
+  if (!reason && !scriptEvents.length) return;
+  return new Error('Private fixture script check failed; phase=check:' + script + '; reason=' + (reason ?? 'engine-diagnostic') +
+    '; events=' + (scriptEvents.join(',') || 'none') + '; location=' + location);
 }
 
 async function captureWithXvfb(godot: string, project: string, root: string): Promise<string> {
   const authority = join(root, 'authority');
   writeFileSync(authority, '', { mode: 0o600, flag: 'wx' });
+  return runPrivateChild(XVFB_RUN, [
+    '-a', '-f', authority, '-s', '-screen 0 640x480x24 -nolisten tcp',
+    godot, '--path', project, '--display-driver', 'x11', '--rendering-method', 'gl_compatibility',
+    '--audio-driver', 'Dummy', '--max-fps', '60',
+  ], project, root);
+}
+
+async function runPrivateChild(bin: string, argv: string[], project: string, root: string, script?: CheckScript): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(XVFB_RUN, [
-      '-a', '-f', authority, '-s', '-screen 0 640x480x24 -nolisten tcp',
-      godot, '--path', project, '--display-driver', 'x11', '--rendering-method', 'gl_compatibility',
-      '--audio-driver', 'Dummy', '--max-fps', '60',
-    ], { cwd: project, env: privateDisplayEnv(root), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(bin, argv, { cwd: project, env: privateDisplayEnv(root), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '', failure: FixtureFailure | undefined;
     const shutdown = fixtureShutdown(signal => {
       if (!child.pid) return;
@@ -145,27 +166,38 @@ async function captureWithXvfb(godot: string, project: string, root: string): Pr
       try { process.kill(-child.pid, signal); } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'ESRCH') failure ??= 'signal-error';
       }
-    }, why => { failure = why; });
+    }, why => { failure = why; }, script ? 5_000 : 30_000);
     child.stdout.on('data', (buf: Buffer) => {
       if (out.length + buf.length <= 128 * 1024) out += buf.toString();
       else shutdown.stop('stdout-limit');
     });
-    child.stderr.on('data', (buf: Buffer) => { err = (err + buf.toString()).slice(-2048); });
-    child.once('error', () => { shutdown.finish(); reject(fixtureFailure('spawn-error', out, err)); });
-    child.once('close', code => {
-      shutdown.finish();
-      if (failure || code !== 0) reject(fixtureFailure(failure ?? 'process-exit', out, err));
-      else resolve(out);
+    child.stderr.on('data', (buf: Buffer) => {
+      if (!script) err = (err + buf.toString()).slice(-2048);
+      else if (err.length + buf.length <= 128 * 1024) err += buf.toString();
+      else shutdown.stop('stderr-limit');
     });
+    const finish = (reason?: FixtureFailure) => {
+      shutdown.finish();
+      const error = script ? parserFailure(script, reason, out, err) : reason && fixtureFailure(reason, out, err);
+      if (error) reject(error);
+      else resolve(out);
+    };
+    child.once('error', () => finish('spawn-error'));
+    child.once('close', code => finish(failure ?? (code === 0 ? undefined : 'process-exit')));
   });
 }
 
-export async function capturePrivateTileFrames(binary: string | undefined): Promise<[Buffer, Buffer]> {
+async function checkScripts(godot: string, project: string, root: string, run = runPrivateChild): Promise<void> {
+  for (const script of SCRIPTS) {
+    await run(godot, ['--headless', '--path', project, '--check-only', '--script', 'res://' + script], project, root, script);
+  }
+}
+
+async function withTileProject<T>(binary: string | undefined, run: (godot: string, project: string, root: string) => Promise<T>): Promise<T> {
   if (process.platform !== 'linux' || !binary || !isAbsolute(binary)) {
     throw new Error('Native tile fixture requires Linux and FOLDERFORGE_TEST_GODOT pointing to an absolute Godot 4.7.2 executable');
   }
   const godot = executable(binary);
-  for (const bin of [XVFB_RUN, '/usr/bin/Xvfb', '/usr/bin/xauth']) executable(bin);
   const root = mkdtempSync(join(tmpdir(), 'ff-private-godot-tile-'));
   try {
     const project = join(root, 'project');
@@ -178,6 +210,22 @@ export async function capturePrivateTileFrames(binary: string | undefined): Prom
     copyFileSync(new URL('../../addons/folderforge_bridge/runtime_bridge.gd', import.meta.url), join(project, 'fixture_bridge.gd'));
     writeFileSync(join(project, 'fixture_driver.gd'), DRIVER);
     appendFileSync(join(project, 'project.godot'), '\n[autoload]\nFixtureViewportDriver="*res://fixture_driver.gd"\n');
+    return await run(godot, project, root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// A parser-only verdict: no Xvfb prerequisites, driver execution or PNG claims.
+export function checkPrivateTileScripts(binary: string | undefined, run = runPrivateChild): Promise<void> {
+  return withTileProject(binary, (godot, project, root) => checkScripts(godot, project, root, run));
+}
+
+export async function capturePrivateTileFrames(binary: string | undefined): Promise<[Buffer, Buffer]> {
+  return withTileProject(binary, async (godot, project, root) => {
+    // Check the exact sources in this project before starting its graphical phase.
+    await checkScripts(godot, project, root);
+    for (const bin of [XVFB_RUN, '/usr/bin/Xvfb', '/usr/bin/xauth']) executable(bin);
     const output = await captureWithXvfb(godot, project, root);
     const rows = output.split(/\r?\n/).filter(row => row.startsWith(PREFIX));
     if (rows.length !== 1) throw new Error('Expected exactly one native tile frame pair');
@@ -189,7 +237,5 @@ export async function capturePrivateTileFrames(binary: string | undefined): Prom
       throw new Error('Native viewport did not return both PNGs');
     }
     return [Buffer.from(pair.before, 'base64'), Buffer.from(pair.after, 'base64')];
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  });
 }

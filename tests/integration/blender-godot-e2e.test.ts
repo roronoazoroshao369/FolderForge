@@ -1,6 +1,8 @@
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import { describe, expect, it, vi } from 'vitest';
-import { capturePrivateTileFrames, fixtureFailure, fixtureShutdown, privateDisplayEnv } from './godot-private-viewport-fixture.js';
+import { capturePrivateTileFrames, checkPrivateTileScripts, fixtureFailure, fixtureShutdown, parserFailure, privateDisplayEnv } from './godot-private-viewport-fixture.js';
 
 // Shared UA-021 pixel oracle. The default suite uses only synthetic frames;
 // the separate native test is opt-in and requires its own virtual X server.
@@ -142,18 +144,78 @@ describe('UA-021 private viewport guards', () => {
     } finally { shutdown.finish(); vi.useRealTimers(); }
   });
 
+  it.skipIf(process.platform !== 'linux')('checks the copied scripts and generated driver in order without running the project', async () => {
+    const scripts = ['fixture_bridge.gd', 'fixture_driver.gd', 'move_tile.gd'];
+    const checked: string[] = [];
+    let scratch = '';
+    // process.execPath is only a stand-in for executable validation; the injected runner never spawns it.
+    await checkPrivateTileScripts(process.execPath, async (bin, argv, project, root, script) => {
+      expect(bin).toBe(realpathSync(process.execPath));
+      expect(project).toBe(join(root, 'project'));
+      scratch ||= root;
+      expect(root).toBe(scratch);
+      const name = scripts[checked.length]!;
+      expect(script).toBe(name);
+      expect(argv).toEqual(['--headless', '--path', project, '--check-only', '--script', 'res://' + name]);
+      if (name === 'fixture_driver.gd') {
+        expect(readFileSync(join(project, name), 'utf8')).toMatch(/^extends "res:\/\/fixture_bridge\.gd"/);
+      } else {
+        const source = name === 'fixture_bridge.gd' ? '../../addons/folderforge_bridge/runtime_bridge.gd'
+          : '../fixtures/godot-viewport-golden/move_tile.gd';
+        expect(readFileSync(join(project, name)).equals(readFileSync(new URL(source, import.meta.url)))).toBe(true);
+      }
+      checked.push(name);
+      return '';
+    });
+    expect(checked).toEqual(scripts);
+    expect(existsSync(scratch)).toBe(false);
+  });
+
+  it.skipIf(process.platform !== 'linux')('stops and cleans the project on the first failed script check', async () => {
+    let scratch = '';
+    const run = vi.fn(async (_bin: string, _argv: string[], _project: string, root: string) => {
+      scratch = root;
+      throw new Error('mock parser failure');
+    });
+    await expect(checkPrivateTileScripts(process.execPath, run)).rejects.toThrow('mock parser failure');
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(existsSync(scratch)).toBe(false);
+  });
+
+  it('reports parser phase and allowlisted diagnostics, not stdout, tokens or file-system paths', () => {
+    const stderr = ['SCRIPT ERROR: Parse Error: hidden-text', '   at: GDScript::reload (res://fixture_bridge.gd:27)',
+      '   at: private (res://not_allowed.gd:18)', '   at: private (/tmp/secret.gd:99)'].join('\n');
+    const stdout = 'FF_TILE_PNGS:private-bytes\nFF_TILE_STAGE:capturing-before';
+    expect(parserFailure('fixture_bridge.gd', 'process-exit', stdout, stderr)?.message).toBe(
+      'Private fixture script check failed; phase=check:fixture_bridge.gd; reason=process-exit; events=script-parse; location=res://fixture_bridge.gd:27',
+    );
+    expect(parserFailure('fixture_driver.gd', undefined, stdout, 'SCRIPT ERROR: Compile Error: hidden')?.message).toBe(
+      'Private fixture script check failed; phase=check:fixture_driver.gd; reason=engine-diagnostic; events=script-compile; location=none',
+    );
+    expect(parserFailure('move_tile.gd', 'timeout', '', '')?.message).toBe(
+      'Private fixture script check failed; phase=check:move_tile.gd; reason=timeout; events=none; location=none',
+    );
+    expect(parserFailure('fixture_driver.gd', undefined, stdout, '')).toBeUndefined();
+  });
+
   it('refuses an unspecified native binary before attempting to start any program', async () => {
     await expect(capturePrivateTileFrames(undefined)).rejects.toThrow('FOLDERFORGE_TEST_GODOT');
   });
 });
 
+// Parser-only takes precedence when selected and cannot exercise pixels.
+const parseOnly = process.env.FF_GODOT_VIEWPORT_PARSE_ONLY === '1';
+it.skipIf(!parseOnly)('checks the three disposable Godot 4.7.2 scripts without running the viewport', async () => {
+  await checkPrivateTileScripts(process.env.FOLDERFORGE_TEST_GODOT);
+}, 20_000);
+
 // No ambient desktop, SDK/transport receipt, Blender import, or export claim.
 // Provision Linux with xvfb-run, Xvfb, xauth, software GL and Godot 4.7.2.
 // Set FF_GODOT_VIEWPORT_GOLDEN=1 and FOLDERFORGE_TEST_GODOT=/absolute/path/to/godot.
-it.skipIf(process.env.FF_GODOT_VIEWPORT_GOLDEN !== '1')(
+it.skipIf(parseOnly || process.env.FF_GODOT_VIEWPORT_GOLDEN !== '1')(
   'checks actual game viewport pixels before and after the named input on private Xvfb',
   async () => {
     const [before, after] = await capturePrivateTileFrames(process.env.FOLDERFORGE_TEST_GODOT);
     assertTileMovedRight(before, after);
-  }, 45_000,
+  }, 50_000, // Three 5s script checks, then the unchanged 30s viewport deadline and 2s cleanup grace.
 );
