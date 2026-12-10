@@ -35,9 +35,22 @@ export function simpleDiff(before: string, after: string, label = 'file'): strin
   while (i < n) lines.push(`- ${a[i++]}`);
   while (j < m) lines.push(`+ ${b[j++]}`);
 
-  // Trim very large diffs.
-  if (lines.length > 400) {
-    return lines.slice(0, 400).join('\n') + `\n... (${lines.length - 400} more lines)`;
+  // Keep the existing leading preview unless it would show no edit at all.
+  const limit = 400;
+  if (lines.length > limit) {
+    const firstEdit = lines.findIndex((line, index) => index >= 2 && !line.startsWith('  '));
+    let end = limit;
+    let preview: string[];
+    if (firstEdit >= limit) {
+      const start = firstEdit - 3; // retain context immediately before the edit
+      preview = [...lines.slice(0, 2), `... (${start - 2} earlier lines omitted)`];
+      end = Math.min(lines.length, start + limit - preview.length);
+      preview.push(...lines.slice(start, end));
+    } else {
+      preview = lines.slice(0, end);
+    }
+    if (end < lines.length) preview.push(`... (${lines.length - end} more lines)`);
+    return preview.join('\n');
   }
   return lines.join('\n');
 }
