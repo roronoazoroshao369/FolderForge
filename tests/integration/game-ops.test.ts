@@ -1402,6 +1402,64 @@ describe('game tools integration (Godot Step 5c - project mgmt + CLI tier)', () 
     expect(removed.op).toBe('remove');
   });
 
+  it('round-trips a multiline input action without touching neighboring settings', async () => {
+    const original = 'config_version=5\n[autoload]\nJump="*res://jump.gd"\n\n[input]\nDash={"deadzone": 0.5, "events": []}\n\n[rendering]\nrenderer/rendering_method="gl_compatibility"\n';
+    writeFileSync(join(ws, 'project.godot'), original);
+    const { registry } = setup(ws, 'danger');
+    const read = async () => data<{ raw: string }>(await registry.call('game_read_project_settings', {})).raw;
+    data(await registry.call('game_manage_input_map', { op: 'add', action: 'Jump', keys: ['space'] }));
+    expect(await read()).toContain('Jump={\n"deadzone": 0.5,\n"events": [Object(');
+    data(await registry.call('game_manage_input_map', { op: 'remove', action: 'Jump' }));
+    expect(await read()).toBe(original);
+    data(await registry.call('game_manage_input_map', { op: 'remove', action: 'Jump' }));
+    expect(await read()).toBe(original);
+  });
+
+  it.each([
+    ['[input] ; controls', '[rendering]'],
+    ['[input]', '[rendering] ; display settings'],
+  ])('inserts an input action only between %s and %s', async (inputHeader, nextHeader) => {
+    const input = `config_version=5\n${inputHeader}\nDash={"deadzone": 0.5, "events": []}\n`;
+    const neighbor = `\n${nextHeader}\nJump="unchanged"\n`;
+    writeFileSync(join(ws, 'project.godot'), input + neighbor);
+    const { registry } = setup(ws, 'danger');
+    const read = async () => data<{ raw: string }>(await registry.call('game_read_project_settings', {})).raw;
+    data(await registry.call('game_manage_input_map', { op: 'add', action: 'Jump', keys: [] }));
+    expect(await read()).toBe(input + 'Jump={\n"deadzone": 0.5,\n"events": []\n}\n' + neighbor);
+    data(await registry.call('game_manage_input_map', { op: 'remove', action: 'Jump' }));
+    expect(await read()).toBe(input + neighbor);
+  });
+
+  it('removes the complete input dictionary written by older versions', async () => {
+    const header = 'config_version=5\r\n[input]\r\n';
+    const next = 'Dash={"deadzone": 0.5, "events": []}\r\n';
+    const legacy = 'Jump="{\n"deadzone": 0.5,\n"events": [Object(InputEventKey,"keycode":"space")]\n}"\r\n';
+    writeFileSync(join(ws, 'project.godot'), header + legacy + next);
+    const { registry } = setup(ws, 'danger');
+    data(await registry.call('game_manage_input_map', { op: 'remove', action: 'Jump' }));
+    expect(data<{ raw: string }>(await registry.call('game_read_project_settings', {})).raw).toBe(header + next);
+  });
+
+  it('replaces a complete input dictionary without duplicating its body', async () => {
+    const header = 'config_version=5\n[input]\n';
+    const next = '\nDash={"deadzone": 0.5, "events": []}\n';
+    const old = 'Jump={\n"deadzone": 0.25,\n"events": [Object(InputEventAction,"action": &"ui_{select}")]\n}';
+    writeFileSync(join(ws, 'project.godot'), header + old + next);
+    const { registry } = setup(ws, 'danger');
+    data(await registry.call('game_manage_input_map', { op: 'add', action: 'Jump', keys: [] }));
+    expect(data<{ raw: string }>(await registry.call('game_read_project_settings', {})).raw)
+      .toBe(header + 'Jump={\n"deadzone": 0.5,\n"events": []\n}' + next);
+  });
+
+  it('keeps an unfinished input action and its neighbors intact', async () => {
+    const original = 'config_version=5\n[input]\nJump={\n"deadzone": 0.5,\n"events": []\nDash={"events": []}\n[rendering]\nrenderer/rendering_method="gl_compatibility"\n';
+    writeFileSync(join(ws, 'project.godot'), original);
+    const { registry } = setup(ws, 'danger');
+    const result = await registry.call('game_manage_input_map', { op: 'remove', action: 'Jump' });
+    expect(result.ok).toBe(false);
+    expect(data<{ raw: string }>(await registry.call('game_read_project_settings', {})).raw).toBe(original);
+  });
+
   it('writes an export preset to export_presets.cfg', async () => {
     const { registry } = setup(ws, 'danger');
     data(
