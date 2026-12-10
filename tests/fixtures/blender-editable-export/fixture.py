@@ -41,6 +41,51 @@ def mesh_and_shader():
     return obj, material, shaders[0]
 
 
+# Keys are face corners in world XY: low/low, high/low, low/high, high/high.
+# Neither the Blender loop indices nor a UV layer name need to survive glTF.
+ORIGINAL_TOP = ((0.125, 0.25), (0.75, 0.125), (0.25, 0.875), (0.875, 0.75))
+REVISED_TOP = ((0.3125, 0.1875), (0.9375, 0.3125), (0.0625, 0.6875), (0.6875, 0.9375))
+FIXED_BOTTOM = ((0, 0), (1, 0), (0, 1), (1, 1))
+
+
+def face_uvs(obj, top, assign=None):
+    mesh = obj.data
+    if len(mesh.uv_layers) != 1 or not mesh.uv_layers.active:
+        raise RuntimeError("Expected one editable UV layer")
+    layer = mesh.uv_layers.active
+    coords = [obj.matrix_world @ vertex.co for vertex in mesh.vertices]
+    bounds = [(min(p[i] for p in coords), max(p[i] for p in coords)) for i in range(3)]
+    z = bounds[2][1 if top else 0]
+    corners = {}
+    for face in mesh.polygons:
+        if not all(abs(coords[i].z - z) < 1e-5 for i in face.vertices):
+            continue
+        for index in face.loop_indices:
+            point = coords[mesh.loops[index].vertex_index]
+            xy = []
+            for axis in (0, 1):
+                low, high = bounds[axis]
+                if abs(point[axis] - low) < 1e-5:
+                    xy.append(0)
+                elif abs(point[axis] - high) < 1e-5:
+                    xy.append(1)
+                else:
+                    break  # Ignore an interior vertex introduced by triangulation.
+            if len(xy) != 2:
+                continue
+            corner = xy[0] + 2 * xy[1]
+            data = layer.uv[index]
+            if assign is not None:
+                data.vector = assign[corner]
+            value = tuple(data.vector)
+            if corner in corners and any(abs(a - b) > 1e-5 for a, b in zip(value, corners[corner])):
+                raise RuntimeError("Inconsistent UV on a repeated triangle corner")
+            corners[corner] = value
+    if len(corners) != 4:
+        raise RuntimeError("Missing UV corners on the chosen face")
+    return [corners[i] for i in range(4)]
+
+
 def observation():
     obj, material, shader = mesh_and_shader()
     bpy.context.view_layer.update()
@@ -49,6 +94,7 @@ def observation():
         "object": obj.name, "material": material.name,
         "extents": [max(v[i] for v in vertices) - min(v[i] for v in vertices) for i in range(3)],
         "rgb": list(shader.inputs["Base Color"].default_value)[:3],
+        "uv": {"top": face_uvs(obj, True), "bottom": face_uvs(obj, False)},
     }
 
 
@@ -81,9 +127,11 @@ def create():
     if any(ROOT.iterdir()):
         raise RuntimeError("Expected a new empty art directory")
     finished(bpy.ops.wm.read_factory_settings(use_empty=True))
-    finished(bpy.ops.mesh.primitive_cube_add(size=1))
+    finished(bpy.ops.mesh.primitive_cube_add(size=1, calc_uvs=True))
     obj = bpy.context.active_object
     obj.name = OBJECT
+    face_uvs(obj, True, ORIGINAL_TOP)
+    face_uvs(obj, False, FIXED_BOTTOM)
     material = bpy.data.materials.new(PAINT)
     material.use_nodes = True
     obj.data.materials.append(material)
@@ -114,6 +162,7 @@ def create():
     for vertex in obj.data.vertices:
         vertex.co.x *= 2  # Change persisted mesh geometry, not the object's transform.
     obj.data.update()
+    face_uvs(obj, True, REVISED_TOP)  # Leave the opposite face untouched.
     paint(shader, (0.05, 0.8, 0.05))
     finished(bpy.ops.wm.save_as_mainfile(filepath=path("revised.blend")))
     return prior

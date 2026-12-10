@@ -10,9 +10,10 @@ import { expect, it } from 'vitest';
 const initial = { extents: [1, 1, 1], rgb: [0.8, 0.05, 0.05] };
 const revised = { extents: [2, 1, 1], rgb: [0.05, 0.8, 0.05] };
 type Shape = typeof initial;
-type Observation = Shape & { object: string; material: string };
+type NamedShape = Shape & { object: string; material: string };
+type Observation = NamedShape & { uv: FaceUvs };
 
-function checkState(actual: Observation, wanted: Shape) {
+function checkState(actual: NamedShape, wanted: Shape) {
   assert.equal(actual.object, 'FF Block');
   assert.equal(actual.material, 'FF Paint');
   for (const [label, observed, expected] of [
@@ -33,6 +34,33 @@ it('rejects a valid stale export, and revisions with only the shape or paint cha
   expect(() => checkState(old, revised)).toThrow(/mesh extents/);
   expect(() => checkState({ ...next, extents: initial.extents }, revised)).toThrow(/mesh extents/);
   expect(() => checkState({ ...next, rgb: initial.rgb }, revised)).toThrow(/material RGB/);
+});
+
+const originalTop = [[0.125, 0.25], [0.75, 0.125], [0.25, 0.875], [0.875, 0.75]];
+const revisedTop = [[0.3125, 0.1875], [0.9375, 0.3125], [0.0625, 0.6875], [0.6875, 0.9375]];
+const fixedBottom = [[0, 0], [1, 0], [0, 1], [1, 1]];
+type FaceUvs = { top: number[][]; bottom: number[][] };
+
+function checkUvs(uv: FaceUvs, expectedTop: number[][]) {
+  for (const [face, wanted] of [['top', expectedTop], ['bottom', fixedBottom]] as const) {
+    const points = uv[face];
+    assert.ok(Array.isArray(points) && points.length === 4 && wanted.every((pair, corner) => {
+      const observed = points[corner];
+      return Array.isArray(observed) && observed.length === 2 && pair.every((value, axis) =>
+        Number.isFinite(observed[axis]) && Math.abs(observed[axis]! - value) < 0.00001);
+    }), face + ' UV corners');
+  }
+}
+
+it('rejects stale UVs, swapped corners and a changed control face without consulting paint or extents', () => {
+  const before = { top: originalTop, bottom: fixedBottom };
+  const after = { top: revisedTop, bottom: fixedBottom };
+  checkUvs(before, originalTop);
+  checkUvs(after, revisedTop);
+  expect(() => checkUvs(before, revisedTop)).toThrow(/top UV/);
+  const swapped = [revisedTop[1]!, revisedTop[0]!, ...revisedTop.slice(2)];
+  expect(() => checkUvs({ ...after, top: swapped }, revisedTop)).toThrow(/top UV/);
+  expect(() => checkUvs({ ...after, bottom: originalTop }, revisedTop)).toThrow(/bottom UV/);
 });
 
 function checkPreview(bytes: Buffer, revision: 'original' | 'revised') {
@@ -87,12 +115,20 @@ it.skipIf(!nativeRequested)('reopens the editable revision and rejects a real st
       assert.equal(rows.length, 1, phase + ': missing or ambiguous observation');
       return JSON.parse(rows[0]!.slice(prefix.length)) as Observation;
     };
-    checkState(inspect('create'), initial); // Reopened original .blend, before revising the same mesh.
-    checkState(inspect('reopen'), revised); // Fresh Blender process exports from the reopened revision.
+    const oldBlend = inspect('create'); // Reopened original .blend, before revising the same mesh.
+    checkState(oldBlend, initial);
+    checkUvs(oldBlend.uv, originalTop);
+    const newBlend = inspect('reopen'); // Fresh process exports from the reopened revision.
+    checkState(newBlend, revised);
+    checkUvs(newBlend.uv, revisedTop);
     const oldGlb = inspect('import-original');
     checkState(oldGlb, initial); // A real, importable original, not corrupt input.
     expect(() => checkState(oldGlb, revised)).toThrow(/mesh extents/);
-    checkState(inspect('import-revised'), revised);
+    checkUvs(oldGlb.uv, originalTop);
+    expect(() => checkUvs(oldGlb.uv, revisedTop)).toThrow(/top UV/); // No shape or paint inputs.
+    const newGlb = inspect('import-revised');
+    checkState(newGlb, revised);
+    checkUvs(newGlb.uv, revisedTop);
     for (const revision of ['original', 'revised'] as const) {
       checkPreview(readFileSync(join(art, revision + '.png')), revision);
     }
