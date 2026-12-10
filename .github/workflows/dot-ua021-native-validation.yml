@@ -1,0 +1,362 @@
+# Temporary branch-only validation: native tile pixels, not a live-client receipt.
+name: UA-021 private viewport validation
+
+on:
+  push:
+    branches: ['validation/dot-ua021-native-20261209']
+
+permissions:
+  contents: read
+
+jobs:
+  private-viewport:
+    name: Godot 4.7.2 private Xvfb tile motion
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install locked test dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts
+      - name: Build the Godot adapter for the SDK fixture
+        run: npm run build:adapter-godot
+      - name: Ensure disposable runner has the private-display prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -x /usr/bin/xvfb-run || ! -x /usr/bin/Xvfb || ! -x /usr/bin/xauth ]] ||
+             [[ "$(dpkg-query -W -f='${Status}' libgl1-mesa-dri 2>/dev/null || true)" != 'install ok installed' ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri
+          fi
+          test -x /usr/bin/xvfb-run && test -x /usr/bin/Xvfb && test -x /usr/bin/xauth
+      - name: Verify pinned engine and exercise the real viewport fixture
+        shell: bash
+        env:
+          FF_GODOT_VIEWPORT_GOLDEN: '1'
+          FF_GODOT_VIEWPORT_RPC: "1"
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "$RUNNER_TEMP/ua021-godot.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --retry 2 \
+            'https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip' \
+            --output "$work/godot.zip"
+          printf '%s  %s\n' 'cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4' "$work/godot.zip" | sha256sum --check
+          unzip -p "$work/godot.zip" 'Godot_v4.7.2-stable_linux.x86_64' > "$work/godot"
+          chmod 0700 "$work/godot"
+          FOLDERFORGE_TEST_GODOT="$work/godot" ./node_modules/.bin/vitest run tests/integration/blender-godot-e2e.test.ts --reporter=verbose
+
+  managed-sdk:
+    name: Same-session Godot SDK receipt (disposable private container)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.24.0'
+          package-manager-cache: false
+      - name: Run the exact managed SDK test and verify native retirement
+        # dash does not read BASH_ENV; clear the environment before either Bash starts.
+        shell: /usr/bin/dash {0}
+        env:
+          EXACT_HOST: ${{ github.event_name == 'push' && github.repository == 'roronoazoroshao/FolderForge' && github.ref == 'refs/heads/validation/dot-ua021-native-20261209' && github.workflow_ref == 'roronoazoroshao/FolderForge/.github/workflows/dot-ua021-native-validation.yml@refs/heads/validation/dot-ua021-native-20261209' && github.sha == github.event.after && github.sha == github.workflow_sha && runner.environment == 'github-hosted' && runner.os == 'Linux' && runner.arch == 'X64' }}
+          EVENT_SHA: ${{ github.sha }}
+        run: |
+          # The outer shell prints only fixed labels. Never pass untrusted tool,
+          # archive or container output into the Actions workflow command parser.
+          if /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent \
+            /bin/bash --noprofile --norc -s -- "$EXACT_HOST" "$EVENT_SHA" "$GITHUB_WORKSPACE" "$RUNNER_TEMP" >/dev/null 2>&1 <<'HOST'
+          set -euo pipefail
+          umask 077
+          [[ $1 == true && $2 =~ ^[0-9a-f]{40}$ && $3 == /* && $4 == /* ]] || exit 73
+          sha=$2
+          cd -- "$3" || exit 73
+          [[ $(git rev-parse --verify HEAD) == "$sha" ]] || exit 73
+          work=$(mktemp -d -- "$4/ua021-host.XXXXXXXX") || exit 74
+          cleanup() {
+            local cid id
+            for cid in "$work/compiler-cid" "$work/fixture-cid"; do
+              [[ -f "$cid" ]] || continue
+              id=$(cat -- "$cid")
+              if [[ "$id" =~ ^[0-9a-f]{64}$ ]]; then docker rm -f "$id" >/dev/null 2>&1 || :; fi
+            done
+            rm -rf -- "$work"
+          }
+          trap cleanup EXIT
+          trap 'exit 1' HUP INT TERM
+          export HOME="$work/host-home" TMPDIR="$work/host-tmp" DOCKER_CONFIG="$work/docker-config"
+          mkdir -m 0700 -- "$HOME" "$TMPDIR" "$DOCKER_CONFIG" "$work/source" || exit 74
+          df=tests/fixtures/ua021-managed-runtime.Dockerfile
+          git show "$sha:$df" > "$work/Dockerfile" || exit 75
+          printf '%s  %s\n' 'd9c59da802b4839d69656b3360c631408f2a15373ea4f9888dcc64a3160001b1' "$work/Dockerfile" | sha256sum --check --status || exit 75
+          # With plain Dockerfile text on stdin, Docker receives an empty build context.
+          # Inspect only BuildKit SolveStatus.vertexes metadata, never a process log.
+          # Drain privately, even on unknown/oversized data. Do not persist any build output.
+          build_phase() {
+            /usr/bin/python3 -I - 3<&0 <<'OBSERVER'
+          import json, os, re, sys
+          ca = "https://snapshot.ubuntu.com/ubuntu/20261209T000000Z/pool/main/c/ca-certificates/ca-certificates_20261130ubuntu0.24.04.1_all.deb"
+          node = "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz"
+          base = "docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486"
+          def phase(name, error):
+              step = re.sub(r"^\[(?:inputs|stage-1) [0-9]+/[0-9]+\] ", "", name, count=1)
+              if name == "[internal] load metadata for " + base or step == "FROM " + base:
+                  return 88
+              for address, dest, code in ((ca, "/ca.deb", 89), (node, "/node.tar.xz", 90)):
+                  if name == address or re.fullmatch(r"ADD (?:--checksum=sha256:[0-9a-f]{64} )?" + re.escape(address + " " + dest), step):
+                      return code
+              if re.match(r"^\[stage-1 [0-9]+/[0-9]+\] RUN ", name):
+                  # Only the pinned Dockerfile's single provisioning RUN can map a private
+                  # shell status. Ignore arbitrary text, subprocess output and other vertices.
+                  if name.startswith("[stage-1 2/2] RUN "):
+                      match = re.fullmatch(
+                          r'process "/bin/sh -c (?:[^"\\\x00-\x1f]|\\[^\x00-\x1f])*" '
+                          r'did not complete successfully: exit code: (10[1-9]|11[0-4])', error)
+                      if match:
+                          return int(match[1])
+                  return 91
+              return 76
+          seen = set()
+          usable = False
+          observer_failed = False
+          with os.fdopen(3, "rb") as stream:
+              remaining = 16 * 1024 * 1024
+              while line := stream.readline(256 * 1024):
+                  remaining -= len(line)
+                  if remaining < 0 or not line.endswith(b"\n"):
+                      observer_failed = True
+                      while stream.read(65536):
+                          pass
+                      break
+                  if not line.startswith(b'{"vertexes":'):
+                      continue
+                  try:
+                      vertices = json.loads(line)["vertexes"]
+                      if not isinstance(vertices, list):
+                          raise ValueError
+                      for v in vertices:
+                          if not isinstance(v, dict):
+                              raise ValueError
+                          if not v.get("name") or not v.get("digest"):
+                              if v.get("error"):
+                                  seen.add(76)
+                              continue
+                          if not (isinstance(v["name"], str) and
+                                  re.fullmatch(r"sha256:[0-9a-f]{64}", v["digest"])):
+                              raise ValueError
+                          usable = True
+                          if not v.get("error") or v["error"] == "context canceled":
+                              continue
+                          if not isinstance(v["error"], str):
+                              raise ValueError
+                          if not v.get("completed"):
+                              seen.add(76)
+                              continue
+                          seen.add(phase(v["name"], v["error"]))
+                  except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                      observer_failed = True
+          # Report coverage only; Docker's own exit status controls whether this is a failure.
+          if observer_failed:
+              sys.exit(94)
+          if not usable:
+              sys.exit(92)
+          if len(seen) > 1 and all(code == 91 or 101 <= code <= 114 for code in seen):
+              sys.exit(91)
+          sys.exit(seen.pop() if len(seen) == 1 and 76 not in seen else 93)
+          OBSERVER
+          }
+          # Render progress differently; solve exactly once with the same empty context.
+          build_status=(0 0)
+          DOCKER_BUILDKIT=1 docker build --progress=rawjson --platform=linux/amd64 --iidfile "$work/iid" - < "$work/Dockerfile" 2>&1 >/dev/null |
+            build_phase || build_status=("${PIPESTATUS[@]}")
+          if (( build_status[0] != 0 )); then
+            case ${build_status[1]} in
+              88|89|90|91|92|93|10[1-9]|11[0-4]) exit "${build_status[1]}" ;;
+              *) exit 94 ;;
+            esac
+          fi
+          image=$(cat -- "$work/iid") || exit 77
+          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 77
+          [[ $(docker image inspect -f '{{.Os}}/{{.Architecture}} {{.Config.User}}{{if .Config.Entrypoint}} entrypoint{{end}}{{if .Config.Volumes}} volume{{end}}' "$image") == 'linux/amd64 65532:65532' ]] || exit 77
+
+          # Stage only tracked fixture inputs, never the checkout, runner temp or owner HOME.
+          files=(package.json package-lock.json tsconfig.json vitest.ua021-managed.config.ts src
+            packages/adapter-godot/{package.json,tsconfig.json,src}
+            addons/folderforge_bridge/runtime_bridge.gd tests/fixtures/{godot-viewport-golden,run-ua021-managed-sdk-ci.sh}
+            tests/integration/{godot-managed-sdk-live.test,godot-managed-sdk-viewport-fixture,godot-managed-sdk-game-flow,godot-private-viewport-fixture}.ts)
+          git ls-tree -r "$sha" -- "${files[@]}" > "$work/source-tree" || exit 78
+          if grep -qvE '^100(644|755) blob ' "$work/source-tree"; then exit 78; else [[ $? == 1 ]] || exit 78; fi
+          git archive --format=tar "$sha" -- "${files[@]}" | tar -xf - -C "$work/source" || exit 78
+          cd -- "$work/source" || exit 78
+          nodebin=/opt/hostedtoolcache/node/22.24.0/x64/bin
+          [[ "$("$nodebin/node" --version)" == v22.24.0 ]] || exit 79
+          "$nodebin/node" --input-type=commonjs - <<'LOCK' || exit 80
+          const l = require('./package-lock.json');
+          if (l.lockfileVersion !== 3 || !Object.keys(l.packages).length) process.exit(1);
+          for (const [key, p] of Object.entries(l.packages)) {
+            if (!key) continue;
+            if (!key.startsWith('node_modules/') || p.link ||
+                !/^https:\/\/registry\.npmjs\.org\//.test(p.resolved) ||
+                !/^sha512-[A-Za-z0-9+/]{86}==$/.test(p.integrity)) process.exit(1);
+          }
+          LOCK
+          : > "$work/npm-user.conf" || exit 81
+          : > "$work/npm-global.conf" || exit 81
+          NPM_CONFIG_USERCONFIG="$work/npm-user.conf" NPM_CONFIG_GLOBALCONFIG="$work/npm-global.conf" \
+            PATH="$nodebin:/usr/bin:/bin" "$nodebin/npm" ci --ignore-scripts --no-audit --no-fund || exit 81
+          # Npm's relative .bin links must stay inside staged dependencies. No imported
+          # sockets, special files, absolute links, saved homes or host-generated Vite caches.
+          /usr/bin/python3 -I - <<'TREE' || exit 82
+          import os, pathlib, stat
+          root = pathlib.Path('node_modules').resolve(strict=True)
+          for top, dirs, files in os.walk(root, followlinks=False):
+              for name in dirs + files:
+                  p = pathlib.Path(top) / name
+                  mode = p.lstat().st_mode
+                  if stat.S_ISLNK(mode):
+                      if os.path.isabs(os.readlink(p)) or not p.resolve(strict=True).is_relative_to(root):
+                          raise SystemExit('nonlocal dependency link')
+                  elif not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                      raise SystemExit('unexpected dependency file type')
+          TREE
+          for cache in node_modules/.vite node_modules/.vite-temp; do
+            [[ ! -e "$cache" && ! -L "$cache" ]] || exit 83
+            mkdir -- "$cache" || exit 83
+          done
+          chmod -R a+rX,go-w -- "$work/source" || exit 83
+          sandbox=(--rm --platform linux/amd64 --pull=never --read-only --user 65532:65532
+            --network none --ipc=private --cgroupns=private --cap-drop ALL --security-opt=no-new-privileges
+            --pids-limit 384 --memory 3g --workdir /workspace --entrypoint /usr/bin/env
+            --mount "type=bind,src=$work/source,dst=/workspace,readonly,bind-recursive=disabled")
+          # Do not execute dependency code on the host. Capture only ordinary emitted
+          # compiler files; the native-test container then sees immutable JS and sources.
+          if ! (
+            ulimit -f 32768 || exit 1
+            docker run "${sandbox[@]}" --cidfile "$work/compiler-cid" \
+              --tmpfs /out:rw,noexec,nodev,nosuid,uid=65532,gid=65532,mode=0700,size=64m \
+              "$image" -i PATH=/usr/bin:/bin /bin/bash --noprofile --norc -c '
+                set -eu
+                "$1" node_modules/typescript/bin/tsc -p packages/adapter-godot/tsconfig.json --outDir /out/dist >/dev/null 2>&1
+                exec tar -C /out/dist -cf - .
+              ' bash "$nodebin/node" > "$work/adapter.tar"
+          ) 2>/dev/null; then exit 70; fi
+          if ! /usr/bin/python3 -I - "$work/adapter.tar" <<'ADAPTER'
+          import pathlib, re, shutil, sys, tarfile
+          dest = pathlib.Path('packages/adapter-godot/dist')
+          dest.mkdir()
+          seen = set()
+          size = 0
+          with tarfile.open(sys.argv[1], 'r:') as archive:
+              for item in archive:
+                  p = pathlib.PurePosixPath(item.name)
+                  size += item.size
+                  if (p.is_absolute() or any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', k) for k in p.parts)
+                          or p in seen or len(seen) >= 4096 or size > 32*1024*1024 or item.size < 0):
+                      raise SystemExit('invalid adapter path')
+                  seen.add(p)
+                  if item.isdir():
+                      (dest / p).mkdir(parents=True, exist_ok=True)
+                  elif item.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and item.size <= 8*1024*1024:
+                      suffix = next((s for s in ('.js', '.d.ts', '.js.map', '.d.ts.map') if p.name.endswith(s)), None)
+                      if not suffix or not (dest.parent / 'src' / p.with_name(p.name[:-len(suffix)] + '.ts')).is_file():
+                          raise SystemExit('unexpected adapter output')
+                      (dest / p).parent.mkdir(parents=True, exist_ok=True)
+                      with archive.extractfile(item) as src, (dest / p).open('xb') as out:
+                          shutil.copyfileobj(src, out)
+                  else:
+                      raise SystemExit('invalid adapter emission')
+          if not (dest / 'index.js').is_file():
+              raise SystemExit('missing adapter index')
+          ADAPTER
+          then exit 71; fi
+          chmod -R a+rX,go-w -- packages/adapter-godot/dist || exit 84
+
+          curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --retry 2 \
+            'https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip' \
+            --output "$work/godot.zip" || exit 85
+          printf '%s  %s\n' 'cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4' "$work/godot.zip" | sha256sum --check --status || exit 86
+          unzip -p "$work/godot.zip" 'Godot_v4.7.2-stable_linux.x86_64' > "$work/engine.seed" || exit 87
+          chmod 0444 "$work/engine.seed" || exit 87
+          read -r digest _ < <(sha256sum "$work/engine.seed") || exit 87
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || exit 87
+          repo=roronoazoroshao/FolderForge
+          ref=refs/heads/validation/dot-ua021-native-20261209
+          # No host network, PID/IPC namespace, devices, sockets, ports or writable
+          # host volumes. Only the private verified engine temp needs execute permission.
+          if ! docker run "${sandbox[@]}" --cidfile "$work/fixture-cid" \
+              --mount "type=bind,src=$work/engine.seed,dst=/engine.seed,readonly" \
+              --tmpfs /run/ua021:rw,exec,nodev,nosuid,uid=65532,gid=65532,mode=0700,size=768m \
+              --tmpfs /tmp:rw,noexec,nodev,nosuid,mode=1777,size=64m \
+              --tmpfs /tmp/.X11-unix:rw,noexec,nodev,nosuid,uid=0,gid=0,mode=1777,size=1m \
+              --tmpfs /workspace/node_modules/.vite:rw,noexec,nodev,nosuid,uid=65532,gid=65532,mode=0700,size=128m \
+              --tmpfs /workspace/node_modules/.vite-temp:rw,noexec,nodev,nosuid,uid=65532,gid=65532,mode=0700,size=32m \
+              "$image" -i \
+              PATH="$nodebin:/usr/bin:/bin" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=push \
+              GITHUB_REPOSITORY="$repo" GITHUB_REF="$ref" GITHUB_SHA="$sha" \
+              GITHUB_WORKFLOW_REF="$repo/.github/workflows/dot-ua021-native-validation.yml@$ref" \
+              RUNNER_ENVIRONMENT=github-hosted RUNNER_OS=Linux GITHUB_WORKSPACE=/workspace RUNNER_TEMP=/run/ua021 \
+              /bin/bash --noprofile --norc -c '
+                set -euo pipefail
+                umask 077
+                dir=$(mktemp -d -- "$RUNNER_TEMP/ua021-godot.XXXXXXXX")
+                install -m 0700 -- /engine.seed "$dir/godot"
+                printf "%s  %s\n" "$1" "$dir/godot" | sha256sum --check --status
+                exec /bin/bash --noprofile --norc tests/fixtures/run-ua021-managed-sdk-ci.sh "$dir/godot"
+              ' bash "$digest" >/dev/null 2>&1; then exit 72; fi
+          HOST
+          then
+            printf '%s\n' 'Exact managed SDK tile test passed; owned native group retirement verified.'
+          else
+            case $? in
+              70) printf '%s\n' 'Offline adapter compilation failed; no native acceptance evidence.' ;;
+              71) printf '%s\n' 'Compiled adapter validation failed; no native acceptance evidence.' ;;
+              72) printf '%s\n' 'Managed SDK fixture failed; no native acceptance evidence.' ;;
+              73) printf '%s\n' 'Host event, ref or checkout verification failed; no native acceptance evidence.' ;;
+              74) printf '%s\n' 'Private host workspace setup failed; no native acceptance evidence.' ;;
+              75) printf '%s\n' 'Pinned Dockerfile verification failed; no native acceptance evidence.' ;;
+              76) printf '%s\n' 'Pinned runtime image build failed; no native acceptance evidence.' ;;
+              77) printf '%s\n' 'Runtime image identity verification failed; no native acceptance evidence.' ;;
+              78) printf '%s\n' 'Tracked source staging failed; no native acceptance evidence.' ;;
+              79) printf '%s\n' 'Pinned host Node verification failed; no native acceptance evidence.' ;;
+              80) printf '%s\n' 'Dependency lockfile verification failed; no native acceptance evidence.' ;;
+              81) printf '%s\n' 'Locked npm installation setup or execution failed; no native acceptance evidence.' ;;
+              82) printf '%s\n' 'Installed dependency tree verification failed; no native acceptance evidence.' ;;
+              83) printf '%s\n' 'Read-only source preparation failed; no native acceptance evidence.' ;;
+              84) printf '%s\n' 'Compiled adapter permission setup failed; no native acceptance evidence.' ;;
+              85) printf '%s\n' 'Pinned engine download failed; no native acceptance evidence.' ;;
+              86) printf '%s\n' 'Engine archive checksum verification failed; no native acceptance evidence.' ;;
+              87) printf '%s\n' 'Verified engine staging failed; no native acceptance evidence.' ;;
+              88) printf '%s\n' 'Pinned Ubuntu base image resolution failed; no native acceptance evidence.' ;;
+              89) printf '%s\n' 'Pinned CA bundle build input failed; no native acceptance evidence.' ;;
+              90) printf '%s\n' 'Pinned Node archive build input failed; no native acceptance evidence.' ;;
+              91) printf '%s\n' 'Image provisioning RUN failed; no native acceptance evidence.' ;;
+              92) printf '%s\n' 'Runtime image build failed; no usable BuildKit vertices were observed; no native acceptance evidence.' ;;
+              93) printf '%s\n' 'Runtime image build failed; observed vertices did not identify a unique failed phase; no native acceptance evidence.' ;;
+              94) printf '%s\n' 'Runtime image build failed; phase observer unavailable or over limit; no native acceptance evidence.' ;;
+             101) printf '%s\n' 'Image base architecture or archive keyring check failed; no native acceptance evidence.' ;;
+             102) printf '%s\n' 'Image private provisioning workspace setup failed; no native acceptance evidence.' ;;
+             103) printf '%s\n' 'Image CA bundle preparation failed; no native acceptance evidence.' ;;
+             104) printf '%s\n' 'Image APT source or list preparation failed; no native acceptance evidence.' ;;
+             105) printf '%s\n' 'Image signed APT snapshot update failed; no native acceptance evidence.' ;;
+             106) printf '%s\n' 'Image InRelease verification failed with an expected index path unreadable; no native acceptance evidence.' ;;
+             107) printf '%s\n' 'Image InRelease verification failed with all expected index paths readable; no native acceptance evidence.' ;;
+             108) printf '%s\n' 'Image runtime package installation failed; no native acceptance evidence.' ;;
+             109) printf '%s\n' 'Image pinned Node executable staging failed; no native acceptance evidence.' ;;
+             110) printf '%s\n' 'Image pinned Node version check failed; no native acceptance evidence.' ;;
+             111) printf '%s\n' 'Image X11 prerequisite executable check failed; no native acceptance evidence.' ;;
+             112) printf '%s\n' 'Image network-check executable requirement failed; no native acceptance evidence.' ;;
+             113) printf '%s\n' 'Image archive tool removal failed; no native acceptance evidence.' ;;
+             114) printf '%s\n' 'Image package-source cleanup failed; no native acceptance evidence.' ;;
+               *) printf '%s\n' 'Managed SDK setup failed; no native acceptance evidence.' ;;
+            esac >&2
+            exit 1
+          fi

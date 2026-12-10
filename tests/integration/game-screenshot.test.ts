@@ -1,119 +1,14 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import type { Server as HttpServer } from 'node:http';
-import { createServer, type Server as TcpServer, type Socket } from 'node:net';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { PNG } from 'pngjs';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { credentialPrincipalId, withExecutionContext } from '../../src/core/principal.js';
-import type { ToolPrincipal } from '../../src/core/types.js';
-import { Container } from '../../src/runtime/container.js';
-import { defaultConfig } from '../../src/runtime/config.js';
-import { createMcpServer } from '../../src/server/mcp-server.js';
-import { startHttpTransport } from '../../src/server/transports/http.js';
-import { buildRegistry } from '../../src/tools/index.js';
-
-interface BridgeRequest {
-  id: number;
-  op: string;
-  params: Record<string, unknown>;
-}
-type BridgeResponse = { ok: true; data: unknown } | { ok: false; error: string; data?: unknown };
+import { describe, expect, it, vi } from 'vitest';
+import { withBridge } from './game-screenshot-sdk-fixture.js';
 
 const image = new PNG({ width: 2, height: 3 });
 image.data.fill(127);
 const png = PNG.sync.write(image);
 const pngBase64 = png.toString('base64');
-
-const cleanups: Array<() => Promise<void> | void> = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
-
-/**
- * Real authenticated Node MCP SDK, ToolRegistry, readonly Observe policy and
- * TCP transport. Only the unavailable native Godot process is substituted.
- * This fixture cannot certify native pixels, display or external chat-web.
- */
-async function withBridge(reply: (request: BridgeRequest, root: string) => BridgeResponse) {
-  const root = mkdtempSync(join(tmpdir(), 'ff-game-screenshot-sdk-'));
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const requests: BridgeRequest[] = [];
-  const sockets = new Set<Socket>();
-  const bridge: TcpServer = createServer((socket) => {
-    sockets.add(socket);
-    socket.on('close', () => sockets.delete(socket));
-    socket.on('error', () => socket.destroy());
-    socket.setEncoding('utf8');
-    let buffer = '';
-    socket.on('data', (chunk: string) => {
-      buffer += chunk;
-      const nl = buffer.indexOf('\n');
-      if (nl < 0) return;
-      socket.removeAllListeners('data');
-      const request = JSON.parse(buffer.slice(0, nl)) as BridgeRequest;
-      requests.push(request);
-      socket.end(JSON.stringify({ id: request.id, ...reply(request, root) }) + '\n');
-    });
-  });
-  cleanups.push(async () => {
-    for (const socket of sockets) socket.destroy();
-    if (bridge.listening) await new Promise<void>((resolve) => bridge.close(() => resolve()));
-  });
-  await new Promise<void>((resolve, reject) => {
-    bridge.once('error', reject);
-    bridge.listen(0, '127.0.0.1', resolve);
-  });
-  const bridgeAddress = bridge.address();
-  if (!bridgeAddress || typeof bridgeAddress === 'string') throw new Error('Expected TCP address');
-
-  const config = defaultConfig(root);
-  config.policy.defaultMode = 'readonly';
-  config.capsule.enforcement = 'remote';
-  config.adapters = {
-    ...config.adapters,
-    godot: { enabled: true, godotPath: 'godot', editorPort: 6550, runtimePort: bridgeAddress.port },
-  };
-  const container = new Container(config);
-  container.policy.setMode('readonly');
-  const registry = buildRegistry(container);
-  const token = 'game-screenshot-disposable-fixture';
-  let principal: ToolPrincipal | undefined;
-  const server: HttpServer = await startHttpTransport((auth) => {
-    principal = withExecutionContext(auth, root);
-    return createMcpServer(registry, { name: 'game-screenshot-sdk-fixture', version: '1', container, principal });
-  }, {
-    host: '127.0.0.1', port: 0, authMode: 'token', token,
-    workspaceBinding: { root, currentRoot: () => container.projectRoot() },
-  });
-  cleanups.push(async () => {
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-      server.closeAllConnections?.();
-    });
-  });
-  const httpAddress = server.address();
-  if (!httpAddress || typeof httpAddress === 'string') throw new Error('Expected HTTP address');
-  const client = new Client({ name: 'game-screenshot-sdk', version: '1' }, { capabilities: {} });
-  cleanups.push(() => client.close());
-  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${httpAddress.port}/mcp`), {
-    requestInit: { headers: { authorization: `Bearer ${token}` } },
-  }));
-  const screenshot = (await client.listTools()).tools.find(tool => tool.name === 'game_screenshot');
-  expect(screenshot?.annotations?.readOnlyHint).toBe(true);
-  expect(principal?.id).toBe(credentialPrincipalId(token));
-  const sessionId = principal?.sessionId;
-  if (!sessionId) throw new Error('Expected authenticated session context');
-  container.capsules.create({
-    workspaceRoot: root, principalId: credentialPrincipalId(token), sessionId,
-    profile: 'observe', grantedScopes: ['group:game', 'group:artifact', 'group:file'],
-  });
-  const call = (name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args });
-  return { call, container, registry, root, requests };
-}
 
 describe('game screenshot MCP evidence (Golden B wire fixture)', () => {
   it('delivers one validated PNG image, parent artifact metadata and exact retrieved bytes under read-only authority', async () => {
@@ -174,7 +69,7 @@ describe('game screenshot MCP evidence (Golden B wire fixture)', () => {
       const output = join(root, 'sentinel.png');
       if (request.op === 'screenshot' && request.params.path === output) writeFileSync(output, 'unexpected write');
       return { ok: true, data: { path: output, width: 2, height: 3 } };
-    });
+    }, ['group:game', 'group:artifact', 'group:file']);
     // Existing explicit-path behavior is intentionally rejected as a security
     // correction: the public LOW/read-only operation must not write that path.
     const path = join(f.root, 'sentinel.png');

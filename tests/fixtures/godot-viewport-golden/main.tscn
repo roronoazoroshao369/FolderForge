@@ -1,0 +1,20 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://move_tile.gd" id="1"]
+
+[node name="ViewportGolden" type="Node2D"]
+script = ExtResource("1")
+
+[node name="Background" type="ColorRect" parent="."]
+offset_right = 8.0
+offset_bottom = 5.0
+mouse_filter = 2
+color = Color(0.09019608, 0.19215686, 0.29411765, 1)
+
+[node name="Tile" type="ColorRect" parent="."]
+offset_left = 1.0
+offset_top = 1.0
+offset_right = 3.0
+offset_bottom = 3.0
+mouse_filter = 2
+color = Color(0.90980392, 0.65490196, 0.19215686, 1)
