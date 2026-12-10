@@ -23,6 +23,8 @@ jobs:
           package-manager-cache: false
       - name: Install locked test dependencies without lifecycle scripts
         run: npm ci --ignore-scripts
+      - name: Build the Godot adapter for the SDK fixture
+        run: npm run build:adapter-godot
       - name: Ensure disposable runner has the private-display prerequisites
         shell: bash
         run: |
