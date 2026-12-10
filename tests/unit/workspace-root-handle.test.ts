@@ -52,6 +52,38 @@ describe.skipIf(!supportsBackend)('held workspace root — genuine Linux direct 
     expect(() => handle.readDirectLeaf('safe.txt')).toThrow('WORKSPACE_ROOT_HANDLE_CLOSED');
   });
 
+  it.each(['size', 'mtimeNs', 'ctimeNs'] as const)('withholds a read when the held file’s %s changes during I/O', field => {
+    const h = fixture();
+    const content = Buffer.alloc(100_000, 'a');
+    writeFileSync(join(h.canonicalRoot, 'safe.txt'), content);
+    const handle = h.open();
+    const descriptorsBefore = readdirSync('/proc/self/fd').length;
+    const originalStat = fs.fstatSync;
+    const reads = vi.spyOn(fs, 'readSync');
+    let injected = false;
+    const stats = vi.spyOn(fs, 'fstatSync').mockImplementation((fd, options) => {
+      const stat = originalStat(fd, options);
+      // Report one changed version field only on the data FD's post-EOF stat.
+      if (!injected && stat.isFile() && options?.bigint &&
+          reads.mock.calls.at(-1)?.[0] === fd && reads.mock.results.at(-1)?.value === 0) {
+        injected = true;
+        Object.defineProperty(stat, field, { value: Reflect.get(stat, field) + 1n });
+      }
+      return stat;
+    });
+    syncBuiltinESMExports();
+    try {
+      expect(() => handle.readDirectLeaf('safe.txt')).toThrow(/^WORKSPACE_ROOT_READ_CONTEXT_CHANGED$/);
+      expect(injected).toBe(true);
+    } finally {
+      stats.mockRestore();
+      reads.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(readdirSync('/proc/self/fd').length).toBe(descriptorsBefore);
+    expect(handle.readDirectLeaf('safe.txt')).toEqual(content);
+  });
+
   it('rejects a replacement directory at the original path before opening', () => {
     const h = fixture();
     h.replace();

@@ -10,6 +10,7 @@ import type { ToolCallControl } from '../../src/core/types.js';
 import { Container } from '../../src/runtime/container.js';
 import { defaultConfig } from '../../src/runtime/config.js';
 import { buildRegistry } from '../../src/tools/index.js';
+import * as workspaceHandles from '../../src/workspace/workspace-root-handle.js';
 
 const supportsBackend = process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch);
 const roots: string[] = [];
@@ -824,6 +825,28 @@ describe.skipIf(!supportsBackend)('managed file_read_many via held workspace des
     const result = await h.readMany(['safe.txt'], async () => { h.replace(); return h.grant; });
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining('WORKSPACE_ROOT_ATTACHMENT_CHANGED') });
     expect(JSON.stringify(result)).not.toContain('sentinel');
+  });
+
+  it('reports a changed read as a per-file error and keeps the stable sibling', async () => {
+    const h = fixture();
+    const open = workspaceHandles.openWorkspaceRootHandle;
+    const spy = vi.spyOn(workspaceHandles, 'openWorkspaceRootHandle').mockImplementation((...args) => {
+      const handle = open(...args);
+      return { ...handle, readRelativeLeaf(path) {
+        if (path === 'safe.txt') throw new Error('WORKSPACE_ROOT_READ_CONTEXT_CHANGED');
+        return handle.readRelativeLeaf(path);
+      } };
+    });
+    try {
+      const result = await h.readMany(['safe.txt', 'nested/safe.txt']);
+      expect(result).toMatchObject({ ok: true, data: { files: {
+        'safe.txt': '[error: Error: WORKSPACE_ROOT_READ_CONTEXT_CHANGED]',
+        'nested/safe.txt': 'nested content',
+      } } });
+      expect(JSON.stringify(result)).not.toContain('authoritative sentinel');
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('withholds every prior result if authority is revoked at the post-read broker check', async () => {
