@@ -126,6 +126,35 @@ describe('AI coding runtime tools', () => {
     expect(results[0]?.relatedTests).toContain('tests/invoice.test.ts');
   });
 
+  it('distinguishes unchanged large text from an equally sized edit in patch previews', async () => {
+    const { registry } = registryFor(root);
+    const path = 'large.txt';
+    const before = 'line\n'.repeat(1200) + 'old';
+    writeFileSync(join(root, path), before);
+    const bytes = Buffer.byteLength(before);
+    const summary = [
+      `--- ${path} (before)`,
+      `+++ ${path} (after)`,
+      '@@ large-file summary @@',
+      `before: ${bytes} bytes / 1201 lines`,
+      `after: ${bytes} bytes / 1201 lines`,
+      'Detailed line diff omitted to keep the transaction preview bounded.',
+    ].join('\n');
+
+    for (const [newText, diff] of [
+      ['new', summary],
+      ['old', `--- ${path}\n(no changes)`],
+    ] as const) {
+      const preview = await registry.call('patch_transaction', {
+        action: 'preview', operations: [{ path, oldText: 'old', newText }],
+      });
+      expect(preview.ok).toBe(true);
+      expect(preview.data).toMatchObject({ state: 'previewed', files: [{ path, diff }] });
+      expect(preview.content).toMatchObject([{ kind: 'resource', mimeType: 'text/x-diff', text: diff }]);
+      expect(readFileSync(join(root, path), 'utf8')).toBe(before);
+    }
+  });
+
   it('previews, applies, and safely rolls back a patch transaction', async () => {
     const { registry } = registryFor(root);
     const preview = await registry.call('patch_transaction', {
