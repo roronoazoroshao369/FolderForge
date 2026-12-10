@@ -24,6 +24,17 @@ describe('workflow expectations on recorded tool data', () => {
     }
   });
 
+  it.each(['', '..'])('checks whole-envelope path %j only against complete values', path => {
+    const result = checkWorkflowExpectation({ path, equals: large }, large);
+    expect(result).toEqual({ passed: false, reason: expect.stringMatching(/unverifiable.*truncated/i) });
+    // The envelope itself remains present even when some of its contents are missing.
+    expect(checkWorkflowExpectation({ path, exists: true }, large)).toEqual({ passed: true });
+    expect(checkWorkflowExpectation({ path, exists: false }, large).passed).toBe(false);
+    const complete = record({ truncated: true, count: 0 });
+    expect(checkWorkflowExpectation({ path, equals: complete }, complete)).toEqual({ passed: true });
+    expect(checkWorkflowExpectation({ path, equals: { ok: false } }, complete).passed).toBe(false);
+  });
+
   it('keeps observable outer fields and data presence usable when the data body was truncated', () => {
     for (const expectation of [
       { path: 'data', exists: true }, { path: 'ok', equals: true },

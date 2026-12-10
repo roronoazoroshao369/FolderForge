@@ -354,9 +354,11 @@ export function checkWorkflowExpectation(
   if (!expectation) return { passed: true };
   const testsEquality = Object.hasOwn(expectation, 'equals');
   if (evidence.truncated) {
-    // The recorder kept a preview instead of the tool's data. Only the presence of data itself is known.
+    // A preview preserves data presence, but cannot establish data or whole-envelope equality.
     const [root, field] = expectation.path.split('.').filter(Boolean);
-    if (root === 'data' && (testsEquality || (field !== undefined && expectation.exists !== undefined))) {
+    const comparesLossyValue = testsEquality && (root === undefined || root === 'data');
+    const checksLossyField = root === 'data' && field !== undefined && expectation.exists !== undefined;
+    if (comparesLossyValue || checksLossyField) {
       return { passed: false, reason: `Expectation ${expectation.path} is unverifiable: recorded tool data was truncated.` };
     }
   }
