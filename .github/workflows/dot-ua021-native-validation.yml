@@ -97,7 +97,7 @@ jobs:
           mkdir -m 0700 -- "$HOME" "$TMPDIR" "$DOCKER_CONFIG" "$work/source" || exit 74
           df=tests/fixtures/ua021-managed-runtime.Dockerfile
           git show "$sha:$df" > "$work/Dockerfile" || exit 75
-          printf '%s  %s\n' '6dfc2d1bbda464f3b61a255ecd7ad18c9d53fb97294a38b75e82dfda40704703' "$work/Dockerfile" | sha256sum --check --status || exit 75
+          printf '%s  %s\n' 'd9c59da802b4839d69656b3360c631408f2a15373ea4f9888dcc64a3160001b1' "$work/Dockerfile" | sha256sum --check --status || exit 75
           # With plain Dockerfile text on stdin, Docker receives an empty build context.
           # Inspect only BuildKit SolveStatus.vertexes metadata, never a process log.
           # Drain privately, even on unknown/oversized data. Do not persist any build output.
@@ -107,7 +107,7 @@ jobs:
           ca = "https://snapshot.ubuntu.com/ubuntu/20261209T000000Z/pool/main/c/ca-certificates/ca-certificates_20261130ubuntu0.24.04.1_all.deb"
           node = "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz"
           base = "docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486"
-          def phase(name):
+          def phase(name, error):
               step = re.sub(r"^\[(?:inputs|stage-1) [0-9]+/[0-9]+\] ", "", name, count=1)
               if name == "[internal] load metadata for " + base or step == "FROM " + base:
                   return 88
@@ -115,6 +115,14 @@ jobs:
                   if name == address or re.fullmatch(r"ADD (?:--checksum=sha256:[0-9a-f]{64} )?" + re.escape(address + " " + dest), step):
                       return code
               if re.match(r"^\[stage-1 [0-9]+/[0-9]+\] RUN ", name):
+                  # Only the pinned Dockerfile's single provisioning RUN can map a private
+                  # shell status. Ignore arbitrary text, subprocess output and other vertices.
+                  if name.startswith("[stage-1 2/2] RUN "):
+                      match = re.fullmatch(
+                          r'process "/bin/sh -c (?:[^"\\\x00-\x1f]|\\[^\x00-\x1f])*" '
+                          r'did not complete successfully: exit code: (10[1-9]|11[0-4])', error)
+                      if match:
+                          return int(match[1])
                   return 91
               return 76
           seen = set()
@@ -153,7 +161,7 @@ jobs:
                           if not v.get("completed"):
                               seen.add(76)
                               continue
-                          seen.add(phase(v["name"]))
+                          seen.add(phase(v["name"], v["error"]))
                   except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
                       observer_failed = True
           # Report coverage only; Docker's own exit status controls whether this is a failure.
@@ -161,6 +169,8 @@ jobs:
               sys.exit(94)
           if not usable:
               sys.exit(92)
+          if len(seen) > 1 and all(code == 91 or 101 <= code <= 114 for code in seen):
+              sys.exit(91)
           sys.exit(seen.pop() if len(seen) == 1 and 76 not in seen else 93)
           OBSERVER
           }
@@ -170,7 +180,7 @@ jobs:
             build_phase || build_status=("${PIPESTATUS[@]}")
           if (( build_status[0] != 0 )); then
             case ${build_status[1]} in
-              88|89|90|91|92|93) exit "${build_status[1]}" ;;
+              88|89|90|91|92|93|10[1-9]|11[0-4]) exit "${build_status[1]}" ;;
               *) exit 94 ;;
             esac
           fi
@@ -332,6 +342,20 @@ jobs:
               92) printf '%s\n' 'Runtime image build failed; no usable BuildKit vertices were observed; no native acceptance evidence.' ;;
               93) printf '%s\n' 'Runtime image build failed; observed vertices did not identify a unique failed phase; no native acceptance evidence.' ;;
               94) printf '%s\n' 'Runtime image build failed; phase observer unavailable or over limit; no native acceptance evidence.' ;;
+             101) printf '%s\n' 'Image base architecture or archive keyring check failed; no native acceptance evidence.' ;;
+             102) printf '%s\n' 'Image private provisioning workspace setup failed; no native acceptance evidence.' ;;
+             103) printf '%s\n' 'Image CA bundle preparation failed; no native acceptance evidence.' ;;
+             104) printf '%s\n' 'Image APT source or list preparation failed; no native acceptance evidence.' ;;
+             105) printf '%s\n' 'Image signed APT snapshot update failed; no native acceptance evidence.' ;;
+             106) printf '%s\n' 'Image InRelease verification failed with an expected index path unreadable; no native acceptance evidence.' ;;
+             107) printf '%s\n' 'Image InRelease verification failed with all expected index paths readable; no native acceptance evidence.' ;;
+             108) printf '%s\n' 'Image runtime package installation failed; no native acceptance evidence.' ;;
+             109) printf '%s\n' 'Image pinned Node executable staging failed; no native acceptance evidence.' ;;
+             110) printf '%s\n' 'Image pinned Node version check failed; no native acceptance evidence.' ;;
+             111) printf '%s\n' 'Image X11 prerequisite executable check failed; no native acceptance evidence.' ;;
+             112) printf '%s\n' 'Image network-check executable requirement failed; no native acceptance evidence.' ;;
+             113) printf '%s\n' 'Image archive tool removal failed; no native acceptance evidence.' ;;
+             114) printf '%s\n' 'Image package-source cleanup failed; no native acceptance evidence.' ;;
                *) printf '%s\n' 'Managed SDK setup failed; no native acceptance evidence.' ;;
             esac >&2
             exit 1
