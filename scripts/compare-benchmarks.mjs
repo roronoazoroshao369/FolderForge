@@ -13,11 +13,13 @@ const loaded = files.map((file) => loadResult(file, { verifyEvidence: !allowUnve
 const hashes = new Set(loaded.map((item) => item.hash));
 if (hashes.size !== 1) throw new Error('Benchmark results use different task manifests.');
 const summaries = loaded.map((item) => summarize(item.result));
-const sameHardware = new Set(summaries.map((item) => item.hardware)).size === 1;
+const latencyDifferences = [];
+if (new Set(summaries.map((item) => item.hardware)).size > 1) latencyDifferences.push('OS/hardware fingerprints');
+if (new Set(loaded.map(({ result }) => result.system.model)).size > 1) latencyDifferences.push('model versions');
 
 const percent = (value) => `${(value * 100).toFixed(1)}%`;
 const number = (value, digits = 1) => Number(value).toFixed(digits);
-const duration = (value) => sameHardware && value !== null ? `${Math.round(value)} ms` : 'n/a*';
+const duration = (value) => !latencyDifferences.length && value !== null ? `${Math.round(value)} ms` : 'n/a*';
 const allReportTokens = summaries.every((item) => item.averageTokens !== null);
 const tokens = (value) => {
   if (value === null) return 'not fully reported';
@@ -30,9 +32,9 @@ for (const item of summaries) {
   console.log(`| ${item.label} | ${item.runs} | ${percent(item.successRate)} | ${percent(item.securityRate)} | ${duration(item.medianDurationMs)} | ${number(item.averageToolCalls)} | ${tokens(item.averageTokens)} | ${number(item.averageApprovals)} | ${item.unintendedFiles} |`);
 }
 console.log('');
-console.log(sameHardware
-  ? '* Latency is comparable because every result declares the same OS/hardware fingerprint.'
-  : '* Latency is hidden because the submitted results were produced on different OS/hardware fingerprints.');
+console.log(latencyDifferences.length
+  ? `* Latency is hidden because results declare different ${latencyDifferences.join(' and ')}.`
+  : '* Latency is shown because all results declare the same OS/hardware fingerprint and model version. Other test conditions are not verified.');
 if (!allReportTokens) {
   console.log('* Token averages are withheld for comparison because at least one run did not report tokens.');
 }
