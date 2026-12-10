@@ -2,6 +2,8 @@
 
 **Direction:** owner-approved 2026-11-15; revised 2026-12-03. **Status:** implementation targets, not shipped capabilities. Existing UA/FF and C0–C8 gate identifiers remain stable even where phase priorities change. Dates are not commitments. [Goal Map](UNIVERSAL_AGENT_GOALMAP_2026-11-15.md) · [Spec](../superpowers/specs/2026-11-15-universal-agent-work-environment-design.md) · [Plan](../superpowers/plans/2026-11-15-universal-agent-work-environment-implementation.md) · [Ledger](../../tasks/universal-agent-todo.md).
 
+**Execution checkpoint, 2026-12-11 Asia/Ho_Chi_Minh:** [#319 baseline and continuation](../continuation/CURRENT_CONTEXT.md) supersede the stale #283 draft instructions. Apply the approved [seven-check CI policy](../ci-policy.md); the #319 main run remains failed with macOS Node 24 cancelled. This reconciliation does not mark any additional UA task or operational gate DONE. Next product priority remains real-client UA-006/#297 and UA-019, with managed Godot #296 separate. Safe per-isolation cleanup and operational #118/#202 risks remain recorded, not silently cleared.
+
 ## 1. Dependency order, not an indiscriminate feature list
 
 The external AI is the brain. FolderForge is a free, unlimited, full-capability body: eyes, hands, senses, execution environment and evidence. The order is based on usable vertical slices, not module count.

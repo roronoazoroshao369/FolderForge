@@ -1,9 +1,16 @@
 # FolderForge — Universal Agent Task Ledger (UA-001…UA-022)
 
 **Decision baseline:** [Goal Map](../docs/strategy/UNIVERSAL_AGENT_GOALMAP_2026-11-15.md) → [Roadmap](../docs/strategy/UNIVERSAL_AGENT_ROADMAP_2026-11-15.md) → [Spec](../docs/superpowers/specs/2026-11-15-universal-agent-work-environment-design.md) → [Plan](../docs/superpowers/plans/2026-11-15-universal-agent-work-environment-implementation.md) → this ledger → [Current context](../docs/continuation/CURRENT_CONTEXT.md).
-**Revision:** 2026-12-10. **Planning baseline:** `main@938cd78402e80b6680080dd98a10c19daaafff5c` (#295). UA-001 source baseline merged by #205. Operational C0 remains HOLD and UA-002…UA-022 remain open.
+**Revision:** 2026-12-11 Asia/Ho_Chi_Minh. **Planning baseline:** `main@b29a9522bae6c882208af416d2f365c943de5562` (#319). UA-001 source baseline merged by #205. Operational C0 remains HOLD and UA-002…UA-022 remain open.
 
-## Current priority and status (2026-12-10)
+## Current priority and status (2026-12-11)
+
+- #283 is MERGED, not an active draft. #319 merged the canonical Marketplace visual baseline; the [exact main CI](https://github.com/roronoazoroshao/FolderForge/actions/runs/48583724223) passed seven jobs including pinned visual and macOS Node 22, but macOS Node 24 was CANCELLED. Overall FAILURE is retained.
+- Deliver the owner-approved [CI acceptance policy](../docs/ci-policy.md): seven mandatory jobs, explicit manual Node 22/macOS diagnostic, all former macOS checks retained on Node 24. Candidate/merge verification belongs in the task PR receipt, not an assumed pass in this ledger.
+- Documentation drift is reconciled in [current context](../docs/continuation/CURRENT_CONTEXT.md) and [handoff](../docs/handoffs/NEXT_SESSION.md). No formal UA status below is promoted: source and disposable fixture work do not complete the remaining real-client/operational criteria.
+- Next: UA-006/#297 real-client trace and UA-019 conformance; #296 one managed Godot session remains separate. Preserve P0 Unlimited, C0 HOLD, #118/#202 and owner-preserved isolation. Existing local worktrees require per-task reconciliation rather than bulk deletion.
+
+## Historical receipts through #295 (recorded 2026-12-10)
 
 [Grouped G1–G8 verification checklist](../docs/strategy/UNIVERSAL_AGENT_GROUPED_VERIFICATION_2026-12-10.md) maps existing evidence to the remaining acceptance checks and a single compatible test batch; it does not change the formal states below.
 

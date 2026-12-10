@@ -1,5 +1,13 @@
 # G1–G8: what is proven, and what to verify together
 
+## Active reconciliation — 2026-12-11 Asia/Ho_Chi_Minh
+
+Implementation baseline is [main #319](https://github.com/roronoazoroshao/FolderForge/commit/b29a9522bae6c882208af416d2f365c943de5562). Its [main CI](https://github.com/roronoazoroshao/FolderForge/actions/runs/48583724223) is FAILURE: seven successful jobs, macOS Node 24 CANCELLED. The visual fix is merged and its pinned gate passed; no new complete G1–G8 outcome is evidenced. The earlier checklist remains useful for its bounded evidence, not as current branch/PR telemetry.
+
+For new work, apply the owner-approved [seven mandatory checks and optional manual macOS Node 22 policy](../ci-policy.md), including preservation of all former macOS checks on Node 24. The eight-job instruction and #305 PR reference below belong to the old checkpoint. Do not combine results across runs or promote C0/#296/#297. Use [current context](../continuation/CURRENT_CONTEXT.md) for next actions and the actual task PR receipt for post-merge status.
+
+## Historical #304 checklist and evidence — retained, not active CI policy
+
 **Checkpoint:** [main after #304](https://github.com/roronoazoroshao/FolderForge/commit/9678517c24af2d7ff7be1986b7ac8bc1e6795608), 2026-12-10. **Full Goal Map outcomes evidenced: 0/8.** This counts complete user outcomes, not implemented features, merged fixes, or passing tests. The [Goal Map](UNIVERSAL_AGENT_GOALMAP_2026-11-15.md) defines the outcomes; the [roadmap](UNIVERSAL_AGENT_ROADMAP_2026-11-15.md) and [UA ledger](../../tasks/universal-agent-todo.md) retain their formal states. P0 source/main acceptance is complete. Operational C0 remains **HOLD**. Nothing here certifies an installation, release or deployment.
 
 ## Acceptance checklist
