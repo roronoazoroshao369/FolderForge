@@ -138,16 +138,21 @@ function hasPathSeparator(command: string): boolean {
   return command.includes('/') || command.includes('\\') || command.includes(sep);
 }
 
+function isExecutableFile(candidate: string): boolean {
+  try {
+    accessSync(candidate, constants.X_OK);
+    // A searchable directory also passes X_OK. Follow symlinks to check the target type.
+    return statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function findExecutable(command: string, env: NodeJS.ProcessEnv): string | null {
   if (!command.trim()) return null;
   if (hasPathSeparator(command)) {
     const candidate = isAbsolute(command) ? command : resolve(command);
-    try {
-      accessSync(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      return null;
-    }
+    return isExecutableFile(candidate) ? candidate : null;
   }
 
   const pathValue = env.PATH ?? env.Path ?? env.path ?? '';
@@ -158,12 +163,7 @@ function findExecutable(command: string, env: NodeJS.ProcessEnv): string | null 
   for (const directory of pathValue.split(delimiter).filter(Boolean)) {
     for (const extension of extensions) {
       const candidate = join(directory, process.platform === 'win32' ? `${command}${extension}` : command);
-      try {
-        accessSync(candidate, constants.X_OK);
-        return candidate;
-      } catch {
-        // Continue searching PATH.
-      }
+      if (isExecutableFile(candidate)) return candidate;
     }
   }
   return null;
