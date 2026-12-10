@@ -2,7 +2,8 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import { describe, expect, it, vi } from 'vitest';
-import { capturePrivateTileFrames, checkPrivateTileScripts, fixtureFailure, fixtureShutdown, parserFailure, privateDisplayEnv } from './godot-private-viewport-fixture.js';
+import { capturePrivateTileFrames, checkPrivateTileScripts, fixtureFailure, fixtureShutdown, parserFailure, privateDisplayEnv, withTileProject } from './godot-private-viewport-fixture.js';
+import { stopPrivateRpcGroup, verifyPrivateRpcViewport, verifyTileRpc } from './godot-private-rpc-viewport-fixture.js';
 
 // Shared UA-021 pixel oracle. The default suite uses only synthetic frames;
 // the separate native test is opt-in and requires its own virtual X server.
@@ -12,21 +13,22 @@ const BACKGROUND = 0x17314bff;
 const TILE = 0xe8a731ff;
 
 function assertTileMovedRight(beforePng: Buffer, afterPng: Buffer): void {
-  for (const [stage, bytes, left] of [
-    ['before', beforePng, 1],
-    ['after', afterPng, 5],
-  ] as const) {
-    const image = PNG.sync.read(bytes);
-    if (image.width !== WIDTH || image.height !== HEIGHT) {
-      throw new Error(`${stage}: expected ${WIDTH}x${HEIGHT}, got ${image.width}x${image.height}`);
-    }
-    // The tile covers a precise 2×2 rectangle; everything else must be background.
-    for (let y = 0; y < HEIGHT; y++) {
-      for (let x = 0; x < WIDTH; x++) {
-        const expected = x >= left && x < left + 2 && y >= 1 && y < 3 ? TILE : BACKGROUND;
-        if (image.data.readUInt32BE((y * WIDTH + x) * 4) !== expected) {
-          throw new Error(`${stage}: unexpected RGBA at (${x},${y})`);
-        }
+  assertTileFrame('before', beforePng);
+  assertTileFrame('after', afterPng);
+}
+
+function assertTileFrame(stage: 'before' | 'after', bytes: Buffer): void {
+  const left = stage === 'before' ? 1 : 5;
+  const image = PNG.sync.read(bytes);
+  if (image.width !== WIDTH || image.height !== HEIGHT) {
+    throw new Error(`${stage}: expected ${WIDTH}x${HEIGHT}, got ${image.width}x${image.height}`);
+  }
+  // The tile covers a precise 2×2 rectangle; everything else must be background.
+  for (let y = 0; y < HEIGHT; y++) {
+    for (let x = 0; x < WIDTH; x++) {
+      const expected = x >= left && x < left + 2 && y >= 1 && y < 3 ? TILE : BACKGROUND;
+      if (image.data.readUInt32BE((y * WIDTH + x) * 4) !== expected) {
+        throw new Error(`${stage}: unexpected RGBA at (${x},${y})`);
       }
     }
   }
@@ -226,3 +228,81 @@ it.skipIf(parseOnly || process.env.FF_GODOT_VIEWPORT_GOLDEN !== '1')(
     assertTileMovedRight(...await retrieveScreenshotPair(frames));
   }, 65_000, // Three 5s script checks + 30s viewport + 2s shutdown grace + 12s SDK + setup margin.
 );
+
+// Distinct opt-in: real on-demand, authenticated adapter <-> unmodified addon.
+// No SDK/ArtifactStore, managed launch, live chat, or owner desktop is involved.
+it.skipIf(parseOnly || process.env.FF_GODOT_VIEWPORT_RPC !== '1')(
+  'captures exact before/after tile frames through the private native Godot RPC',
+  async () => { await verifyPrivateRpcViewport(process.env.FOLDERFORGE_TEST_GODOT, assertTileFrame); },
+  35_000,
+);
+
+describe('UA-021 direct RPC sequencing (mock, no sockets or native process)', () => {
+  const png = (rows: string[]) => ({ ok: true, data: { pngBase64: encode(rows).toString('base64') } });
+  const pong = { ok: true, data: { pong: true, engine: { major: 4, minor: 7, patch: 2 } } };
+
+  it('captures on demand, waits past a stale frame, then releases the single named action', async () => {
+    const frames = [leftTile, leftTile, rightTile];
+    const ops: string[] = [];
+    await verifyTileRpc(async (op, params) => {
+      if (op === 'input_action') {
+        ops.push(String(params.action) + ':' + String(params.pressed));
+        return { ok: true, data: params };
+      }
+      ops.push(op);
+      return op === 'ping' ? pong : png(frames.shift()!);
+    }, assertTileFrame);
+    expect(ops).toEqual(['ping', 'capture_screenshot', 'fixture_move_right:true', 'capture_screenshot',
+      'capture_screenshot', 'fixture_move_right:false']);
+  });
+
+  it('releases a possibly dispatched press without retrying it', async () => {
+    const inputs: unknown[] = [];
+    await expect(verifyTileRpc(async (op, params) => {
+      if (op === 'ping') return pong;
+      if (op === 'capture_screenshot') return png(leftTile);
+      inputs.push(params.pressed);
+      return params.pressed ? { ok: false } : { ok: true, data: params };
+    }, assertTileFrame)).rejects.toThrow('press was not acknowledged');
+    expect(inputs).toEqual([true, false]);
+  });
+
+  it('refuses the wrong engine version before any capture or input', async () => {
+    const rpc = vi.fn(async () => ({ ok: true, data: { ...pong.data, engine: { ...pong.data.engine, patch: 1 } } }));
+    await expect(verifyTileRpc(rpc, assertTileFrame)).rejects.toThrow('Godot 4.7.2');
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('UA-021 direct RPC isolation controls', () => {
+  it.skipIf(process.platform !== 'linux')('autoloads only the unmodified shipped bridge and removes the scratch project on failure', async () => {
+    let scratch = '';
+    // Existing executable for path validation only. This callback runs no command.
+    await expect(withTileProject(process.execPath, async (_bin, project, root) => {
+      scratch = root;
+      expect(existsSync(join(project, 'fixture_driver.gd'))).toBe(false);
+      const source = new URL('../../addons/folderforge_bridge/runtime_bridge.gd', import.meta.url);
+      expect(readFileSync(join(project, 'fixture_bridge.gd')).equals(readFileSync(source))).toBe(true);
+      expect(readFileSync(join(project, 'project.godot'), 'utf8')).toMatch(/\[autoload\]\nFolderForgeBridge="\*res:\/\/fixture_bridge\.gd"\n$/);
+      throw new Error('mock fixture failure');
+    }, 'rpc')).rejects.toThrow('mock fixture failure');
+    expect(existsSync(scratch)).toBe(false);
+  });
+
+  it('escalates only when the group is still present after the full grace interval', async () => {
+    const signals: Array<0 | 'SIGTERM' | 'SIGKILL'> = [];
+    const pause = vi.fn(async () => {});
+    await stopPrivateRpcGroup(signal => {
+      signals.push(signal);
+      return signal !== 'SIGKILL';
+    }, pause);
+    expect(signals).toEqual(['SIGTERM', ...Array(40).fill(0), 'SIGKILL']);
+    expect(pause).toHaveBeenCalledTimes(40);
+  });
+
+  it('does not escalate a group that already exited after TERM', async () => {
+    const signal = vi.fn((how: 0 | 'SIGTERM' | 'SIGKILL') => how === 'SIGTERM');
+    await stopPrivateRpcGroup(signal, async () => {});
+    expect(signal.mock.calls).toEqual([['SIGTERM'], [0]]);
+  });
+});

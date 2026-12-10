@@ -47,7 +47,7 @@ func _run_tile_fixture() -> void:
 	get_tree().quit()
 `;
 
-function executable(path: string): string {
+export function executable(path: string): string {
   const resolved = realpathSync(path);
   if (!statSync(resolved).isFile()) throw new Error(`Executable is not a regular file: ${path}`);
   accessSync(resolved, constants.X_OK);
@@ -193,7 +193,7 @@ async function checkScripts(godot: string, project: string, root: string, run = 
   }
 }
 
-async function withTileProject<T>(binary: string | undefined, run: (godot: string, project: string, root: string) => Promise<T>): Promise<T> {
+export async function withTileProject<T>(binary: string | undefined, run: (godot: string, project: string, root: string) => Promise<T>, mode: 'driver' | 'rpc' = 'driver'): Promise<T> {
   if (process.platform !== 'linux' || !binary || !isAbsolute(binary)) {
     throw new Error('Native tile fixture requires Linux and FOLDERFORGE_TEST_GODOT pointing to an absolute Godot 4.7.2 executable');
   }
@@ -208,8 +208,12 @@ async function withTileProject<T>(binary: string | undefined, run: (godot: strin
       copyFileSync(new URL(file, ASSET), join(project, file));
     }
     copyFileSync(new URL('../../addons/folderforge_bridge/runtime_bridge.gd', import.meta.url), join(project, 'fixture_bridge.gd'));
-    writeFileSync(join(project, 'fixture_driver.gd'), DRIVER);
-    appendFileSync(join(project, 'project.godot'), '\n[autoload]\nFixtureViewportDriver="*res://fixture_driver.gd"\n');
+    if (mode === 'driver') {
+      writeFileSync(join(project, 'fixture_driver.gd'), DRIVER);
+      appendFileSync(join(project, 'project.godot'), '\n[autoload]\nFixtureViewportDriver="*res://fixture_driver.gd"\n');
+    } else {
+      appendFileSync(join(project, 'project.godot'), '\n[autoload]\nFolderForgeBridge="*res://fixture_bridge.gd"\n');
+    }
     return await run(godot, project, root);
   } finally {
     rmSync(root, { recursive: true, force: true });
