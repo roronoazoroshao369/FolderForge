@@ -39,20 +39,9 @@ const packaged = process.env.FF_MANAGED_IPC_PACKAGED === '1';
 const childMain = fileURLToPath(new URL(packaged ? '../../dist/main.js' : '../../src/main.ts', import.meta.url));
 const sourceLoader = import.meta.resolve('tsx');
 
-/** Real runtime child and native IPC, fixture owner store under disposable root.
- * It proves production dispatch wiring, not owner-host or chat-web attestation. */
-async function fixture(authMode: 'token' | 'api-key' = 'token', beforeSpawn?: (configPath: string) => void, sharedRoot = false, beforePreflightReply?: (project: string, parent: string) => void, workspaceAlias = false) {
-  const parent = mkdtempSync(join(tmpdir(), 'ff-managed-runtime-'));
-  const project = join(parent, 'project');
-  const outside = join(parent, 'ungranted');
-  if (workspaceAlias) {
-    const target = join(parent, 'real-project');
-    mkdirSync(target);
-    symlinkSync(target, project, 'dir');
-  } else mkdirSync(project);
-  mkdirSync(outside);
-  writeFileSync(join(project, 'sentinel.txt'), 'authorized disposable workspace');
-  writeFileSync(join(outside, 'outside.txt'), 'ungranted disposable workspace');
+/** One real controller, grant registry, and cleanup boundary for its managed children. */
+function managedParent(parent: string, fleetRoot: string, beforeSpawn?: (configPath: string) => void,
+  beforePreflightReply?: (project: string, parent: string) => void) {
   const processes = new ProcessManager();
   const children: ChildProcess[] = [];
   let fallbackCount = 0;
@@ -75,8 +64,7 @@ async function fixture(authMode: 'token' | 'api-key' = 'token', beforeSpawn?: (c
   });
   const uid = process.getuid!();
   const store = new TrustedHostStore({ operatorRoot: join(parent, 'operator'), currentUid: uid, now: Date.now });
-  const tuple = { terminalExecution: 'trusted-host', toolsPreset: 'full', policyMode: 'dev' } as const;
-  const fleet: FleetManager = new FleetManager(sharedRoot ? project : parent, {
+  const fleet: FleetManager = new FleetManager(fleetRoot, {
     mainJs: childMain,
     allowTrustedHostExecution: true,
     requireManagedAuthority: true,
@@ -96,7 +84,7 @@ async function fixture(authMode: 'token' | 'api-key' = 'token', beforeSpawn?: (c
         channel.send = ((message: { type?: string, requestId?: string, ok?: boolean }, ...rest: unknown[]) => {
           if (message?.type === 'ff-fleet-response' && message.ok === true && message.requestId === preflightId) {
             preflightId = undefined;
-            beforePreflightReply(project, parent);
+            beforePreflightReply(cwd, parent);
           }
           return Reflect.apply(send, channel, [message, ...rest]);
         }) as typeof channel.send;
@@ -112,6 +100,36 @@ async function fixture(authMode: 'token' | 'api-key' = 'token', beforeSpawn?: (c
     now: Date.now, isWriteFrozen: () => false, recordAudit: () => {},
   });
   const resolver = new WorkspaceContextResolver(fleet, consent);
+  return { fleet, store, consent, clients, children, fallback: () => fallbackCount };
+}
+
+async function waitManagedReady(fleet: FleetManager, id: string, url: URL) {
+  await vi.waitFor(() => expect(fleet.effectiveExecutionStatus(id).runtimeVerified).toBe(true),
+    { timeout: 8_000, interval: 25 });
+  await vi.waitFor(async () => {
+    const health = await fetch(new URL('/healthz', url), { signal: AbortSignal.timeout(1_000) });
+    expect(health.status).toBe(200);
+    await health.text();
+  }, { timeout: 4_000 });
+}
+
+/** Real runtime child and native IPC, fixture owner store under disposable root.
+ * It proves production dispatch wiring, not owner-host or chat-web attestation. */
+async function fixture(authMode: 'token' | 'api-key' = 'token', beforeSpawn?: (configPath: string) => void, sharedRoot = false, beforePreflightReply?: (project: string, parent: string) => void, workspaceAlias = false) {
+  const parent = mkdtempSync(join(tmpdir(), 'ff-managed-runtime-'));
+  const project = join(parent, 'project');
+  const outside = join(parent, 'ungranted');
+  if (workspaceAlias) {
+    const target = join(parent, 'real-project');
+    mkdirSync(target);
+    symlinkSync(target, project, 'dir');
+  } else mkdirSync(project);
+  mkdirSync(outside);
+  writeFileSync(join(project, 'sentinel.txt'), 'authorized disposable workspace');
+  writeFileSync(join(outside, 'outside.txt'), 'ungranted disposable workspace');
+  const { fleet, store, consent, clients, children, fallback } =
+    managedParent(parent, sharedRoot ? project : parent, beforeSpawn, beforePreflightReply);
+  const tuple = { terminalExecution: 'trusted-host', toolsPreset: 'full', policyMode: 'dev' } as const;
   const created = fleet.create({ projectPath: project, ...tuple, authMode, port: await freePort() });
   const id = created.instance.id;
   const credential = (created.apiKey ?? created.token)!;
@@ -137,15 +155,7 @@ async function fixture(authMode: 'token' | 'api-key' = 'token', beforeSpawn?: (c
     });
     return { status: response.status, body: await response.text() };
   };
-  const waitReady = async () => {
-    await vi.waitFor(() => expect(fleet.effectiveExecutionStatus(id).runtimeVerified).toBe(true),
-      { timeout: 8_000, interval: 25 });
-    await vi.waitFor(async () => {
-      const health = await fetch(new URL('/healthz', url), { signal: AbortSignal.timeout(1_000) });
-      expect(health.status).toBe(200);
-      await health.text();
-    }, { timeout: 4_000 });
-  };
+  const waitReady = () => waitManagedReady(fleet, id, url);
   const connect = async (secret = credential) => {
     const client = new Client({ name: 'managed-ipc-test', version: '1.0.0' }, { capabilities: {} });
     clients.push(client);
@@ -169,11 +179,85 @@ async function fixture(authMode: 'token' | 'api-key' = 'token', beforeSpawn?: (c
   };
   return {
     parent, outside, project, fleet, id, store, approved, approve, children, credential,
-    fallback: () => fallbackCount, waitReady, connect, rpc, assertDenied, url,
+    fallback, waitReady, connect, rpc, assertDenied, url,
   };
 }
 
 describe.skipIf(process.platform === 'win32')(`actual ${packaged ? 'packaged' : 'source'} managed static Fleet IPC`, () => {
+  // Source-only unless explicitly enabled on a disposable POSIX CI runner with no owner credentials.
+  // This checks application-level trusted-host routing, not OS isolation or Workspace Capsule C2/C6.
+  it.skipIf(process.env.CI !== 'true' || process.env.FF_DISPOSABLE_TWO_ROOT_IPC !== '1')(
+    'keeps the original B SDK session bound to its marker when only A is revoked', async () => {
+      const parent = mkdtempSync(join(tmpdir(), 'ff-two-root-managed-'));
+      const { fleet, store, consent, clients, children, fallback } = managedParent(parent, parent);
+      const tuple = { terminalExecution: 'trusted-host', toolsPreset: 'readonly', policyMode: 'readonly' } as const;
+      const openSlot = async (marker: 'alpha.marker' | 'bravo.marker') => {
+        const root = mkdtempSync(join(parent, 'project-'));
+        mkdirSync(join(root, 'markers'));
+        writeFileSync(join(root, 'markers', marker), '');
+        const created = fleet.create({ projectPath: root, ...tuple, authMode: 'token', port: await freePort() });
+        const { id, port, tokenSha256 } = created.instance;
+        if (!tokenSha256) throw new Error('Missing generated fixture credential digest');
+        const intent = consent.requestProfile(id, tuple, { id: 'credential:fixture-owner', role: 'admin' });
+        const approved = store.readPending(intent.requestId)!;
+        store.consumeLocalApproval(intent.requestId, approved.scopeHash);
+        expect(approved.identity.workspaceRealpath).toBe(realpathSync.native(root));
+        const started = fleet.start(id);
+        if (!started.leaseId || !started.pid) throw new Error('Missing fixture child lease or PID');
+        const url = new URL(`http://127.0.0.1:${port}/mcp`);
+        await waitManagedReady(fleet, id, url);
+        const client = new Client({ name: 'two-root-metadata-fixture', version: '1' }, { capabilities: {} });
+        clients.push(client);
+        const transport = new StreamableHTTPClientTransport(url, {
+          requestInit: { headers: { authorization: `Bearer ${created.token}` } },
+        });
+        await client.connect(transport);
+        const session = transport.sessionId;
+        if (!session) throw new Error('Missing original SDK session');
+        return { id, client, transport, session, approved, lease: started.leaseId, pid: started.pid,
+          principalTag: tokenSha256.slice(0, 24) };
+      };
+      const read = (client: Client) => client.callTool({
+        name: 'list_directory', arguments: { path: 'markers', recursive: false, maxEntries: 2 },
+      });
+      const expectMarker = async (client: Client, marker: string) => {
+        const result = await read(client);
+        expect(result.isError).not.toBe(true);
+        const block = Array.isArray(result.content) ? result.content[0] : undefined;
+        if (block?.type !== 'text') throw new Error('Missing marker metadata');
+        expect(JSON.parse(block.text)).toMatchObject({ data: {
+          path: 'markers', recursive: false, count: 1, truncated: false,
+          entries: [{ path: `markers/${marker}`, type: 'file', size: 0 }],
+        } });
+      };
+
+      // Start A before reserving B's port: freePort must not return the same unused listener twice.
+      const a = await openSlot('alpha.marker');
+      const b = await openSlot('bravo.marker');
+      expect(a.approved.identity.workspaceRealpath).not.toBe(b.approved.identity.workspaceRealpath);
+      expect(a.approved.requestId).not.toBe(b.approved.requestId);
+      expect(a.principalTag !== b.principalTag).toBe(true);
+      expect(a.lease).not.toBe(b.lease);
+      expect(a.pid).not.toBe(b.pid);
+      expect(a.session).not.toBe(b.session);
+      expect(children.map(child => child.pid)).toEqual([a.pid, b.pid]);
+      expect(fallback()).toBe(0);
+      await expectMarker(a.client, 'alpha.marker');
+      await expectMarker(b.client, 'bravo.marker');
+
+      store.revoke(a.approved.identity);
+      expect(fleet.effectiveExecutionStatus(a.id).runtimeVerified).toBe(false);
+      await expect(read(a.client)).rejects.toMatchObject({
+        code: 403, message: expect.stringContaining('WORKSPACE_MANAGED_AUTHORITY_REQUIRED_OR_STALE'),
+      });
+      expect(store.readGrantByScope(b.approved.scopeHash)?.requestId).toBe(b.approved.requestId);
+      await expectMarker(b.client, 'bravo.marker');
+      expect(b.transport.sessionId).toBe(b.session);
+      expect(fleet.getCurrentForAuthorization(b.id)).toMatchObject({ pid: b.pid, leaseId: b.lease, state: 'running' });
+      expect(fleet.effectiveExecutionStatus(b.id).runtimeVerified).toBe(true);
+    }, 35_000,
+  );
+
   it.each(['token', 'api-key'] as const)('binds actual %s SDK requests to the live grant and launch', async authMode => {
     const h = await fixture(authMode);
     expect(h.fleet.effectiveExecutionStatus(h.id).runtimeVerified).toBe(false);
