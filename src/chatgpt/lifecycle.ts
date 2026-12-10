@@ -295,7 +295,7 @@ function timeline(
     ["RESOURCE_SERVER_READY", statusFor(input.checks, "auth0Api")],
     [
       "LOCAL_SERVER_READY",
-      input.serverAlive ? "pass" : statusFor(input.checks, "localServer"),
+      !input.receiptExists ? "not_run" : input.serverAlive ? "pass" : "fail",
     ],
     [
       "PUBLIC_ENDPOINT_READY",
@@ -323,16 +323,22 @@ function timeline(
       currentActivity ? "pass" : input.receiptExists ? "pending" : "not_run",
     ],
   ]);
-  return CHATGPT_LIFECYCLE_STAGES.map((stage) => ({
-    stage,
-    label: LABELS[stage],
-    status: map.get(stage) ?? "not_run",
-    evidence:
-      stage === "CONNECTED" && !currentActivity
-        ? ""
-        : (input.diagnostics?.find((diagnostic) => diagnostic.stage === stage)
-            ?.evidence ?? ""),
-  }));
+  return CHATGPT_LIFECYCLE_STAGES.map((stage) => {
+    const status = map.get(stage) ?? "not_run";
+    const diagnostic = input.diagnostics?.find(
+      (item) =>
+        item.stage === stage &&
+        (stage !== "LOCAL_SERVER_READY" ||
+          (status !== "not_run" && item.status === status)),
+    );
+    return {
+      stage,
+      label: LABELS[stage],
+      status,
+      evidence:
+        stage === "CONNECTED" && !currentActivity ? "" : (diagnostic?.evidence ?? ""),
+    };
+  });
 }
 
 function lastPassedStage(items: ChatGptTimelineItem[]): ChatGptLifecycleStage {

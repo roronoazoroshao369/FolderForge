@@ -178,6 +178,57 @@ describe("ChatGPT lifecycle domain model", () => {
     ).not.toBe("pass");
   });
 
+  it.each([
+    { receiptExists: true, serverAlive: false, expected: "fail" },
+    { receiptExists: true, serverAlive: true, expected: "pass" },
+    { receiptExists: false, serverAlive: false, expected: "not_run" },
+    { receiptExists: false, serverAlive: true, expected: "not_run" },
+  ])(
+    "reports local readiness as $expected with receipt=$receiptExists and serverAlive=$serverAlive",
+    ({ receiptExists, serverAlive, expected }) => {
+      const snapshot = deriveChatGptLifecycle({
+        receiptExists,
+        serverAlive,
+        tunnelRequired: false,
+        tunnelAlive: false,
+        checks: { localServer: "pass" },
+      });
+      expect(snapshot.timeline).toContainEqual(
+        expect.objectContaining({ stage: "LOCAL_SERVER_READY", status: expected }),
+      );
+    },
+  );
+
+  it.each([
+    [true, false, "pass", "fail", ""],
+    [true, true, "fail", "pass", ""],
+    [true, true, "pass", "pass", "cached observation"],
+    [true, false, "fail", "fail", "cached observation"],
+    [false, false, "not_run", "not_run", ""],
+  ] as const)(
+    "filters local evidence with receipt=%s, alive=%s and diagnostic=%s",
+    (receiptExists, serverAlive, cached, status, evidence) => {
+      const snapshot = deriveChatGptLifecycle({
+        receiptExists,
+        serverAlive,
+        tunnelRequired: false,
+        tunnelAlive: false,
+        checks: { localServer: cached },
+        diagnostics: [{
+          id: "local.server",
+          stage: "LOCAL_SERVER_READY",
+          status: cached,
+          checkedAt: "2026-07-16T00:00:00.000Z",
+          evidence: "cached observation",
+          autoRepair: false,
+        }],
+      });
+      expect(snapshot.timeline).toContainEqual(
+        expect.objectContaining({ stage: "LOCAL_SERVER_READY", status, evidence }),
+      );
+    },
+  );
+
   it("redacts token-like values recursively", () => {
     const redacted = redactSensitive({
       accessToken: "secret",
