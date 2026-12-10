@@ -1795,12 +1795,12 @@ async function handle(
       };
     }
     // The adaptive surface is a name-list preset (not group-based): surface it
-    // with its measured tools/list savings instead of a group count.
+    // with a description instead of a group count.
     const adaptive = resolveActiveTools(registry, { preset: "adaptive" });
     presets["adaptive"] = {
       groups: [],
       toolCount: adaptive === null ? tools.length : adaptive.length,
-      note: "Typed core + governed call_runtime_tool gateway · ~92.5% smaller tools/list (measured)",
+      note: "Typed core + governed call_runtime_tool gateway. Listed tools vary by client scope.",
     };
     return sendJson(res, 200, { tools, presets });
   }
