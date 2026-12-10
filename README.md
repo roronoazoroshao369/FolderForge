@@ -12,8 +12,8 @@
 FolderForge is a local-first MCP server and CLI. Point it at a project and an MCP
 client can inspect files, search code, run governed commands, use Git and build
 tools, and optionally connect browser, database, plugin, workflow, and Godot
-capabilities. Path restrictions, risk policy, approvals, secret redaction, rate
-limits, and audit logging remain enforced on the server side.
+capabilities. Path restrictions, risk policy, approvals, secret redaction, resource
+and protocol safeguards, and audit logging remain enforced on the server side.
 
 ## Remote-SSH: authenticated owner one-click Fleet access
 
