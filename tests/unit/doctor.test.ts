@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as adapterRuntime from '../../src/adapters/child-mcp/resolve.js';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -391,6 +392,54 @@ describe('folderforge doctor', () => {
     expect(output).toContain('[WARN] config.discovery');
     expect(output).toContain('Evidence:');
     expect(output).toContain('Result: exit 0');
+  });
+});
+
+describe('bundled Chromium file finding', () => {
+  it.each([
+    ['regular', true, 'present', 'pass', 'info'],
+    ['directory', true, 'missing', 'fail', 'error'],
+    ['absent', false, 'missing', 'warn', 'warning'],
+    ['parent-file', false, 'missing', 'warn', 'warning'],
+    ['invalid-path', true, 'unknown', 'fail', 'error'],
+    ['unresolved', true, 'unknown', 'fail', 'error'],
+    ['unresolved', false, 'unknown', 'warn', 'warning'],
+  ] as const)('%s (enabled=%s) reports %s, not launchability', async (kind, enabled, state, status, severity) => {
+    const root = tempProject();
+    const leaf = join(root, 'private-chromium-fixture');
+    if (kind === 'regular' || kind === 'parent-file') writeFileSync(leaf, 'not an executable');
+    if (kind === 'directory') mkdirSync(leaf);
+    const candidate = kind === 'parent-file' ? join(leaf, 'child') : kind === 'invalid-path' ? `${leaf}\0` : leaf;
+    writeFileSync(join(root, 'folderforge.yaml'), [
+      'adapters:', '  playwright:', `    enabled: ${enabled}`, '    command: custom-fixture-adapter',
+    ].join('\n'));
+    const resolution = vi.spyOn(adapterRuntime, 'resolvePlaywrightMcpRuntime').mockImplementation(() => {
+      if (kind === 'unresolved') throw new Error('private resolver details: ' + leaf);
+      return {
+        chromiumExecutablePath: candidate, mcpPackageJsonPath: '', playwrightCliPath: '',
+        playwrightPackageJsonPath: leaf, mcpVersion: '', playwrightVersion: '',
+      };
+    });
+    try {
+      const report = await runDoctor({
+        projectRoot: root, env: { PATH: '' }, portProbe: passingPortProbe, binaryProbe: () => false,
+        adapterProbe: async () => ({ command: 'custom-fixture-adapter', args: [], cwd: root, source: 'custom', tools: 1 }),
+      });
+      const item = byId(report, 'playwright.chromium');
+      expect(item).toMatchObject({ status, severity, exitCode: status === 'fail' ? 1 : 0 });
+      expect(item?.evidence).toContain(`bundledChromiumFile=${state}`);
+      expect(item?.evidence).toMatch(/browser launch not tested/i);
+      expect(item?.summary).toMatch(/bundled Chromium/i);
+      const displayed = formatDoctorHuman({ ...report, projectRoot: 'fixture', findings: [item!] });
+      for (const value of [JSON.stringify(item), displayed]) {
+        expect(value).not.toContain(leaf);
+        expect(value).not.toContain('private resolver details');
+        expect(value).not.toContain('custom-fixture-adapter');
+      }
+      expect(byId(report, 'adapter.playwright.handshake')?.status).toBe('pass');
+    } finally {
+      resolution.mockRestore();
+    }
   });
 });
 
