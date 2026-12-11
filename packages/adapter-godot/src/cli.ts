@@ -1030,6 +1030,7 @@ export class GodotCli {
       return this.createResource(projectRoot, resPath, opts.type, {}, opts.overwrite ?? false);
     }
     if (!existsSync(abs.path)) return { ok: false, error: `Resource not found: ${resPath}` };
+    if (!abs.path.endsWith('.tres')) return { ok: false, error: 'Only text .tres resources can be read or updated.' };
     if (op === 'read') {
       return { ok: true, data: { resPath: toResPath(projectRoot, abs.path), content: readFileSync(abs.path, 'utf8') } };
     }
