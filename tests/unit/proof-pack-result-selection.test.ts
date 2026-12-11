@@ -86,6 +86,25 @@ describe('Proof Pack result selection', () => {
     })));
   });
 
+  it('keeps ambiguous plan-shaped evidence with an execution marker even without result rows', () => {
+    const markers = [{ state: 'completed' }, { overall: 'failed' }, { passed: false }, { completed: 0 }];
+    const run = new WorkflowManager(isolatedFixture()).create({
+      name: 'Mixed verification records',
+      roles: { check: { allowedTools: ['project_verify'] } },
+      steps: markers.map((_, i) => ({ id: 'mixed_' + i, role: 'check', tool: 'project_verify' })),
+    });
+    for (const [i, step] of run.steps.entries()) {
+      Object.assign(step, { state: 'succeeded', attempts: 1, evidence: { ok: true, data: {
+        dryRun: true, action: 'plan', packageManager: 'npm', requested: ['test'],
+        plan: [{ check: 'test', command: 'npm test', status: 'available' }], ...markers[i],
+      } } });
+    }
+    run.state = 'completed';
+    const report = readReport(run);
+    expect(report.testResults).toEqual(run.steps);
+    expect(report.workflow.steps).toEqual(run.steps);
+  });
+
   it('does not turn an approval-only response or an unstarted plan into a tool result', () => {
     const run = new WorkflowManager(isolatedFixture()).create({
       name: 'Stopped before checks ran',

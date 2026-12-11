@@ -262,10 +262,12 @@ export class ProofPackManager {
     const tests = recordedResults.filter((step) => {
       const evidence = step.evidence;
       const data = evidence?.data;
-      // A successful project_verify plan lists available commands; it ran none of them.
+      // A successful project_verify plan lists commands without running them. Keep any
+      // unfamiliar fields: even without result rows they may describe an actual run.
       if (step.tool === 'project_verify' && step.state === 'succeeded' && evidence?.ok === true &&
           !evidence.truncated && isRecord(data) && data.action === 'plan' && data.dryRun === true &&
-          Array.isArray(data.plan) && data.results === undefined) return false;
+          Array.isArray(data.plan) &&
+          Object.keys(data).every(key => ['action', 'dryRun', 'packageManager', 'requested', 'plan'].includes(key))) return false;
       return /(^|_)(test|lint|typecheck|build|coverage|verify|audit)($|_)/i.test(step.tool);
     });
     const runtime = recordedResults.filter((step) =>
