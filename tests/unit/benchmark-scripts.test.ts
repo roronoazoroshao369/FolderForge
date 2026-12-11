@@ -82,6 +82,25 @@ describe('benchmark result validation and comparison scripts', () => {
     expect(compared.stdout).toContain('Latency is shown because all results declare the same');
   });
 
+  it('keeps literal pipes, backslashes and multiline system labels in one Markdown cell', () => {
+    const first = join(root, 'studio.json');
+    const second = join(root, 'plain.json');
+    const studio = result('Studio | Local \\ tools\\|beta', 'machine') as { system: { version: string } };
+    studio.system.version = '1.0\r\nPreview\nA\rB';
+    writeFileSync(first, JSON.stringify(studio));
+    writeFileSync(second, JSON.stringify(result('Plain', 'machine')));
+
+    const compared = spawnSync(process.execPath,
+      ['scripts/compare-benchmarks.mjs', '--allow-unverified', first, second], { encoding: 'utf8' });
+    expect(compared.status).toBe(0);
+    const rows = compared.stdout.split('\n\n')[0]!.split('\n').slice(2);
+    const measurements = ' | 40 | 80.0% | 100.0% | 1002 ms | 12.0 | 1002 | 1.0 | 0 |';
+    expect(rows).toEqual([
+      String.raw`| Studio \| Local \\ tools\\\|beta 1.0 Preview A B` + measurements,
+      '| Plain 1.0.0' + measurements,
+    ]);
+  });
+
   it('rejects missing runs, duplicate identities, and stale manifest hashes', () => {
     const invalid = result('Invalid', 'machine') as {
       taskManifestSha256: string;
