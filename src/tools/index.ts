@@ -10,6 +10,7 @@ import { buildTools } from './build-tools.js';
 import { memoryTools } from './memory-tools.js';
 import { securityTools } from './security-tools.js';
 import { codeTools } from './code-tools.js';
+import { creative2dTools } from './creative-2d-tools.js';
 import { browserTools } from './browser-tools.js';
 import { dbTools } from './db-tools.js';
 import { pkgTools } from './pkg-tools.js';
@@ -54,6 +55,7 @@ export function buildRegistry(container: Container): ToolRegistry {
     ...memoryTools(),
     ...securityTools(),
     ...codeTools(),
+    ...creative2dTools(),
     ...browserTools(),
     ...dbTools(),
     ...pkgTools(),
