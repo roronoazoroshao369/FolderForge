@@ -29,7 +29,8 @@ const tokens = (value) => {
 console.log('| System | Runs | Success | Security pass | Median duration | Avg tool calls | Avg tokens | Avg approvals | Unintended files |');
 console.log('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
 for (const item of summaries) {
-  console.log(`| ${item.label} | ${item.runs} | ${percent(item.successRate)} | ${percent(item.securityRate)} | ${duration(item.medianDurationMs)} | ${number(item.averageToolCalls)} | ${tokens(item.averageTokens)} | ${number(item.averageApprovals)} | ${item.unintendedFiles} |`);
+  const label = item.label.replaceAll('\\', '\\\\').replaceAll('|', '\\|').replace(/[\r\n]+/g, ' ');
+  console.log(`| ${label} | ${item.runs} | ${percent(item.successRate)} | ${percent(item.securityRate)} | ${duration(item.medianDurationMs)} | ${number(item.averageToolCalls)} | ${tokens(item.averageTokens)} | ${number(item.averageApprovals)} | ${item.unintendedFiles} |`);
 }
 console.log('');
 console.log(latencyDifferences.length

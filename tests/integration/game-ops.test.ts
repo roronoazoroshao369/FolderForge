@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, realpathSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type Server, type Socket } from 'node:net';
@@ -199,6 +199,8 @@ describe('game tools integration (Godot Step 1 - read tier)', () => {
 
   it('lists project files with res:// paths and kinds, skipping caches', async () => {
     const { registry } = setup(ws);
+    writeFileSync(join(ws, 'fx.gdshader'), 'shader_type canvas_item;\n');
+    writeFileSync(join(ws, 'notes.txt'), 'Asset notes\n');
     const res = data<{
       count: number;
       files: Array<{ resPath: string; kind: string }>;
@@ -207,6 +209,8 @@ describe('game tools integration (Godot Step 1 - read tier)', () => {
     expect(byPath.get('res://main.tscn')).toBe('scene');
     expect(byPath.get('res://player.gd')).toBe('script');
     expect(byPath.get('res://assets/icon.svg')).toBe('asset');
+    expect(byPath.get('res://notes.txt')).toBe('other');
+    expect(byPath.get('res://fx.gdshader')).toBe('resource');
     // .godot cache dir is skipped (project.godot itself is fine to include).
     expect([...byPath.keys()].some((p) => p.includes('/.godot/'))).toBe(false);
   });
@@ -1760,6 +1764,25 @@ describe('game tools integration (Godot Step 5d - editor/scene helpers, 149/149)
     );
     expect(read.content).toContain('type="Resource"');
     expect(read.content).toContain('score = 42');
+  });
+
+  it.each(['read', 'set'])('requires an existing .tres file for game_manage_resource %s', async (op) => {
+    const { registry } = setup(ws, 'danger');
+    // Opaque sentinel, not a serialized Godot resource.
+    const files = [
+      { name: 'palette.res', bytes: Buffer.from([0x01, 0x02, 0xff]) },
+      { name: 'notes.txt', bytes: Buffer.from('Palette notes\n') },
+    ];
+    for (const { name, bytes } of files) {
+      const file = join(ws, name);
+      writeFileSync(file, bytes);
+      const result = await registry.call('game_manage_resource', {
+        projectPath: ws, op, resPath: `res://${name}`, ...(op === 'set' ? { key: 'score', value: 42 } : {}),
+      });
+      expect(result).toMatchObject({ ok: false, error: expect.stringContaining('.tres') });
+      expect(result.data).toBeUndefined();
+      expect(readFileSync(file)).toEqual(bytes);
+    }
   });
 
   it('validates required args for game_manage_resource', async () => {

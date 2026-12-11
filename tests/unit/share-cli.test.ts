@@ -121,6 +121,7 @@ describe('folderforge share', () => {
     expect(token).toMatch(/^[A-Za-z0-9_-]{30,}$/);
     expect(out).toContain(`Bearer ${token}`);
     expect(out).toContain('in-memory only');
+    expect(out).toContain('MCP server URL + Bearer credential');
     expect(out).toContain('Share session ended');
     expect(out).toContain('credential invalidated');
     // Teardown order: tunnel first, then the server (no leftover processes).
@@ -264,6 +265,16 @@ describe('folderforge share', () => {
     expect(result.exitCode).toBe(0);
     expect(harness.servers[0]!.auth).toBe('oauth');
     expect(harness.written.join('')).toContain('Auth: oauth');
+  });
+
+  it('gives OAuth sign-in guidance for a public OAuth share without requesting a static bearer', async () => {
+    const harness = makeDeps({ hasOAuthConfig: () => true });
+    const result = await runUntilStop(harness, ['--auth', 'oauth', '--tunnel', 'cloudflare', '--project', project()]);
+    expect(result.exitCode).toBe(0);
+    const out = harness.written.join('');
+    expect(out).toContain('MCP URL: https://brave-fox-123.trycloudflare.com/mcp');
+    expect(out).toContain('select OAuth and sign in when prompted');
+    expect(out).not.toContain('Bearer credential');
   });
 
   it('rejects bad flags and --tunnel-id without --tunnel openai', async () => {

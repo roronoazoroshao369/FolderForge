@@ -664,7 +664,9 @@ export async function executeShareCli(
         : 'Auth: oauth (reusing the project\'s OAuth configuration)',
       `Tunnel: ${tunnelMode}${tunnelUrl ? ` — ${tunnelUrl}` : ''}${options.tunnel === null && tunnelMode === 'cloudflare' ? ' (auto-selected)' : ''}`,
       ttlLine,
-      'Paste into your MCP client (ChatGPT: Settings → Connectors → MCP server URL + Bearer credential).',
+      options.auth === 'oauth'
+        ? 'Enter the MCP server URL in an OAuth-capable client, then select OAuth and sign in when prompted.'
+        : 'Paste into your MCP client (ChatGPT: Settings → Connectors → MCP server URL + Bearer credential).',
       'Press Ctrl+C to stop: the tunnel closes and the credential dies with this process.',
       '',
     ].join('\n'),

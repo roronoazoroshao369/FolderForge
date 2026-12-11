@@ -124,6 +124,9 @@ export const FROZEN_TOOLS: readonly FrozenTool[] = [
   { name: 'distributed_worker_complete', mutates: true, risk: 'MEDIUM' },
   { name: 'distributed_worker_fail', mutates: true, risk: 'MEDIUM' },
 
+  // --- in-memory creative source ---
+  { name: 'creative_generate_svg', mutates: false, risk: 'LOW' },
+
   // --- files ---
   { name: 'file_read', mutates: false, risk: 'LOW' },
   { name: 'file_read_many', mutates: false, risk: 'LOW' },
