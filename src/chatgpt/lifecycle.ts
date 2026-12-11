@@ -391,15 +391,22 @@ export function deriveChatGptLifecycle(
   input: ChatGptLifecycleInput,
 ): ChatGptLifecycleSnapshot {
   const diagnostics = input.diagnostics ?? [];
-  const failure = diagnostics.find(
-    (diagnostic) => diagnostic.status === "fail" && diagnostic.errorState,
-  );
+  // A live PID contradicts only the recorded stop of this local server.
+  // Keep the original diagnostics as history and for the traffic evidence gate.
+  const currentDiagnostics = diagnostics.filter((item) => !(
+    input.receiptExists && input.serverAlive &&
+    item.id === "runtime.local_server" && item.stage === "LOCAL_SERVER_READY" &&
+    item.status === "fail" && item.errorState === "LOCAL_SERVER_STOPPED"
+  ));
+  const isRecordedFailure = (item: ChatGptDiagnostic) =>
+    item.status === "fail" && Boolean(item.errorState);
+  const failure = currentDiagnostics.find(isRecordedFailure);
   const currentActivity =
     input.authenticatedActivity === true &&
     input.receiptExists &&
     input.serverAlive &&
     (!input.tunnelRequired || input.tunnelAlive) &&
-    !failure;
+    !diagnostics.some(isRecordedFailure);
   const items = timeline(input, currentActivity);
   let state: ChatGptLifecycleState;
   let overall: ChatGptOverallStatus;
@@ -438,7 +445,7 @@ export function deriveChatGptLifecycle(
   }
 
   const actions = new Set<string>();
-  for (const diagnostic of diagnostics) {
+  for (const diagnostic of currentDiagnostics) {
     if (diagnostic.status === "fail" && diagnostic.repairAction)
       actions.add(diagnostic.repairAction);
   }
