@@ -102,9 +102,9 @@ def make_slide(obj):
     curve.update()
 
 
-def slide_curve(obj, editable):
+def editable_slide_curve(obj):
     action = obj.animation_data.action if obj.animation_data else None
-    if action is None or (editable and action.name != "FF Slide"):
+    if action is None or action.name != "FF Slide":
         raise RuntimeError("Missing attached action on " + obj.name)
     curve = action.fcurves.find("location", index=0)
     if curve is None:
@@ -116,10 +116,10 @@ def observe_motion(obj, editable):
     scene = bpy.context.scene
     if scene.render.fps != 24 or scene.render.fps_base != 1.0:
         raise RuntimeError("Expected an explicit 24 fps time base")
-    curve = slide_curve(obj, editable)
     result = {"samples": []}
     if editable:
         # Only the editable source promises this action identity and key layout.
+        curve = editable_slide_curve(obj)
         result["editableKeys"] = [[p.co.x, p.co.y, p.interpolation] for p in curve.keyframe_points]
     try:
         for frame in (0, 12, 18, 24):
@@ -214,7 +214,7 @@ def create():
         vertex.co.x *= 2  # Change persisted mesh geometry, not the object's transform.
     obj.data.update()
     face_uvs(obj, True, REVISED_TOP)  # Leave the opposite face untouched.
-    curve = slide_curve(obj, editable=True)
+    curve = editable_slide_curve(obj)
     peak, = [p for p in curve.keyframe_points if p.co.x == 12]
     peak.co = (18, 2)  # Revise the reopened action, not a duplicate.
     curve.update()
