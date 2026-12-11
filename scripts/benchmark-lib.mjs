@@ -74,6 +74,9 @@ export function validateResult(result, source = '<memory>') {
   const minimum = Number(manifest.minimumRunsPerTask ?? 5);
   for (const [taskId, count] of counts) {
     if (count < minimum) throw new Error(`${source}: ${taskId} has ${count} runs; minimum is ${minimum}.`);
+    for (let run = 1; run <= count; run += 1) {
+      if (!seen.has(`${taskId}:${run}`)) throw new Error(`${source}: ${taskId} is missing run ${run}.`);
+    }
   }
   return { manifest, hash, result };
 }

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { validateResult } from '../../scripts/benchmark-lib.mjs';
 
 interface TaskManifest {
   suite: string;
@@ -98,6 +99,17 @@ describe('benchmark result validation and comparison scripts', () => {
     );
     expect(executed.status).not.toBe(0);
     expect(executed.stderr).toMatch(/task manifest hash does not match/i);
+  });
+
+  it.each([1, 3])('rejects a missing numbered run %i even when that task still has the minimum number of measurements', (missing) => {
+    const input = result('Fixture', 'machine') as { runs: Array<{ taskId: string; run: number; success: boolean }> };
+    const first = input.runs[0]!;
+    const last = Math.max(...input.runs.filter(row => row.taskId === first.taskId).map(row => row.run));
+    input.runs.unshift({ ...first, run: last + 1, success: true });
+    // Only this task has the extra run, and its measurements are not in time order.
+    expect(() => validateResult(input)).not.toThrow();
+    input.runs = input.runs.filter(row => row.taskId !== first.taskId || row.run !== missing);
+    expect(() => validateResult(input)).toThrow(`${first.taskId} is missing run ${missing}`);
   });
 
   it('keeps host-sensitive cold startup informational while deterministic workloads gate releases', () => {
