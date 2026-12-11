@@ -18,3 +18,9 @@ These disposable fixtures used real applications and synthetic assets. The linke
 - The benchmark comparison guard in #324 did not run a workload. The Godot scene-input check in #325 did not run a playtest. The [managed Godot session](https://github.com/roronoazoroshao/FolderForge/issues/296) and [first-client-action evidence](https://github.com/roronoazoroshao/FolderForge/issues/297) remain separate.
 - [#318](https://github.com/roronoazoroshao/FolderForge/issues/318) closed the Marketplace desktop visual regression only: its [merged-main visual job](https://github.com/roronoazoroshao/FolderForge/actions/runs/48583724223/job/149384149095) found zero differing pixels with the existing threshold. Later success did not turn earlier cancelled macOS jobs into passes.
 - [#326](https://github.com/roronoazoroshao/FolderForge/pull/326) was open at this snapshot. Its Blender animation and Godot UV import evidence belongs to that candidate, not to the main revision above.
+
+## Later on December 11: #326 merged
+
+[#326](https://github.com/roronoazoroshao/FolderForge/pull/326) passed all eight hosted jobs on both the [PR head `78376e74`](https://github.com/roronoazoroshao/FolderForge/actions/runs/48679939081) and [merged main `cf55fc41`](https://github.com/roronoazoroshao/FolderForge/actions/runs/48682289071). The ordinary suite intentionally skipped both native opt-ins. In a separate disposable run on the integrated PR source and lockfile, both passed: Blender 4.3.2 recovered editable animation keys and checked motion after GLB reimport; Godot 4.7.2 checked revised UVs and an unchanged face on those exports. Godot did not play the animation or start a managed scene.
+
+[#327](https://github.com/roronoazoroshao/FolderForge/issues/327) tracks deferred real-client and operational acceptance. No client delivery or full outcome was verified here. **Complete Goal Map outcomes: 0/8. Operational C0: HOLD.**
