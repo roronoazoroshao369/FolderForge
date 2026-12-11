@@ -149,6 +149,24 @@ describe('game tools integration (Godot Step 1 - read tier)', () => {
     expect(scene.nodes.find(node => node.name === 'Player')?.instance).toBe(scene.resources[0]?.id);
   });
 
+  it.each([
+    ['empty file', ''],
+    ['editor notes only', '; Draft lobby scene\r\n'],
+    ['unfinished first line', '[gd_scene format=3'],
+  ])('rejects a draft .tscn without a complete scene declaration: %s', async (_label, contents) => {
+    writeFileSync(join(ws, 'draft.tscn'), contents);
+    const { registry } = setup(ws);
+    const result = await registry.call('game_read_scene', { projectPath: ws, scenePath: 'res://draft.tscn' });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('gd_scene') });
+  });
+
+  it('reads a minimal declared scene after a leading comment and blank line', async () => {
+    writeFileSync(join(ws, 'lobby.tscn'), '; Lobby\r\n\r\n[gd_scene format=3]\r\n[node name="Lobby" type="Node"]\r\n');
+    const { registry } = setup(ws);
+    const result = await registry.call('game_read_scene', { projectPath: ws, scenePath: 'res://lobby.tscn' });
+    expect(result).toMatchObject({ ok: true, data: { nodeCount: 1, nodes: [{ name: 'Lobby', type: 'Node' }], resources: [] } });
+  });
+
   it('rejects a listed SVG asset instead of reporting an empty scene', async () => {
     const { registry } = setup(ws);
     const result = await registry.call('game_read_scene', { projectPath: ws, scenePath: 'res://assets/icon.svg' });

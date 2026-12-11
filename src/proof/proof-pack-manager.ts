@@ -259,9 +259,17 @@ export class ProofPackManager {
       Number.isSafeInteger(step.attempts) && step.attempts > 0 &&
       typeof step.evidence?.ok === 'boolean' && !step.evidence.approvalId,
     );
-    const tests = recordedResults.filter((step) =>
-      /(^|_)(test|lint|typecheck|build|coverage|verify|audit)($|_)/i.test(step.tool),
-    );
+    const tests = recordedResults.filter((step) => {
+      const evidence = step.evidence;
+      const data = evidence?.data;
+      // A successful project_verify plan lists commands without running them. Keep any
+      // unfamiliar fields: even without result rows they may describe an actual run.
+      if (step.tool === 'project_verify' && step.state === 'succeeded' && evidence?.ok === true &&
+          !evidence.truncated && isRecord(data) && data.action === 'plan' && data.dryRun === true &&
+          Array.isArray(data.plan) &&
+          Object.keys(data).every(key => ['action', 'dryRun', 'packageManager', 'requested', 'plan'].includes(key))) return false;
+      return /(^|_)(test|lint|typecheck|build|coverage|verify|audit)($|_)/i.test(step.tool);
+    });
     const runtime = recordedResults.filter((step) =>
       /browser|process|game|http|server|runtime/i.test(step.tool),
     );

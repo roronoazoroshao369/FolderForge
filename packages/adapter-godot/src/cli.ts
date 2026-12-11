@@ -193,6 +193,7 @@ export class GodotCli {
       return { ok: false, error: 'Expected a text .tscn scene file.' };
     }
     const text = readFileSync(file, 'utf8');
+    if (!hasSceneDeclaration(text)) return { ok: false, error: 'Expected a leading [gd_scene] declaration.' };
 
     const resources: GodotSceneInfo['resources'] = [];
     const extRe = /\[ext_resource\s+([^\]]*)\]/g;
@@ -1096,6 +1097,24 @@ function parseVersion(s: string | undefined): string | undefined {
   if (!s) return undefined;
   const m = s.match(/\b(\d+\.\d+(?:\.\d+)?[^\s]*)\b/);
   return m ? m[1] : undefined;
+}
+
+/** Recognize the complete first tag, not engine-level validity of all scene fields or nodes. */
+function hasSceneDeclaration(text: string): boolean {
+  const prefix = ['[', 'gd_scene'];
+  let matched = 0;
+  let depth = 0;
+  // Treat comments and quoted fields as whole tokens so their brackets cannot close the tag.
+  for (const [token] of text.matchAll(/;[^\r\n]*|"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|\[|\]|[^\s";[\]]+/g)) {
+    if (token.startsWith(';')) continue;
+    if (matched < prefix.length) {
+      if (token !== prefix[matched]) return false;
+      matched++;
+    }
+    if (token === '[') depth++;
+    else if (token === ']' && --depth === 0) return true;
+  }
+  return false;
 }
 
 /** Read only the ID field inside the already-extracted ext_resource header. */

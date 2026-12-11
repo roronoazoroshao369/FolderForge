@@ -35,13 +35,15 @@ export function simpleDiff(before: string, after: string, label = 'file'): strin
   while (i < n) lines.push(`- ${a[i++]}`);
   while (j < m) lines.push(`+ ${b[j++]}`);
 
-  // Keep the existing leading preview unless it would show no edit at all.
+  // Keep the leading preview unless it hides the first edit or splits its remove/add pair.
   const limit = 400;
   if (lines.length > limit) {
     const firstEdit = lines.findIndex((line, index) => index >= 2 && !line.startsWith('  '));
     let end = limit;
     let preview: string[];
-    if (firstEdit >= limit) {
+    const splitsFirstReplacement = firstEdit === limit - 1 &&
+      lines[firstEdit]!.startsWith('- ') && lines[limit]!.startsWith('+ ');
+    if (firstEdit >= limit || splitsFirstReplacement) {
       const start = firstEdit - 3; // retain context immediately before the edit
       preview = [...lines.slice(0, 2), `... (${start - 2} earlier lines omitted)`];
       end = Math.min(lines.length, start + limit - preview.length);
