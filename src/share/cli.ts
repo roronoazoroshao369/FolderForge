@@ -141,9 +141,9 @@ export function shareHelp(): string {
     '  -p, --project <d>  Project root to share (default: cwd)',
     '  -h, --help         Show this help',
     '',
-    'The command prints the MCP URL, the temporary credential, and the tunnel id',
-    '(when --tunnel openai). Ctrl+C or the TTL deadline tears everything down:',
-    'the tunnel closes and the temporary credential is invalidated with the process.',
+    'The command prints connection details for the selected mode. Press Ctrl+C to stop',
+    'the share, or let its TTL expire. The temporary share token works only for its session.',
+    'Stopping the share does not revoke tokens issued by your OAuth provider.',
     '',
   ].join('\n');
 }
@@ -667,7 +667,9 @@ export async function executeShareCli(
       options.auth === 'oauth'
         ? 'Enter the MCP server URL in an OAuth-capable client, then select OAuth and sign in when prompted.'
         : 'Paste into your MCP client (ChatGPT: Settings → Connectors → MCP server URL + Bearer credential).',
-      'Press Ctrl+C to stop: the tunnel closes and the credential dies with this process.',
+      options.auth === 'oauth'
+        ? 'Press Ctrl+C to stop this share without revoking OAuth tokens.'
+        : 'Press Ctrl+C to stop: the tunnel closes and the credential dies with this process.',
       '',
     ].join('\n'),
   );
@@ -693,7 +695,9 @@ export async function executeShareCli(
   });
   writeHuman(
     `${stopReason === 'ttl-expired' ? 'TTL expired — ' : ''}` +
-      'Share session ended: tunnel closed, temporary credential invalidated.\n',
+      (options.auth === 'oauth'
+        ? 'Share session ended. FolderForge did not revoke OAuth tokens.\n'
+        : 'Share session ended: tunnel closed, temporary credential invalidated.\n'),
   );
   emitEvent({ type: 'share.ended', reason: stopReason });
   return done(0);
