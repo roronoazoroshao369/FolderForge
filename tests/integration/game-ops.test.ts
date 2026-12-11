@@ -199,6 +199,8 @@ describe('game tools integration (Godot Step 1 - read tier)', () => {
 
   it('lists project files with res:// paths and kinds, skipping caches', async () => {
     const { registry } = setup(ws);
+    writeFileSync(join(ws, 'fx.gdshader'), 'shader_type canvas_item;\n');
+    writeFileSync(join(ws, 'notes.txt'), 'Asset notes\n');
     const res = data<{
       count: number;
       files: Array<{ resPath: string; kind: string }>;
@@ -207,6 +209,8 @@ describe('game tools integration (Godot Step 1 - read tier)', () => {
     expect(byPath.get('res://main.tscn')).toBe('scene');
     expect(byPath.get('res://player.gd')).toBe('script');
     expect(byPath.get('res://assets/icon.svg')).toBe('asset');
+    expect(byPath.get('res://notes.txt')).toBe('other');
+    expect(byPath.get('res://fx.gdshader')).toBe('resource');
     // .godot cache dir is skipped (project.godot itself is fine to include).
     expect([...byPath.keys()].some((p) => p.includes('/.godot/'))).toBe(false);
   });

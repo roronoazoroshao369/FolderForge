@@ -88,6 +88,7 @@ const KIND_BY_EXT: Record<string, GodotProjectFile['kind']> = {
   '.cs': 'script',
   '.tres': 'resource',
   '.res': 'resource',
+  '.gdshader': 'resource',
   '.png': 'asset',
   '.jpg': 'asset',
   '.jpeg': 'asset',
