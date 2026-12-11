@@ -122,8 +122,8 @@ describe('folderforge share', () => {
     expect(out).toContain(`Bearer ${token}`);
     expect(out).toContain('in-memory only');
     expect(out).toContain('MCP server URL + Bearer credential');
-    expect(out).toContain('Share session ended');
-    expect(out).toContain('credential invalidated');
+    expect(out).toContain('the credential dies with this process');
+    expect(out).toContain('Share session ended: tunnel closed, temporary credential invalidated');
     // Teardown order: tunnel first, then the server (no leftover processes).
     expect(harness.stopped).toEqual(['tunnel:7777', 'server']);
     expect(harness.tunnelsStarted).toEqual([7_777]);
@@ -275,6 +275,25 @@ describe('folderforge share', () => {
     expect(out).toContain('MCP URL: https://brave-fox-123.trycloudflare.com/mcp');
     expect(out).toContain('select OAuth and sign in when prompted');
     expect(out).not.toContain('Bearer credential');
+    expect(out).toContain('Press Ctrl+C to stop this share without revoking OAuth tokens.');
+    expect(out).toContain('Share session ended. FolderForge did not revoke OAuth tokens.');
+    expect(out).not.toMatch(/credential dies|credential invalidated/i);
+  });
+
+  it('does not announce an ended OAuth share if local shutdown fails', async () => {
+    const harness = makeDeps({
+      hasOAuthConfig: () => true,
+      startServer: async () => ({ port: 7777, close: async () => { throw new Error('fixture close failed'); } }),
+    });
+    await expect(runUntilStop(harness, ['--auth', 'oauth', '--tunnel', 'none', '--project', project()]))
+      .rejects.toThrow('fixture close failed');
+    expect(harness.written.join('')).not.toContain('Share session ended');
+  });
+
+  it('distinguishes the temporary share token from externally issued OAuth tokens in help', async () => {
+    const result = await executeShareCli(['--help'], makeDeps().deps);
+    expect(result.output).toContain('The temporary share token works only for its session.');
+    expect(result.output).toContain('Stopping the share does not revoke tokens issued by your OAuth provider.');
   });
 
   it('rejects bad flags and --tunnel-id without --tunnel openai', async () => {

@@ -74,7 +74,7 @@ export function ToolsCatalogView({ catalog, filter, onFilterChange }: {
           [...byGroup.entries()].map(([group, list]) => (
             <div key={group} className="mb-5 last:mb-0">
               <h3 className="m-0 mb-2 text-xs font-semibold">
-                <Code>{group}</Code> <span className="text-muted font-normal">{list.length} tools</span>
+                <Code>{group}</Code> <span className="text-muted font-normal">{list.length} {list.length === 1 ? 'tool' : 'tools'}</span>
               </h3>
               <div className="flex flex-wrap gap-1.5">
                 {list.map((t) => (

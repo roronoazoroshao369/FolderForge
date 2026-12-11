@@ -56,6 +56,16 @@ describe.skipIf(!installed && !required)('Mission Control Tools catalog observat
     expect(text).not.toMatch(/No tools match|different filter|last known/i);
   });
 
+  it('uses singular and plural tool labels in group headings', () => {
+    const shared = { group: 'art', risk: 'LOW', mutates: false } as const;
+    const catalog = fresh({ tools: [
+      { ...shared, name: 'palette_preview' },
+      { ...shared, name: 'palette_export' },
+    ] });
+    expect(render(catalog)).toMatch(/\bart 2 tools\b/);
+    expect(render(catalog, 'preview')).toMatch(/\bart 1 tool\b/);
+  });
+
   it('retains known tool rows and presets after refresh failure while clearly qualifying the counts', () => {
     const text = render(failed(sample));
     expect(text).toMatch(/Last known: 1 of 1 tools/i);

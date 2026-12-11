@@ -173,6 +173,18 @@ The `workflow` group provides create/run/resume/status/list/cancel/report operat
 
 The `plugin` group provides `plugin_list`, `plugin_inspect`, `plugin_install`, `plugin_update`, `plugin_enable`, `plugin_disable`, `plugin_uninstall`, and `plugin_health`. Installed plugins default to a two-tool facade and declare per-sub-tool risk in their manifest. Trusted packages may use process mode; digest-pinned Docker/Podman mode maps declared network/filesystem/env permissions to an enforceable bounded runtime. See [`plugin-system.md`](./plugin-system.md) and [`sandbox.md`](./sandbox.md).
 
+### Creative
+
+`creative_generate_svg` returns editable SVG source for rectangles and circles.
+It does not write a file, render a preview, or publish an artifact.
+
+On the standalone CLI, `--tools-enable creative_generate_svg` adds the tool to
+any preset’s direct listing, including `adaptive`, unless it is explicitly disabled.
+With a non-adaptive preset, `--tools-groups creative` replaces the preset’s group
+list; include any other groups you want in the same comma-separated list.
+`adaptive` ignores `--tools-groups`. These flags change what is advertised, not
+what the caller is authorized to do.
+
 ### Artifacts and UI evidence
 
 The `artifact` group provides `artifact_put`, `artifact_list`, `artifact_get`,
@@ -231,7 +243,7 @@ queries are LOW; writes/migrations are HIGH.
 | `vibe` | workspace, workflow, agent, file, search, terminal, process, git, code, build | Full coding and governed-workflow surface (**71 tools** in the audited working tree). |
 | `vibe-lite` | workflow, agent, file, search, code, terminal, build, git, process, browser | Folder-scoped selected groups and workspace recovery entry points, with no fixed count cap or silent trimming. Explicit tool enables/disables and authorization still apply. |
 | `readonly` | workspace, workflow, agent, file, search, code | Exploration-oriented surface (**42 tools**); mutating calls are still denied by readonly policy rather than by group membership alone. |
-| `full` | all native groups, including plugin, artifact, distributed, marketplace, and game | Explicit opt-in to the full native surface (**304 tools** served over `tools/list` in the audited 2.8.2 tree; the registry holds 329 entries at startup, including 25 admin-only tools). Dynamic child/plugin tools may add to this count. |
+| `full` | Curated native groups, including plugin, artifact, distributed, marketplace, and game. By default it does not directly list [Creative](#creative) tools. | The audited 2.8.2 tree served **304 tools** over `tools/list` from 329 startup entries, including 25 admin-only tools. Dynamic child/plugin tools may add to this count. |
 
 ## Task presets
 

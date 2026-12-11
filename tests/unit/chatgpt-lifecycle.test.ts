@@ -178,6 +178,60 @@ describe("ChatGPT lifecycle domain model", () => {
     ).not.toBe("pass");
   });
 
+  describe("a recorded local server stop", () => {
+    const stopped: ChatGptDiagnostic = {
+      id: "runtime.local_server", stage: "LOCAL_SERVER_READY", status: "fail",
+      checkedAt: "2026-07-16T00:00:00.000Z", evidence: "Server stopped.",
+      autoRepair: true, repairAction: "start_server", errorState: "LOCAL_SERVER_STOPPED",
+    };
+    const hardFailure: ChatGptDiagnostic = {
+      id: "oauth.metadata", stage: "OAUTH_METADATA_READY", status: "fail",
+      checkedAt: stopped.checkedAt, evidence: "Metadata unavailable.",
+      autoRepair: false, repairAction: "verify_metadata", errorState: "METADATA_INVALID",
+    };
+    const live = {
+      receiptExists: true, serverAlive: true, tunnelRequired: false, tunnelAlive: false,
+      checks: { localServer: "fail", resourceMetadata: "pass" } as const,
+    };
+
+    it("keeps the stopped check as history rather than a current failure or start suggestion", () => {
+      const snapshot = deriveChatGptLifecycle({ ...live, diagnostics: [stopped] });
+      expect(snapshot).toMatchObject({ state: "WAITING_FOR_CHATGPT_CLIENT", overall: "waiting_for_chatgpt" });
+      expect(snapshot.timeline.find((row) => row.stage === "LOCAL_SERVER_READY"))
+        .toMatchObject({ status: "pass", evidence: "" });
+      expect(snapshot.actions).not.toContain("start_server");
+      expect(snapshot.diagnostics).toEqual([stopped]);
+    });
+
+    it("keeps the first unrelated current error and its repair ahead of any traffic", () => {
+      const later: ChatGptDiagnostic = { ...hardFailure, id: "auth0.tenant", errorState: "AUTH0_UNREACHABLE" };
+      const diagnostics = [stopped, hardFailure, later];
+      const snapshot = deriveChatGptLifecycle({ ...live, authenticatedActivity: true, diagnostics });
+      expect(snapshot).toMatchObject({ state: "METADATA_INVALID", overall: "needs_attention" });
+      expect(snapshot.actions).toContain("verify_metadata");
+      expect(snapshot.actions).not.toContain("start_server");
+      expect(snapshot.diagnostics).toEqual(diagnostics);
+    });
+
+    it("does not promote traffic while the last recorded check is still a hard failure", () => {
+      const snapshot = deriveChatGptLifecycle({ ...live, authenticatedActivity: true, diagnostics: [stopped] });
+      expect(snapshot.overall).not.toBe("connected");
+      expect(snapshot.timeline.find((row) => row.stage === "CONNECTED")?.status).not.toBe("pass");
+    });
+
+    it.each([
+      { receiptExists: true, serverAlive: false, diagnostic: stopped },
+      { receiptExists: false, serverAlive: true, diagnostic: stopped },
+      { receiptExists: true, serverAlive: true, diagnostic: { ...stopped, id: "another.check" } },
+    ])("preserves an uncontradicted stop with receipt=$receiptExists, alive=$serverAlive and ID=$diagnostic.id", ({ receiptExists, serverAlive, diagnostic }) => {
+      const snapshot = deriveChatGptLifecycle({
+        ...live, receiptExists, serverAlive, diagnostics: [diagnostic, hardFailure],
+      });
+      expect(snapshot).toMatchObject({ state: "LOCAL_SERVER_STOPPED", overall: "stopped" });
+      expect(snapshot.actions).toContain("start_server");
+    });
+  });
+
   it.each([
     { receiptExists: true, serverAlive: false, expected: "fail" },
     { receiptExists: true, serverAlive: true, expected: "pass" },
