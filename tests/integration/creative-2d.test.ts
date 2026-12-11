@@ -53,7 +53,7 @@ it('reopens the editable SVG before and after revising its named shape', async (
   await revise();
 });
 
-it.each([0, 410])('shows the named SVG revision after %i unchanged layers', async (layers) => {
+it.each([0, 395, 396, 410])('shows the named SVG revision after %i unchanged layers', async (layers) => {
   const { call } = fixture(isolatedFixture());
   const groups = (part: string) => Array.from({ length: layers }, (_, i) => `<g id="${part}-${i}"/>`);
   const head = ['<svg xmlns="http://www.w3.org/2000/svg">', ...groups('under')];
@@ -68,6 +68,17 @@ it.each([0, 410])('shows the named SVG revision after %i unchanged layers', asyn
     ...tail.map((line) => `  ${line}`)];
   if (!layers) {
     expect(revised.diff).toBe([...headers, ...body].join('\n'));
+  } else if (layers === 395 || layers === 396) {
+    // The pair just fits at 395 layers; at 396 the removal would fill the last slot.
+    const preview = revised.diff!.split('\n');
+    expect(preview.slice(0, 2)).toEqual(headers);
+    if (layers === 395) expect(preview[2]).toBe('  ' + head[0]);
+    else expect(preview[2]).toMatch(/^\.\.\. \(\d+ earlier lines omitted\)$/);
+    const removed = preview.indexOf('- ' + badge(BLUE));
+    expect(removed).toBeGreaterThanOrEqual(2);
+    expect(preview[removed + 1], 'the revision must not look like a deletion').toBe('+ ' + badge(ORANGE));
+    expect(preview.at(-1)).toMatch(/^\.\.\. \(\d+ more lines\)$/);
+    expect(preview.length).toBeLessThanOrEqual(401); // 400 preview entries plus the omitted-tail marker.
   } else {
     // The 400-line preview retains both headers and the edit; the final count is additional.
     expect(revised.diff?.split('\n')).toEqual([...headers, '... (408 earlier lines omitted)',
