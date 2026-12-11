@@ -11,7 +11,7 @@ const initial = { extents: [1, 1, 1], rgb: [0.8, 0.05, 0.05] };
 const revised = { extents: [2, 1, 1], rgb: [0.05, 0.8, 0.05] };
 type Shape = typeof initial;
 type NamedShape = Shape & { object: string; material: string };
-type Observation = NamedShape & { uv: FaceUvs };
+type Observation = NamedShape & { uv: FaceUvs; motion: Motion };
 
 function checkState(actual: NamedShape, wanted: Shape) {
   assert.equal(actual.object, 'FF Block');
@@ -61,6 +61,31 @@ it('rejects stale UVs, swapped corners and a changed control face without consul
   const swapped = [revisedTop[1]!, revisedTop[0]!, ...revisedTop.slice(2)];
   expect(() => checkUvs({ ...after, top: swapped }, revisedTop)).toThrow(/top UV/);
   expect(() => checkUvs({ ...after, bottom: originalTop }, revisedTop)).toThrow(/bottom UV/);
+});
+
+type Motion = { samples: number[][]; editableKeys?: [number, number, string][] };
+const seconds = [0, 0.5, 0.75, 1];
+const originalX = [0, 1, 0.5, 0];
+const revisedX = [0, 4 / 3, 2, 0];
+
+function checkMotion(motion: Motion, expectedX: number[]) {
+  assert.equal(motion.samples.length, seconds.length, 'motion sample count');
+  for (const [i, time] of seconds.entries()) {
+    const row = motion.samples[i];
+    const expected = [time, expectedX[i]!, 0, 0];
+    assert.ok(Array.isArray(row) && row.length === 4 && expected.every((v, axis) =>
+      Number.isFinite(row[axis]) && Math.abs(row[axis]! - v) < 0.0001), 'motion at ' + time + 's');
+  }
+}
+
+it('rejects stale motion, wrong timing alone, wrong amplitude alone, and a motionless export', () => {
+  const sample = (x: number[]): Motion => ({ samples: x.map((v, i) => [seconds[i]!, v, 0, 0]) });
+  checkMotion(sample(originalX), originalX);
+  checkMotion(sample(revisedX), revisedX);
+  expect(() => checkMotion(sample(originalX), revisedX)).toThrow(/motion/);
+  expect(() => checkMotion(sample([0, 2, 1, 0]), revisedX)).toThrow(/motion/); // Old peak time only.
+  expect(() => checkMotion(sample([0, 2 / 3, 1, 0]), revisedX)).toThrow(/motion/); // Old peak value only.
+  expect(() => checkMotion(sample([0, 0, 0, 0]), revisedX)).toThrow(/motion/);
 });
 
 function checkPreview(bytes: Buffer, revision: 'original' | 'revised') {
@@ -118,17 +143,24 @@ it.skipIf(!nativeRequested)('reopens the editable revision and rejects a real st
     const oldBlend = inspect('create'); // Reopened original .blend, before revising the same mesh.
     checkState(oldBlend, initial);
     checkUvs(oldBlend.uv, originalTop);
+    assert.deepEqual(oldBlend.motion.editableKeys, [[0, 0, 'LINEAR'], [12, 1, 'LINEAR'], [24, 0, 'LINEAR']]);
+    checkMotion(oldBlend.motion, originalX);
     const newBlend = inspect('reopen'); // Fresh process exports from the reopened revision.
     checkState(newBlend, revised);
     checkUvs(newBlend.uv, revisedTop);
+    assert.deepEqual(newBlend.motion.editableKeys, [[0, 0, 'LINEAR'], [18, 2, 'LINEAR'], [24, 0, 'LINEAR']]);
+    checkMotion(newBlend.motion, revisedX);
     const oldGlb = inspect('import-original');
     checkState(oldGlb, initial); // A real, importable original, not corrupt input.
     expect(() => checkState(oldGlb, revised)).toThrow(/mesh extents/);
     checkUvs(oldGlb.uv, originalTop);
     expect(() => checkUvs(oldGlb.uv, revisedTop)).toThrow(/top UV/); // No shape or paint inputs.
+    checkMotion(oldGlb.motion, originalX);
+    expect(() => checkMotion(oldGlb.motion, revisedX)).toThrow(/motion at/);
     const newGlb = inspect('import-revised');
     checkState(newGlb, revised);
     checkUvs(newGlb.uv, revisedTop);
+    checkMotion(newGlb.motion, revisedX);
     for (const revision of ['original', 'revised'] as const) {
       checkPreview(readFileSync(join(art, revision + '.png')), revision);
     }
