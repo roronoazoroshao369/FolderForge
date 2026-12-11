@@ -80,12 +80,13 @@ function OpenFolderPicker(props: FolderPickerProps) {
         </div>
 
         <div className="rounded-lg border border-border bg-[#0b1119] max-h-64 overflow-y-auto">
-          {busy && !browse ? (
-            <div className="p-4 grid place-items-center text-muted">
+          {!browse && (busy || error === null) ? (
+            <div role="status" className="flex items-center justify-center gap-2 p-4 text-xs text-muted">
               <Loader2 size={18} className="animate-spin" aria-hidden />
+              Loading folders…
             </div>
           ) : browse && browse.directories.length === 0 ? (
-            <div className="p-4 text-center text-xs text-muted">No subfolders here.</div>
+            <div className="p-4 text-center text-xs text-muted">No visible subfolders.</div>
           ) : (
             <ul className="m-0 p-1 list-none">
               {browse?.directories.map((d) => (
