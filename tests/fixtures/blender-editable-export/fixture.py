@@ -86,12 +86,59 @@ def face_uvs(obj, top, assign=None):
     return [corners[i] for i in range(4)]
 
 
-def observation():
+def clock_24fps(scene):
+    scene.render.fps = 24
+    scene.render.fps_base = 1.0
+    scene.frame_start, scene.frame_end = 0, 24
+    scene.frame_set(0)
+
+
+def make_slide(obj):
+    action = bpy.data.actions.new("FF Slide")
+    obj.animation_data_create().action = action
+    curve = action.fcurves.new(data_path="location", index=0)
+    for frame, value in ((0, 0), (12, 1), (24, 0)):
+        curve.keyframe_points.insert(frame, value).interpolation = "LINEAR"
+    curve.update()
+
+
+def editable_slide_curve(obj):
+    action = obj.animation_data.action if obj.animation_data else None
+    if action is None or action.name != "FF Slide":
+        raise RuntimeError("Missing attached action on " + obj.name)
+    curve = action.fcurves.find("location", index=0)
+    if curve is None:
+        raise RuntimeError("Missing object X-location channel")
+    return curve
+
+
+def observe_motion(obj, editable):
+    scene = bpy.context.scene
+    if scene.render.fps != 24 or scene.render.fps_base != 1.0:
+        raise RuntimeError("Expected an explicit 24 fps time base")
+    result = {"samples": []}
+    if editable:
+        # Only the editable source promises this action identity and key layout.
+        curve = editable_slide_curve(obj)
+        result["editableKeys"] = [[p.co.x, p.co.y, p.interpolation] for p in curve.keyframe_points]
+    try:
+        for frame in (0, 12, 18, 24):
+            scene.frame_set(frame)
+            evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+            result["samples"].append([scene.frame_current / 24, *evaluated.matrix_world.translation])
+    finally:
+        scene.frame_set(0)  # Preserve a stationary pose for the geometry/UV/PNG checks.
+    return result
+
+
+def observation(editable):
+    bpy.context.scene.frame_set(0)
     obj, material, shader = mesh_and_shader()
     bpy.context.view_layer.update()
     vertices = [obj.matrix_world @ vertex.co for vertex in obj.data.vertices]
     return {
         "object": obj.name, "material": material.name,
+        "motion": observe_motion(obj, editable),
         "extents": [max(v[i] for v in vertices) - min(v[i] for v in vertices) for i in range(3)],
         "rgb": list(shader.inputs["Base Color"].default_value)[:3],
         "uv": {"top": face_uvs(obj, True), "bottom": face_uvs(obj, False)},
@@ -113,8 +160,10 @@ def products(stem):
     bpy.context.view_layer.objects.active = obj
     finished(bpy.ops.export_scene.gltf(
         filepath=path(stem + ".glb"), export_format="GLB", use_selection=True,
+        export_animations=True, export_frame_range=True,
     ))
     scene = bpy.context.scene
+    scene.frame_set(0)
     scene.render.filepath = path(stem + ".png")
     finished(bpy.ops.render.render(write_still=True))
 
@@ -141,6 +190,8 @@ def create():
     camera.ortho_scale = 4
     camera_obj = bpy.data.objects.new("FF Camera", camera)
     scene = bpy.context.scene
+    clock_24fps(scene)
+    make_slide(obj)
     scene.collection.objects.link(camera_obj)
     camera_obj.location = (0, 0, 4)  # A camera points along local -Z.
     scene.camera = camera_obj
@@ -156,13 +207,19 @@ def create():
     scene.render.image_settings.color_mode = "RGBA"
     finished(bpy.ops.wm.save_as_mainfile(filepath=path("original.blend")))
     reopen("original")
-    prior = observation()
+    prior = observation(editable=True)
     products("original")
     obj, _, shader = mesh_and_shader()
     for vertex in obj.data.vertices:
         vertex.co.x *= 2  # Change persisted mesh geometry, not the object's transform.
     obj.data.update()
     face_uvs(obj, True, REVISED_TOP)  # Leave the opposite face untouched.
+    curve = editable_slide_curve(obj)
+    peak, = [p for p in curve.keyframe_points if p.co.x == 12]
+    peak.co = (18, 2)  # Revise the reopened action, not a duplicate.
+    curve.update()
+    scene = bpy.context.scene  # open_mainfile replaced the original scene.
+    scene.frame_set(0)
     paint(shader, (0.05, 0.8, 0.05))
     finished(bpy.ops.wm.save_as_mainfile(filepath=path("revised.blend")))
     return prior
@@ -175,13 +232,14 @@ def run(phase):
         return create()
     if phase == "reopen":
         reopen("revised")
-        result = observation()
+        result = observation(editable=True)
         products("revised")
         return result
     if phase in ("import-original", "import-revised"):
         finished(bpy.ops.wm.read_factory_settings(use_empty=True))
+        clock_24fps(bpy.context.scene)  # glTF animation times are in seconds, not Blender frames.
         finished(bpy.ops.import_scene.gltf(filepath=path(phase.removeprefix("import-") + ".glb")))
-        return observation()
+        return observation(editable=False)
     raise ValueError("Unknown fixture phase")
 
 
