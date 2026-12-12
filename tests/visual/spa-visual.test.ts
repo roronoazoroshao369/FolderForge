@@ -29,7 +29,7 @@ import {
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium, type Browser, type BrowserContext } from 'playwright-core';
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { execFileSync } from 'node:child_process';
 
 import { defaultConfig } from '../../src/runtime/config.js';
@@ -267,6 +267,13 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
     }
   }
 
+  // Network idle can precede the client-side React Router redirect.
+  async function waitForFleetRedirect(page: Page): Promise<void> {
+    await page.waitForURL(`${harness.baseUrl}/app/fleet`, { timeout: 10_000 });
+    await page.getByText('AI workspace', { exact: true }).waitFor({ state: 'visible' });
+    expect(new URL(page.url()).pathname).toBe('/app/fleet');
+  }
+
   it('redirects the retired Agent Loops route to Fleet without invoking legacy APIs', { timeout: 30_000 }, async () => {
     const page = await desktop.newPage();
     const legacyRequests: string[] = [];
@@ -280,9 +287,8 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
     page.on('pageerror', error => pageErrors.push(error.message));
     try {
       await page.goto(`${harness.baseUrl}/app/agent-loops`, { waitUntil: 'networkidle' });
+      await waitForFleetRedirect(page);
       expect(legacyRequests).toEqual([]);
-      expect(new URL(page.url()).pathname).toBe('/app/fleet');
-      await page.getByText('AI workspace', { exact: true }).waitFor({ state: 'visible' });
       expect(await page.getByRole('button', { name: /Create loop|Run autonomous loop|Decide council/ }).count()).toBe(0);
       expect(legacyRequests).toEqual([]);
       expect(pageErrors).toEqual([]);
@@ -304,8 +310,7 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
     page.on('pageerror', error => pageErrors.push(error.message));
     try {
       await page.goto(`${harness.baseUrl}/app/responses`, { waitUntil: 'networkidle' });
-      expect(new URL(page.url()).pathname).toBe('/app/fleet');
-      await page.getByText('AI workspace', { exact: true }).waitFor({ state: 'visible' });
+      await waitForFleetRedirect(page);
       expect(legacyRequests).toEqual([]);
       expect(pageErrors).toEqual([]);
     } finally {
@@ -344,14 +349,13 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
     page.on('pageerror', error => pageErrors.push(error.message));
     try {
       await page.goto(`${harness.baseUrl}/app/responses`, { waitUntil: 'networkidle' });
+      await waitForFleetRedirect(page);
       expect(legacyRequests).toEqual([]);
       expect(await page.getByRole('heading', { name: 'Responses gateway retired', exact: true }).count()).toBe(0);
       expect(await page.getByText(/folderforge-agent|Governed default for \/v1|Codex connection/).count()).toBe(0);
       expect(await page.getByRole('button', { name: /Save workflow|Start HTTPS tunnel|Stop tunnel|Refresh tunnel/ }).count()).toBe(0);
       expect(await page.getByRole('combobox', { name: /workflow/i }).count()).toBe(0);
       expect(await page.getByRole('link', { name: 'Go to Fleet', exact: true }).count()).toBe(0);
-      expect(new URL(page.url()).pathname).toBe('/app/fleet');
-      await page.getByText('AI workspace', { exact: true }).waitFor({ state: 'visible' });
       expect(legacyRequests).toEqual([]);
       expect(pageErrors).toEqual([]);
     } finally {
