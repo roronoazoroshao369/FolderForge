@@ -33,3 +33,32 @@ at zero. A stale trajectory on revised geometry must fail.
 This fixture controls the rate, not the editor's import defaults. It does
 not check viewport pixels, exported builds, managed sessions or delivery
 to a real client.
+
+## Optional source-removed data-pack comparison
+
+This is a **separate standalone diagnostic**, not part of the Vitest wrapper,
+release export, or production import settings. Run as a non-root Linux user
+with the same prerequisites, Blender 4.3.2 and Godot 4.7.2 stable. Use only one flag:
+
+```sh
+unset FF_NATIVE_BLENDER_GODOT_PLAYBACK
+FF_NATIVE_BLENDER_GODOT_PACK=1 FOLDERFORGE_TEST_GODOT=/absolute/path/to/godot \
+  node --test tests/fixtures/blender-godot-playback/playback.mjs
+```
+
+The pack mode uses `unshare --user --map-current-user --net`. It checks and logs
+both versions, verifies direct playback, then packs the same two GLBs as binary scenes using
+stock mesh compression (flags 0) and `IMPORT_FLAG_FORCE_DISABLE_MESH_COMPRESSION`
+(64), both at 24 fps. It deletes the source directories before loading each
+data PCK in a fresh headless process. Each variant checks material color,
+bounds, motion and triangle-referenced top and bottom UV corners. The original
+must not pass as the revision. The log includes run-specific PCK sizes and
+digests; generated files are disposable.
+
+A passing comparison **requires the stock negative control to report
+`UV=FAIL`** on both scenes (error at least 1e-5, within one 16-bit step) and
+the uncompressed case to report `UV=PASS` (strict error below 1e-5). This
+does not qualify stock precision or promise generally lossless output.
+Without opt-in, record NOT_RUN. With opt-in, missing tools, namespace failure
+or an unexpected result fail the diagnostic. No display, SDK, real-client or
+standalone executable result is implied.
