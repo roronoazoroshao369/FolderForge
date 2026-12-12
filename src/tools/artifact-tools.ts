@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { defineTool } from './registry.js';
 import type { ToolContentBlock, ToolDefinition } from '../core/types.js';
 
@@ -87,7 +88,7 @@ export function artifactTools(): ToolDefinition[] {
           const content: ToolContentBlock[] = [];
           if (metadata.mimeType.startsWith('image/')) {
             content.push({ kind: 'image', data: data.toString('base64'), mimeType: metadata.mimeType });
-          } else if (metadata.mimeType.startsWith('text/') || metadata.mimeType === 'application/json') {
+          } else if ((metadata.mimeType.startsWith('text/') || metadata.mimeType === 'application/json') && isUtf8(data)) {
             content.push({ kind: 'text', text: data.toString('utf8') });
           }
           return {

@@ -408,6 +408,17 @@ export class DistributedCoordinator {
         if (duplicate.payloadDigest !== payloadDigest) {
           throw new Error('idempotencyKey already exists with a different payload.');
         }
+        if (canonicalJson(duplicate.inputArtifacts) !== canonicalJson(inputArtifacts)) {
+          throw new Error('idempotencyKey already exists with different inputArtifacts.');
+        }
+        // An omitted retry constraint retains the original job's choice; explicit ones must agree.
+        if (input.replayPolicy !== undefined && duplicate.replayPolicy !== replayPolicy) {
+          throw new Error('idempotencyKey already exists with a different replayPolicy.');
+        }
+        if (input.requiredCapabilities !== undefined &&
+            canonicalJson(duplicate.requiredCapabilities) !== canonicalJson(requiredCapabilities)) {
+          throw new Error('idempotencyKey already exists with different requiredCapabilities.');
+        }
         return { job: cloneJob(duplicate), duplicate: true };
       }
       const now = this.now();

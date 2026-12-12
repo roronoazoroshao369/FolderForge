@@ -43,7 +43,7 @@ function mustRun(command: string, args: string[], cwd: string): string {
   return result.stdout.trim();
 }
 
-function createFixture() {
+function createFixture(tagged: string | null = '>=22', packed: string | null = tagged) {
   const path = mkdtempSync(join(tmpdir(), 'folderforge-release-bundle-'));
   temporaryRoots.push(path);
   writeFileSync(
@@ -54,7 +54,7 @@ function createFixture() {
         version: '1.2.3',
         type: 'module',
         files: ['index.js'],
-        engines: { node: '>=22' },
+        engines: tagged === null ? undefined : { node: tagged },
       },
       null,
       2,
@@ -70,6 +70,14 @@ function createFixture() {
   mustRun('git', ['commit', '-m', 'release fixture'], path);
   mustRun('git', ['tag', '-a', 'v1.2.3', '-m', 'v1.2.3'], path);
   const commit = mustRun('git', ['rev-parse', 'HEAD'], path);
+  if (tagged !== packed) {
+    // Simulate a compatibility change between tagging and packing.
+    const packagePath = join(path, 'package.json');
+    const pkg = JSON.parse(readFileSync(packagePath, 'utf8'));
+    if (packed === null) delete pkg.engines;
+    else pkg.engines = { node: packed };
+    writeFileSync(packagePath, JSON.stringify(pkg));
+  }
   const packJson = mustRun('npm', ['pack', '--json', '--ignore-scripts'], path);
   writeFileSync(join(path, 'npm-pack.json'), `${packJson}\n`);
   const pack = JSON.parse(packJson)[0];
@@ -158,6 +166,69 @@ describe('release provenance', () => {
       localSourceVerified: true,
       registryVerified: false,
     });
+  });
+
+  it.each([
+    { tagged: null, packed: null },
+    { tagged: '>=22', packed: '>=24' },
+    { tagged: null, packed: '>=22' },
+    { tagged: '>=22', packed: null },
+  ])('checks the declared Node engine (tag $tagged, tarball $packed)', ({ tagged, packed }) => {
+    const fixture = createFixture(tagged, packed);
+    const bundle = join(fixture.path, 'bundle');
+    mustRun(process.execPath, [
+      createBundle, '--root', fixture.path, '--tag', 'v1.2.3', '--commit', fixture.commit,
+      '--tarball', fixture.tarball, '--sbom', 'sbom.json', '--notes', 'release-notes.md',
+      '--pack-json', 'npm-pack.json', '--output-dir', bundle,
+    ], root);
+
+    // Internal package consistency alone is not a claim about the source tag.
+    const args = [verifyBundle, '--bundle-dir', bundle];
+    const offline = JSON.parse(mustRun(process.execPath, args, root));
+    expect(offline).toMatchObject({
+      ok: true, package: { nodeEngine: packed }, localSourceVerified: false, registryVerified: false,
+    });
+    const checked = run(process.execPath, [...args, '--root', fixture.path], root);
+    if (tagged === packed) {
+      expect(checked.status, checked.stderr).toBe(0);
+      expect(JSON.parse(checked.stdout).localSourceVerified).toBe(true);
+    } else {
+      expect(checked.status).toBe(1);
+      expect(checked.stderr).toContain('Tagged source Node engine does not match release-bundle.json');
+      expect(checked.stdout).toBe('');
+    }
+  }, 20_000);
+
+  it('never downgrades a requested source check when its path is missing', () => {
+    const fixture = createFixture();
+    const bundle = join(fixture.path, 'release bundle');
+    mustRun(process.execPath, [
+      createBundle, '--root', fixture.path, '--tag', 'v1.2.3', '--commit', fixture.commit,
+      '--tarball', fixture.tarball, '--sbom', 'sbom.json', '--notes', 'release-notes.md',
+      '--pack-json', 'npm-pack.json', '--output-dir', bundle,
+    ], root);
+    const args = [verifyBundle, '--bundle-dir', bundle];
+    const offline = JSON.parse(mustRun(process.execPath, args, root));
+    expect(offline).toMatchObject({ ok: true, localSourceVerified: false, registryVerified: false });
+    const checked = JSON.parse(mustRun(process.execPath, [verifyBundle, '--root', fixture.path, '--bundle-dir', bundle], root));
+    expect(checked).toMatchObject({ ok: true, localSourceVerified: true, registryVerified: false });
+    for (const value of [[], [''], [' \t '], ['--bundle-dir']]) {
+      const missing = run(process.execPath, [...args, '--root', ...value], root);
+      expect.soft(missing.status).toBe(1);
+      expect.soft(missing.stdout).toBe('');
+      expect.soft(missing.stderr).toContain('Missing required --root path');
+    }
+  }, 20_000);
+
+  it('requires the bundle path and points to the actual local producer', () => {
+    for (const args of [[], ['--bundle-dir'], ['--bundle-dir', ''], ['--bundle-dir', '  '], ['--bundle-dir', '--root']]) {
+      const invalid = run(process.execPath, [verifyBundle, ...args], root);
+      expect(invalid.status).toBe(1);
+      expect(invalid.stdout).toBe('');
+      expect(invalid.stderr).toContain('Missing required --bundle-dir path');
+      expect(invalid.stderr).toContain('node scripts/create-release-bundle.mjs');
+      expect(invalid.stderr).not.toContain('Create a bundle first with: npm run release:bundle');
+    }
   });
 
   it('detects package-byte tampering', () => {

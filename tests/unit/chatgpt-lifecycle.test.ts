@@ -178,6 +178,79 @@ describe("ChatGPT lifecycle domain model", () => {
     ).not.toBe("pass");
   });
 
+  it.each([
+    [false, undefined, "not_run"],
+    [true, "not_run", "pending"],
+  ] as const)("infers a pending client wait only with a receipt (receipt=%s, check=%s)", (receiptExists, check, expected) => {
+    const snapshot = deriveChatGptLifecycle({
+      receiptExists, serverAlive: receiptExists, tunnelRequired: false, tunnelAlive: false,
+      checks: check === undefined ? {} : { chatgptClient: check },
+    });
+    expect(snapshot.timeline.find((item) => item.stage === "WAITING_FOR_CHATGPT_CLIENT"))
+      .toMatchObject({ status: expected, evidence: "" });
+    expect(snapshot.timeline.find((item) => item.stage === "CONNECTED")?.status).not.toBe("pass");
+  });
+
+  it.each(["pass", "fail"] as const)("preserves a recorded %s client observation without inferring a wait", (status) => {
+    const snapshot = deriveChatGptLifecycle({
+      receiptExists: false, serverAlive: false, tunnelRequired: false, tunnelAlive: false,
+      checks: { chatgptClient: status },
+      diagnostics: [{
+        id: "client.check", stage: "WAITING_FOR_CHATGPT_CLIENT", status,
+        checkedAt: "2026-07-16T00:00:00.000Z", evidence: "Recorded client check.", autoRepair: false,
+      }],
+    });
+    expect(snapshot.timeline.find((item) => item.stage === "WAITING_FOR_CHATGPT_CLIENT"))
+      .toMatchObject({ status, evidence: "Recorded client check." });
+  });
+
+  it.each([
+    ["chatgptClient", "CHATGPT_CLIENT_DETECTED", "auth0.chatgpt_client", "CALLBACK_MISMATCH"],
+    ["loginConnections", "LOGIN_CONNECTIONS_READY", "auth0.login_connections", "NO_CONNECTIONS_ENABLED"],
+    ["userGrant", "USER_GRANT_READY", "auth0.user_grant", "CLIENT_NOT_AUTHORIZED"],
+    ["authorize", "AUTHORIZE_READY", "oauth.authorize", "UNKNOWN"],
+  ] as const)("displays the failed %s recheck rather than an earlier success", (check, stage, id, errorState) => {
+    // The CLI retains the original per-check diagnostic and records a later
+    // verification failure under the separate shared auth0.lifecycle ID.
+    const previous: ChatGptDiagnostic = {
+      id, stage, status: "pass", checkedAt: "2026-07-16T00:00:00.000Z",
+      evidence: "Previous verification passed.", autoRepair: false,
+    };
+    const failure: ChatGptDiagnostic = {
+      id: "auth0.lifecycle", stage, status: "fail", checkedAt: "2026-07-16T00:01:00.000Z",
+      evidence: "Recheck failed.", autoRepair: true, errorState, repairAction: "run_chatgpt_repair",
+    };
+    const live = { receiptExists: true, serverAlive: true, tunnelRequired: false, tunnelAlive: true };
+    const before = deriveChatGptLifecycle({
+      ...live, checks: { [check]: "pass" }, diagnostics: [previous],
+    });
+    expect(before.timeline.find((item) => item.stage === stage))
+      .toMatchObject({ status: "pass", evidence: previous.evidence });
+    expect(before.overall).not.toBe("connected");
+
+    const snapshot = deriveChatGptLifecycle({
+      ...live, checks: { [check]: "fail" }, diagnostics: [previous, failure],
+    });
+    expect(snapshot).toMatchObject({ state: errorState, overall: "needs_attention" });
+    expect(snapshot.timeline.find((item) => item.stage === stage))
+      .toMatchObject({ status: "fail", evidence: failure.evidence });
+    expect(snapshot.diagnostics).toEqual([previous, failure]);
+    expect(snapshot.actions).toContain("run_chatgpt_repair");
+  });
+
+  it("shows no stale success when the client check failed without matching evidence", () => {
+    const snapshot = deriveChatGptLifecycle({
+      receiptExists: true, serverAlive: true, tunnelRequired: false, tunnelAlive: true,
+      checks: { chatgptClient: "fail" },
+      diagnostics: [{
+        id: "auth0.chatgpt_client", stage: "CHATGPT_CLIENT_DETECTED", status: "pass",
+        checkedAt: "2026-07-16T00:00:00.000Z", evidence: "Client matched.", autoRepair: false,
+      }],
+    });
+    expect(snapshot.timeline.find((item) => item.stage === "CHATGPT_CLIENT_DETECTED"))
+      .toMatchObject({ status: "fail", evidence: "" });
+  });
+
   describe("a recorded local server stop", () => {
     const stopped: ChatGptDiagnostic = {
       id: "runtime.local_server", stage: "LOCAL_SERVER_READY", status: "fail",

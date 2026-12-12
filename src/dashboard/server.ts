@@ -27,6 +27,7 @@ import {
   refreshChatGptLifecycle,
 } from "../chatgpt/cli.js";
 import {
+  PREDEFINED_CLIENT_GUIDANCE,
   deriveChatGptLifecycle,
   redactSensitive,
   redactSensitiveText,
@@ -36,6 +37,8 @@ import type { Container } from "../runtime/container.js";
 import type { SshSessionBroker } from "../operator/ssh-session-broker.js";
 import type { FleetProfileTuple } from "../operator/trusted-host-scope.js";
 import { SshOperatorWebSessions } from "./ssh-operator-session.js";
+import { summarizeDashboardCapsules } from "./capsule-summary.js";
+import { projectTunnelStopRequestedEvent } from "./project-tunnel-stop-audit.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import type { PolicyMode, ToolPrincipal } from "../core/types.js";
 import { adminPrincipalFromCredential } from "../core/principal.js";
@@ -572,6 +575,12 @@ function actionDescriptor(
       label: "Repair user grant",
       mode: "automatic",
     },
+    review_predefined_client: {
+      id: "review_predefined_client",
+      label: "Review predefined OAuth client",
+      mode: "manual",
+      explanation: PREDEFINED_CLIENT_GUIDANCE,
+    },
     wait_for_dcr_client: {
       id: "wait_for_dcr_client",
       label: "Wait for DCR client",
@@ -605,6 +614,7 @@ function lifecycleSummary(snapshot: ChatGptLifecycleSnapshot): string {
     return "OAuth is ready. Return to ChatGPT and complete sign-in.";
   }
   if (snapshot.state === "WAITING_FOR_CHATGPT_CLIENT") {
+    if (snapshot.actions.includes("review_predefined_client")) return PREDEFINED_CLIENT_GUIDANCE;
     return "Waiting for ChatGPT to register an OAuth client.";
   }
   if (snapshot.overall === "stopped")
@@ -843,6 +853,15 @@ async function runOperatorTool(
   return result;
 }
 
+// A stop request can set status to "killed" before the tracked supervisor exits.
+// This observation says nothing about descendants or listening endpoints.
+function dashboardProcesses(processes: Container["processes"]) {
+  return processes.list().map((session) => ({
+    ...session,
+    terminalObserved: processes.hasObservedExit(session.sessionId),
+  }));
+}
+
 function missionControlSnapshot(
   container: Container,
   registry: ToolRegistry,
@@ -854,7 +873,7 @@ function missionControlSnapshot(
   const { items: tasks, ...taskPage } = paginate(allTasks, taskOffset, 100);
   const capsules = container.capsules.list();
   const isolations = container.isolation.listObserved();
-  const processes = container.processes.list();
+  const processes = dashboardProcesses(container.processes);
   const approvals = container.policy.approvals.pending();
   const allVerifications = container.verifications.listAll(principal);
   const { items: verifications, ...verificationPage } = paginate(allVerifications, verificationOffset, 100);
@@ -872,11 +891,7 @@ function missionControlSnapshot(
       ].includes(event.type),
     )
     .slice(0, 50);
-  const activeCapsules = capsules.filter(
-    (capsule) =>
-      capsule.authorityRestriction !== 'blocked' &&
-      !capsule.revokedAt && Date.parse(capsule.expiresAt) > Date.now(),
-  );
+  const { activeCapsules, summary: capsuleSummary } = summarizeDashboardCapsules(capsules, Date.now());
   const proofPackCount = allTasks.reduce(
     (count, task) => count + task.proofPacks.length,
     0,
@@ -891,7 +906,7 @@ function missionControlSnapshot(
     },
     summary: {
       activeCalls: activeCalls.length,
-      authorizedSessions: activeCapsules.length,
+      ...capsuleSummary,
       tasks: allTasks.length,
       runningTasks: allTasks.filter((task) => task.state === "running").length,
       pausedTasks: allTasks.filter((task) => task.state === "paused").length,
@@ -2162,16 +2177,12 @@ async function handle(
       try {
         process.kill(config.supervisorPid, "SIGTERM");
       } catch {
-        // Already exited.
+        // Best-effort signal; process exit is not verified here.
       }
     }
     if (config)
       setOpenAiTunnelSupervisorPid(container.projectRoot(), undefined);
-    container.audit.record({
-      type: "dashboard_action",
-      summary:
-        "openai tunnel supervisor stopped (principal " + principal.id + ")",
-    });
+    container.audit.record(projectTunnelStopRequestedEvent(principal.id));
     return sendJson(res, 200, { ok: true });
   }
 
@@ -2305,7 +2316,7 @@ async function handle(
   }
 
   if (method === "GET" && path === "/processes") {
-    return sendJson(res, 200, { processes: container.processes.list() });
+    return sendJson(res, 200, { processes: dashboardProcesses(container.processes) });
   }
 
   if (method === "GET" && path === "/isolations") {

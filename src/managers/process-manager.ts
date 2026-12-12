@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import { shellCommandArgs, shellSpawnOptions } from '../core/shell.js';
 import { terminateChildProcessTree } from '../core/process-tree.js';
 
@@ -22,17 +23,30 @@ interface InternalSession extends ProcessSession {
   child: ChildProcessWithoutNullStreams;
   /** Observed exit or spawn failure, not a request to terminate. */
   settled: boolean;
+  /** Child stdio can outlive the supervisor, for example when inherited. */
+  outputClosed: boolean;
   output: string;
   cursor: number;
   /** Resolvers waiting for new output or exit (long-poll / streaming tail). */
-  waiters: Array<() => void>;
+  waiters: Set<() => void>;
+  /** Outstanding stdin acknowledgements; a closed pipe cannot confirm delivery. */
+  pendingWrites: Set<() => void>;
   /** Extra hard-kill hook (e.g. remove a sandbox container the client kill cannot reach). */
   forceKill?: (() => Promise<void>) | undefined;
 }
 
+// Keep existing UTF-16 window and cursor units. When clipping bisects a
+// decoded character, omit its trailing surrogate rather than growing the cap.
+function retainedSuffix(text: string, limit: number): string {
+  const suffix = text.slice(-limit);
+  const first = suffix.charCodeAt(0);
+  return first >= 0xdc00 && first <= 0xdfff ? suffix.slice(1) : suffix;
+}
+
 function wakeWaiters(session: InternalSession): void {
   const waiters = session.waiters;
-  session.waiters = [];
+  if (!waiters.size) return;
+  session.waiters = new Set();
   for (const wake of waiters) wake();
 }
 
@@ -116,21 +130,44 @@ export class ProcessManager {
       startedAt: Date.now(),
       child,
       settled: false,
+      outputClosed: false,
       output: '',
       cursor: 0,
-      waiters: [],
+      waiters: new Set(),
+      pendingWrites: new Set(),
       forceKill: hooks.forceKill,
     };
 
-    const append = (chunk: Buffer) => {
-      session.output += chunk.toString('utf8');
+    // A Writable can emit error *after* the write callback, including after
+    // cancellation. Use one listener for the pipe's lifetime, not one per line.
+    const unconfirmed = () => {
+      for (const finish of session.pendingWrites) finish();
+    };
+    child.stdin?.on('error', unconfirmed);
+    child.stdin?.once('close', () => {
+      child.stdin.off('error', unconfirmed);
+      unconfirmed();
+    });
+
+    const append = (text: string) => {
+      if (!text) return;
+      session.output += text;
       if (session.output.length > this.maxBuffer) {
-        session.output = session.output.slice(-this.maxBuffer);
+        const retained = retainedSuffix(session.output, this.maxBuffer);
+        const discarded = session.output.length - retained.length;
+        session.output = retained;
+        // The read cursor indexes the retained window, not all output ever produced.
+        session.cursor = Math.max(0, session.cursor - discarded);
       }
       wakeWaiters(session);
     };
-    child.stdout.on('data', append);
-    child.stderr.on('data', append);
+    // Keep partial UTF-8 bytes private to the pipe that produced them.
+    const stdout = new StringDecoder('utf8');
+    const stderr = new StringDecoder('utf8');
+    child.stdout.on('data', (chunk: Buffer) => append(stdout.write(chunk)));
+    child.stderr.on('data', (chunk: Buffer) => append(stderr.write(chunk)));
+    child.stdout.on('end', () => append(stdout.end()));
+    child.stderr.on('end', () => append(stderr.end()));
     const settle = (code: number | null) => {
       if (session.settled) return;
       session.settled = true;
@@ -154,6 +191,15 @@ export class ProcessManager {
       else wakeWaiters(session);
     });
     child.on('exit', settle);
+    // Keep process lifecycle notifications on exit. Only close confirms that
+    // no more bytes can be delivered on the child's stdout and stderr pipes.
+    child.once('close', () => {
+      session.outputClosed = true;
+      // A destroyed pipe can close without an end event. Flush both before
+      // resolving any final readers, including a pending incomplete suffix.
+      append(stdout.end() + stderr.end());
+      wakeWaiters(session);
+    });
 
     this.sessions.set(sessionId, session);
     return this.publicView(session);
@@ -189,14 +235,14 @@ export class ProcessManager {
   /** Read buffered output WITHOUT advancing the read cursor (for UI viewers). */
   peek(sessionId: string, maxBytes = 16_000): { output: string; status: string } {
     const s = this.require(sessionId);
-    return { output: s.output.slice(-maxBytes), status: s.status };
+    return { output: retainedSuffix(s.output, maxBytes), status: s.status };
   }
 
   /**
    * Long-poll read: resolve as soon as new output is available or the process
    * exits, or after `timeoutMs` with whatever (possibly empty) output arrived.
    * This backs streaming tails without busy-waiting. `done` is true once the
-   * process has exited and all buffered output has been drained.
+   * process has exited, its pipes have closed and buffered output is drained.
    */
   readUntil(
     sessionId: string,
@@ -204,16 +250,19 @@ export class ProcessManager {
     signal?: AbortSignal
   ): Promise<{ output: string; status: string; cursor: number; done: boolean }> {
     const s = this.require(sessionId);
+    const finished = () => hasExited(s) && s.outputClosed;
     const drain = () => {
-      const output = s.output.slice(s.cursor);
-      s.cursor = s.output.length;
-      const done = s.status !== 'running' && s.cursor >= s.output.length;
+      // A cancelled poll does not own the session's unread output. Advance
+      // only by what this reader took, even after the final pipe has closed.
+      const output = signal?.aborted ? '' : s.output.slice(s.cursor);
+      s.cursor += output.length;
+      const done = finished() && s.cursor >= s.output.length;
       return { output, status: s.status, cursor: s.cursor, done };
     };
 
     // Immediate return if there is already new output, the process is finished,
     // or the caller has already cancelled (the request).
-    if (s.output.length > s.cursor || s.status !== 'running' || signal?.aborted) {
+    if (s.output.length > s.cursor || finished() || signal?.aborted) {
       return Promise.resolve(drain());
     }
 
@@ -222,6 +271,8 @@ export class ProcessManager {
       const finish = () => {
         if (settled) return;
         settled = true;
+        // A quiet session may never have a subsequent wake to release this poll.
+        s.waiters.delete(finish);
         clearTimeout(timer);
         if (signal) signal.removeEventListener('abort', finish);
         resolveOut(drain());
@@ -230,14 +281,37 @@ export class ProcessManager {
       // Wake immediately on cancellation so a long tail does not block the
       // client after it has cancelled the request.
       if (signal) signal.addEventListener('abort', finish, { once: true });
-      s.waiters.push(finish);
+      s.waiters.add(finish);
     });
   }
 
-  write(sessionId: string, input: string): void {
-    const s = this.require(sessionId);
-    if (s.status !== 'running') throw new Error('Process is not running');
-    s.child.stdin.write(input.endsWith('\n') ? input : input + '\n');
+  /** Confirms only the local pipe write, never whether the program acted on it. */
+  async write(
+    sessionId: string, input: string, signal?: AbortSignal,
+  ): Promise<'sent' | 'not_started' | 'outcome_uncertain'> {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.status !== 'running' || hasExited(s) || signal?.aborted || !s.child.stdin?.writable) {
+      return 'not_started';
+    }
+    return new Promise((resolve) => {
+      const finish = (sent: boolean) => {
+        if (!s.pendingWrites.delete(uncertain)) return;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', uncertain);
+        resolve(sent ? 'sent' : 'outcome_uncertain');
+      };
+      // A pending write cannot be retracted by cancelling this wait.
+      const uncertain = () => finish(false);
+      const timer = setTimeout(uncertain, 5_000);
+      s.pendingWrites.add(uncertain);
+      signal?.addEventListener('abort', uncertain, { once: true });
+      try {
+        // A false return means backpressure, not a failed write.
+        s.child.stdin.write(input.endsWith('\n') ? input : input + '\n', (error) => finish(!error));
+      } catch {
+        uncertain();
+      }
+    });
   }
 
   stop(sessionId: string): ProcessSession {

@@ -1,10 +1,21 @@
 # G1–G8: what is proven, and what to verify together
 
-## Active reconciliation — 2026-12-11 Asia/Ho_Chi_Minh
+## Active reconciliation · 2026-12-12 Asia/Ho_Chi_Minh
 
-Implementation baseline is [main #319](https://github.com/roronoazoroshao/FolderForge/commit/b29a9522bae6c882208af416d2f365c943de5562). Its [main CI](https://github.com/roronoazoroshao/FolderForge/actions/runs/48583724223) is FAILURE: seven successful jobs, macOS Node 24 CANCELLED. The visual fix is merged and its pinned gate passed; no new complete G1–G8 outcome is evidenced. The earlier checklist remains useful for its bounded evidence, not as current branch/PR telemetry.
+**0/8 outcomes accepted.** [Main after #333](../continuation/CURRENT_CONTEXT.md) is `c8b04cd7`; its [Linux CI](../ci-policy.md) failed on Node 24. The three mandatory jobs and separately applicable checks, including Fleet consent, remain required. Issues #296, #297 and #327 are closed; that does not replace a receipt. References below to open issues and earlier job sets describe their historical checkpoints.
 
-For new work, apply the owner-approved [seven mandatory checks and optional manual macOS Node 22 policy](../ci-policy.md), including preservation of all former macOS checks on Node 24. The eight-job instruction and #305 PR reference below belong to the old checkpoint. Do not combine results across runs or promote C0/#296/#297. Use [current context](../continuation/CURRENT_CONTEXT.md) for next actions and the actual task PR receipt for post-merge status.
+| Goal | Missing live proof |
+| --- | --- |
+| G1 Connect | One authorized client session tying build and grant to initialization, discovery, a scoped call and its visible result. |
+| G2 Independent work | Distinct identities and roots with verified OS isolation; revoke one while the other continues. Measure capacity separately. |
+| G3 Observe | The client sees the same-run image and corresponding target state, not only a host path. |
+| G4 Act | A granted action changes observed state; correlate audit, cancellation and cleanup. |
+| G5 Repair | The acting client receives evidence of a seeded failure and verifies its repair on the same app. |
+| G6 Create | Client preview and feedback lead to an identifiable revision; reopen the editable source and verify delivered exports. |
+| G7 Extend | One managed session connects imported asset, gameplay input, screenshot, export and owned-process retirement. |
+| G8 Measure | Real user workflows under comparable conditions with measured costs, limits, failures and setup. |
+
+Do not combine unrelated sessions to fill a row. Use the [Goal Map](UNIVERSAL_AGENT_GOALMAP_2026-11-15.md) for full criteria and the [ledger](../../tasks/universal-agent-todo.md) for scoped evidence.
 
 ## Historical #304 checklist and evidence — retained, not active CI policy
 

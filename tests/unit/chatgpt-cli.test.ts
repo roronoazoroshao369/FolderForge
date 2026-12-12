@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -415,6 +416,96 @@ describe("ChatGPT connect CLI", () => {
       expect(statSync(receiptPath).mode & 0o777).toBe(0o600);
   });
 
+  it.each([
+    ["callback mismatch", "CALLBACK_MISMATCH", "chatgptClient", "CHATGPT_CLIENT_DETECTED"],
+    ["no connections enabled", "NO_CONNECTIONS_ENABLED", "loginConnections", "LOGIN_CONNECTIONS_READY"],
+    ["unauthorized_client", "CLIENT_NOT_AUTHORIZED", "userGrant", "USER_GRANT_READY"],
+    ["service unavailable", "UNKNOWN", "authorize", "AUTHORIZE_READY"],
+  ] as const)("places initial connect failure %s on the failed timeline row", async (body, code, check, stage) => {
+    const root = mkdtempSync(join(tmpdir(), "ff-initial-connect-"));
+    const bin = installFakeAuth0(root);
+    process.env.FAKE_AUTH0_STATE = join(root, "state.json");
+    const fixtureFetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.href === "http://127.0.0.1:7331/healthz") return new Response("ok");
+      if (url.href.startsWith("https://tenant.example.auth0.com/authorize?"))
+        return new Response(body, { status: 400 });
+      return fixtureFetch(input, init);
+    };
+
+    // Exercise the real initial connect, authorize classifier and receipt writer
+    // without a listener or server process. Only the local Auth0 fixture may run.
+    vi.resetModules();
+    vi.doMock("node:net", () => ({
+      createServer: () => ({
+        unref() {}, once() {},
+        listen(_options: unknown, ready: () => void) { ready(); },
+        close(done: () => void) { done(); },
+      }),
+    }));
+    vi.doMock("node:fs", async (original) => ({
+      ...await original<typeof import("node:fs")>(),
+      existsSync: (path: string) => path === join(process.cwd(), "src", "main.js") || existsSync(path),
+    }));
+    vi.doMock("node:child_process", async (original) => {
+      const actual = await original<typeof import("node:child_process")>();
+      return { ...actual, spawn(command: string, args: string[], options: import("node:child_process").SpawnOptions) {
+        if (command === process.execPath && args[0] === join(bin, "fake-auth0.mjs"))
+          return actual.spawn(command, args, options);
+        if (options.detached && args.includes("--http")) return { pid: -1, unref() {} };
+        throw new Error("Unexpected child in initial connect fixture");
+      } };
+    });
+    const client = { clientId: "fixture", callbacks: ["https://example.invalid/callback"] };
+    vi.doMock("../../src/chatgpt/auth0-management.js", async (original) => ({
+      ...await original<typeof import("../../src/chatgpt/auth0-management.js")>(),
+      listAuth0Clients: async () => [],
+      waitForChatGptClient: async () => client,
+      getAuth0Client: async () => ({ client_id: client.clientId }),
+      validateChatGptClientForResource: async () => client,
+      ensureLoginConnections: async () => [{ id: "fixture", name: "Fixture" }],
+      ensureUserClientGrant: async () => ({}),
+    }));
+
+    try {
+      const cli = await import("../../src/chatgpt/cli.js");
+      const result = await cli.executeChatGptCli([
+        "connect", "--quick", "--wait", "--project", root, "--no-dashboard", "--no-open",
+        "--public-url", "https://mcp.example.com/mcp",
+      ]);
+      expect(result.exitCode).toBe(1);
+      expect(result.receipt?.status, result.output).toBe("needs_attention");
+      const saved = readConnectionReceipt(join(root, ".folderforge", "chatgpt-connection.json"));
+      expect(saved.checks[check]).toBe("fail");
+      expect(saved.checks.mcpInitialize).toBe("pending_user_login");
+      const failure = saved.lifecycle?.diagnostics?.find((item) => item.id === "auth0.lifecycle");
+      expect(failure).toMatchObject({ status: "fail", errorState: code, repairAction: "repair_auth0", stage });
+      const snapshot = result.receipt!.lifecycleSnapshot!;
+      expect(snapshot.state).toBe(code);
+      expect(snapshot.actions).toContain("repair_auth0");
+      expect(snapshot.timeline.find((row) => row.stage === stage))
+        .toMatchObject({ status: "fail", evidence: failure!.evidence });
+      expect(saved.checks.tokenValidation).toBe("pending_user_login");
+
+      // The later status recheck must keep the same evidence but suggest the CLI repair.
+      const recheck = await cli.executeChatGptCli(["status", "--project", root]);
+      const again = recheck.receipt?.lifecycleSnapshot;
+      expect(again?.diagnostics.find((item) => item.id === "auth0.lifecycle")).toMatchObject({
+        stage, status: "fail", errorState: code, evidence: failure!.evidence, repairAction: "run_chatgpt_repair",
+      });
+      expect(again?.timeline.find((row) => row.stage === stage))
+        .toMatchObject({ status: "fail", evidence: failure!.evidence });
+    } finally {
+      vi.doUnmock("node:net");
+      vi.doUnmock("node:fs");
+      vi.doUnmock("node:child_process");
+      vi.doUnmock("../../src/chatgpt/auth0-management.js");
+      vi.resetModules();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("checkpoints the current tenant and server before waiting for ChatGPT", () => {
     const root = mkdtempSync(join(tmpdir(), "folderforge-chatgpt-checkpoint-"));
     const stateDir = join(root, ".folderforge");
@@ -817,6 +908,185 @@ describe("ChatGPT connect CLI", () => {
     ]);
     expect(result.exitCode).toBe(1);
     expect(result.output).toMatch(/already running/);
+  });
+
+  it.each([
+    { registration: "predefined", flags: [], needsDcr: false },
+    { registration: "predefined", flags: ["--quick"], needsDcr: true },
+    { registration: "dcr", flags: [], needsDcr: true },
+    { registration: undefined, flags: [], needsDcr: true },
+    { registration: undefined, flags: ["--secure"], needsDcr: false },
+  ] as const)("doctor uses the selected registration strategy ($registration, $flags)", async ({ registration, flags, needsDcr }) => {
+    const root = mkdtempSync(join(tmpdir(), "ff-doctor-strategy-"));
+    try {
+      installFakeAuth0(root);
+      discoveryOverrides = { registration_endpoint: undefined };
+      if (registration) {
+        const saved = receipt(root);
+        saved.mode = registration === "predefined" ? "secure" : "quick";
+        saved.registration = registration;
+        writeConnectionReceipt(join(root, ".folderforge", "chatgpt-connection.json"), saved);
+      }
+      const result = await executeChatGptCli(["doctor", "--project", root, ...flags]);
+      if (needsDcr) {
+        expect(result.exitCode).toBe(1);
+        expect(result.output).toContain("dynamic client registration endpoint");
+      } else {
+        expect(result.exitCode, result.output).toBe(0);
+        expect(result.output).toContain("Auth0 JWKS verified");
+        if (registration) {
+          expect(result.receipt?.registration).toBe("predefined");
+          expect(result.receipt?.checks.dcr).toBe("not_run");
+          expect(result.receipt?.status).toBe("stopped");
+        } else expect(result.receipt).toBeUndefined();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not infer predefined registration from a different tenant", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ff-doctor-tenant-"));
+    try {
+      installFakeAuth0(root);
+      discoveryOverrides = { registration_endpoint: undefined };
+      const saved = receipt(root);
+      saved.mode = "secure";
+      saved.registration = "predefined";
+      saved.tenant = "other.example.auth0.com";
+      saved.issuer = "https://other.example.auth0.com/";
+      writeConnectionReceipt(join(root, ".folderforge", "chatgpt-connection.json"), saved);
+      const result = await executeChatGptCli(["doctor", "--project", root]);
+      expect(result.exitCode).toBe(1);
+      expect(result.output).toContain("dynamic client registration endpoint");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports the latest matching audit attempt separately from the check time in doctor and status", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ff-activity-time-"));
+    try {
+      installFakeAuth0(root);
+      const path = join(root, ".folderforge", "chatgpt-connection.json");
+      const saved = receipt(root);
+      saved.createdAt = "2020-07-15T00:00:00.000Z";
+      saved.mode = "secure";
+      saved.registration = "predefined";
+      saved.clientId = "fixture-client";
+      saved.processes.serverPid = process.pid; // Liveness only, not a real OAuth session.
+      saved.runtimeEvidence = { serverPid: process.pid, startedAt: saved.createdAt };
+      writeConnectionReceipt(path, saved);
+      const original = readFileSync(path);
+      const audit = join(root, ".folderforge", "audit", "audit.v2.jsonl");
+      mkdirSync(join(root, ".folderforge", "audit"), { recursive: true });
+      const call = (ts: string, oauthClientId = saved.clientId) => ({
+        schemaVersion: 2, event: {
+          type: "tool_call", ts, summary: "private fixture detail",
+          detail: { authMode: "oauth", oauthClientId, sessionId: "private session id" },
+        },
+      });
+      const latest = "2020-07-15T00:00:05.123Z";
+      const events = [
+        call("2020-07-15T00:00:01.000Z"), call(latest),
+        call("2020-07-15T00:00:02.000Z"), call("2020-07-15T00:00:06.000Z", "another-client"),
+        call("2026-02-30T06:02:00.000Z"), call("2026"), call("2999-01-01T00:00:00Z"),
+      ];
+      writeFileSync(audit, events.map((item) => JSON.stringify(item)).join("\n") + "\n");
+
+      const doctor = await executeChatGptCli(["doctor", "--project", root]);
+      expect(doctor.receipt?.status, doctor.output).toBe("connected");
+      expect(doctor.output).toContain(latest);
+      expect(doctor.output).toContain("not verified");
+      expect(readFileSync(path)).toEqual(original);
+
+      const status = await executeChatGptCli(["status", "--json", "--project", root]);
+      expect(status.exitCode, status.output).toBe(0);
+      const snapshot = status.receipt?.lifecycleSnapshot;
+      const activity = snapshot?.diagnostics.find((item) => item.id === "mcp.authenticated_activity");
+      expect(activity?.attemptedAt).toBe(latest);
+      expect(activity?.checkedAt).not.toBe(latest);
+      expect(snapshot?.timeline.find((row) => row.stage === "CONNECTED")?.evidence).toContain(latest);
+      expect(status.output).not.toMatch(/private fixture detail|private session id/);
+      expect(status.receipt?.checks.mcpInitialize).toBe("pending_user_login");
+      expect(status.receipt?.checks.tokenValidation).toBe("pending_user_login");
+
+      // Removing the source must also remove any saved timestamp on the next read.
+      writeFileSync(audit, "");
+      const recheck = await executeChatGptCli(["status", "--json", "--project", root]);
+      expect(recheck.receipt?.status).toBe("waiting");
+      expect(recheck.output).not.toContain(latest);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("returns fresh doctor checks without rewriting the receipt, while status persists them", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ff-doctor-readonly-"));
+    try {
+      installFakeAuth0(root);
+      const path = join(root, ".folderforge", "chatgpt-connection.json");
+      writeConnectionReceipt(path, receipt(root));
+      const original = readFileSync(path);
+      const diagnostics = await executeChatGptCli(["doctor", "--project", root]);
+      expect(diagnostics.exitCode, diagnostics.output).toBe(0);
+      expect(diagnostics.receipt?.checks.resourceMetadata).toBe("pass");
+      expect(diagnostics.receipt?.status).toBe("stopped");
+      expect(readFileSync(path).equals(original)).toBe(true);
+
+      const status = await executeChatGptCli(["status", "--project", root]);
+      expect(status.exitCode).toBe(0);
+      expect(readConnectionReceipt(path).checks.resourceMetadata).toBe("pass");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["predefined", "dcr"] as const)("recommends the right registration step for a waiting %s client", async (registration) => {
+    const root = mkdtempSync(join(tmpdir(), "ff-waiting-client-"));
+    try {
+      const saved = receipt(root);
+      saved.mode = registration === "predefined" ? "secure" : "quick";
+      saved.registration = registration;
+      saved.processes.serverPid = process.pid; // Liveness only; no runtime evidence or listener.
+      writeConnectionReceipt(join(root, ".folderforge", "chatgpt-connection.json"), saved);
+      const result = await executeChatGptCli(["status", "--project", root]);
+      expect(result.exitCode, result.output).toBe(0);
+      expect(result.receipt?.status).toBe("waiting");
+      expect(result.receipt?.checks.mcpInitialize).toBe("pending_user_login");
+      const actions = result.receipt?.lifecycleSnapshot?.actions;
+      expect(actions).toContain("rerun_verification");
+      if (registration === "predefined") {
+        expect.soft(actions).not.toContain("wait_for_dcr_client");
+        expect.soft(actions).toContain("review_predefined_client");
+        expect.soft(result.output).toContain("predefined OAuth client");
+        expect(result.output).not.toMatch(/automatically|--wait|--quick/);
+      } else {
+        expect(actions).toContain("wait_for_dcr_client");
+        expect(actions).not.toContain("review_predefined_client");
+        expect(result.output).toContain("detect the new DCR client automatically");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not suggest switching to quick mode when a predefined client is still required", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ff-client-required-"));
+    try {
+      installFakeAuth0(root);
+      process.env.FAKE_AUTH0_STATE = join(root, "state.json");
+      discoveryOverrides = { registration_endpoint: undefined };
+      const result = await executeChatGptCli([
+        "connect", "--secure", "--no-start", "--project", root,
+        "--public-url", "https://mcp.example.com/mcp",
+      ]);
+      expect(result.receipt?.status, result.output).toBe("action_required");
+      expect(result.output).not.toContain("--quick");
+      expect(result.output).toContain("predefined OAuth client");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("reports endpoint status and disconnects without deleting remote Auth0 resources", async () => {

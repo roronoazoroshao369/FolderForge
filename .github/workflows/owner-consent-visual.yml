@@ -1,14 +1,12 @@
 name: Owner consent visual regression
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'tests/visual/spa-visual.test.ts'
-      - 'packages/mission-control/src/screens/Fleet.tsx'
-      - 'src/dashboard/server.ts'
-      - '.github/workflows/owner-consent-visual.yml'
   workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Independently approved branch tip (full 40-character lowercase SHA)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -16,17 +14,36 @@ permissions:
 jobs:
   one-click-visual:
     name: Real Chromium Fleet consent UI
-    runs-on: ubuntu-latest
+    if: github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true
+    runs-on: [self-hosted, linux, x64, org-ci-linux, folderforge-disposable]
     timeout-minutes: 15
     env:
-      PLAYWRIGHT_BROWSERS_PATH: /tmp/folderforge-owner-visual-playwright
       FF_VISUAL_REQUIRE_BROWSER: '1'
     steps:
+      - name: Validate reviewed branch and private runner before checkout
+        shell: bash
+        env:
+          EXPECTED: ${{ inputs.reviewed_sha }}
+          REVIEWED: ${{ vars.FF_CI_REVIEWED_SHA }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          EXECUTOR: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          [[ "$EXECUTOR" = self-hosted && "$RUNNER_OS" = Linux && "$RUNNER_ARCH" = X64 ]]
+          [[ "$GITHUB_REF" = refs/heads/* && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$WORKFLOW_SHA" = "$GITHUB_SHA" ]]
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch) [[ "$EXPECTED" = "$GITHUB_SHA" && "$REVIEWED" = "$GITHUB_SHA" ]] ;;
+            *) exit 1 ;;
+          esac
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
-          cache: npm
+          package-manager-cache: false
       - name: Install source and frontend dependencies
         run: |
           npm ci --ignore-scripts
@@ -41,8 +58,12 @@ jobs:
             exit 1
           fi
       - name: Install actual Chromium
-        run: node node_modules/playwright-core/cli.js install --with-deps chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-owner-chromium
+        run: node node_modules/playwright-core/cli.js install chromium
       - name: Verify untrusted Fleet browser is denied without a local approval CLI
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-owner-chromium
         run: |
           npx vitest run tests/visual/spa-visual.test.ts \
             -t "rejects one-click host enrollment in Fleet Configure|requires confirmation before deleting (all Fleet instances|one Fleet)" \

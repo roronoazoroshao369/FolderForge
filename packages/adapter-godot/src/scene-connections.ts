@@ -1,7 +1,14 @@
 /** Return complete raw TSCN connection tags, without interpreting their signal or bound values. */
 export function listSceneConnections(text: string): string[] {
-  const connections: string[] = [];
-  const prefix = '[connection';
+  return listSceneTags(text, 'connection');
+}
+
+/** Return real top-level declarations, not bracketed examples in comments or strings. */
+export function listSceneTags(text: string, kind: 'node' | 'ext_resource' | 'connection'): string[] {
+  const tags: string[] = [];
+  const prefix = '[' + kind;
+  // A comment can immediately follow the tag name. Keep bare-tag matching limited to the connection reader.
+  const delimiter = kind === 'connection' ? /[\s;\]]/ : /[\s;]/;
   let depth = 0;
   let quoted = false;
   let start: number | undefined;
@@ -16,15 +23,15 @@ export function listSceneConnections(text: string): string[] {
     } else if (char === ';') {
       while (i + 1 < text.length && text[i + 1] !== '\r' && text[i + 1] !== '\n') i++;
     } else if (char === '[') {
-      if (depth === 0 && text.startsWith(prefix, i) && /[\s;\]]/.test(text.charAt(i + prefix.length))) start = i;
+      if (depth === 0 && text.startsWith(prefix, i) && delimiter.test(text.charAt(i + prefix.length))) start = i;
       depth++;
     } else if (char === ']' && depth > 0) {
       depth--;
       if (depth === 0 && start !== undefined) {
-        connections.push(text.slice(start, i + 1));
+        tags.push(text.slice(start, i + 1));
         start = undefined;
       }
     }
   }
-  return connections;
+  return tags;
 }

@@ -110,7 +110,8 @@ export function processTools(): ToolDefinition[] {
 
     defineTool({
       name: 'process_write',
-      description: 'Send a line of input to a running process session.',
+      description: 'Send a line of input to a running process session. sent confirms only the local stdin ' +
+        'write, not that the program read or acted on it. An unconfirmed write may still arrive.',
       group: 'process',
       mutates: true,
       inputSchema: {
@@ -119,7 +120,21 @@ export function processTools(): ToolDefinition[] {
         required: ['sessionId', 'input'],
       },
       handler: async (args, ctx) => {
-        ctx.container.processes.write(String(args.sessionId), String(args.input));
+        const receipt = await ctx.container.processes.write(
+          String(args.sessionId), String(args.input), ctx.control?.signal,
+        );
+        if (receipt === 'not_started') {
+          return {
+            ok: false, execution: 'not_started',
+            error: 'Input not sent: request cancelled or process stdin unavailable.',
+          };
+        }
+        if (receipt !== 'sent') {
+          return {
+            ok: false, execution: 'outcome_uncertain',
+            error: 'Input may still reach the process. Do not retry automatically.',
+          };
+        }
         return { ok: true, data: { sent: true } };
       },
     }),

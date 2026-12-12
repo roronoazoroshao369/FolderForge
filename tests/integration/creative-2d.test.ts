@@ -86,6 +86,45 @@ it.each([0, 395, 396, 410])('shows the named SVG revision after %i unchanged lay
   }
 });
 
+it.each([393, 394, 395, 396, 397])('keeps both SVG shapes in a replacement after %i unchanged layers', async (layers) => {
+  const { call } = fixture(isolatedFixture());
+  const shapes = (fill: string) => [badge(fill), `<circle id="dot" cx="4" cy="4" r="2" fill="${fill}"/>`];
+  const head = ['<svg xmlns="http://www.w3.org/2000/svg">', ...Array.from({ length: layers }, (_, i) => `<g id="under-${i}"/>`)];
+  const source = (fill: string) => [...head, ...shapes(fill), '</svg>'].join('\n');
+  await call('file_write', { path: SOURCE, content: source(BLUE) });
+  const revised = await call('file_edit_block', {
+    path: SOURCE, oldText: shapes(BLUE).join('\n'), newText: shapes(ORANGE).join('\n'),
+  });
+  expect((await call('file_read', { path: SOURCE })).data).toMatchObject({ content: source(ORANGE) });
+  const preview = revised.diff!.split('\n');
+  const edits = [...shapes(BLUE).map(s => '- ' + s), ...shapes(ORANGE).map(s => '+ ' + s)];
+  expect(preview.filter(line => /^[-+] /.test(line))).toEqual(edits);
+  expect(preview.length).toBeLessThanOrEqual(401);
+  if (layers === 393) { // All four edit lines fit; only the closing tag is clipped.
+    expect(preview[2]).toBe('  ' + head[0]);
+    expect(preview.at(-1)).toBe('... (1 more lines)');
+  } else {
+    expect(preview[2]).toBe(`... (${head.length - 3} earlier lines omitted)`);
+    expect(preview.at(-1)).toBe('  </svg>');
+  }
+});
+
+it('marks omitted lines on both sides of an oversized SVG replacement without hiding the new color', async () => {
+  const { call } = fixture(isolatedFixture());
+  const shapes = (fill: string) => Array.from({ length: 420 }, (_, i) =>
+    `<rect id="layer-${i}" x="${i}" width="1" height="1" fill="${fill}"/>`).join('\n');
+  const source = (fill: string) => `<svg xmlns="http://www.w3.org/2000/svg">\n${shapes(fill)}\n</svg>`;
+  await call('file_write', { path: SOURCE, content: source(BLUE) });
+  const revised = await call('file_edit_block', { path: SOURCE, oldText: shapes(BLUE), newText: shapes(ORANGE) });
+  const preview = revised.diff!.split('\n');
+  expect(preview[2]).toMatch(/^\.\.\. \(\d+ earlier lines omitted\)$/);
+  expect(preview.at(-1)).toMatch(/^\.\.\. \(\d+ more lines\)$/);
+  const lastOld = preview.indexOf('- ' + shapes(BLUE).split('\n').at(-1));
+  expect(lastOld).toBeGreaterThan(2);
+  expect(preview[lastOld + 1]).toBe('+ ' + shapes(ORANGE).split('\n')[0]);
+  expect(preview.length).toBeLessThanOrEqual(401);
+});
+
 it.skipIf(process.env.FF_NATIVE_BROWSER_GOLDEN !== '1')('renders and retrieves both PNG revisions of the persisted SVG', async () => {
   const runtime = resolvePlaywrightMcpRuntime();
   expect(existsSync(runtime.chromiumExecutablePath), 'Exact child Chromium is required').toBe(true);

@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@source not '../dist';
 
 /* Mission Control design tokens — dark mission-console theme.
    Palette kept from v1 (product identity), elevated with systematic spacing,

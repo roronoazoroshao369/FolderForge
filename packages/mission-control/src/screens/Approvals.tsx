@@ -19,7 +19,9 @@ export function ApprovalsScreen() {
   const toast = useToast();
   const approvals = useApi<{ pending?: ApprovalRecord[]; approvals?: ApprovalRecord[] }>('/approvals');
   const action = useAction();
-  const list = approvals.data?.pending ?? approvals.data?.approvals ?? [];
+  const reported = approvals.data?.pending ?? approvals.data?.approvals;
+  const list = Array.isArray(reported) ? reported : null;
+  const stale = approvals.error !== null && list !== null;
 
   const decide = async (id: string, decision: 'approve' | 'deny') => {
     const ok = await action.run(
@@ -38,9 +40,14 @@ export function ApprovalsScreen() {
         title="Approvals"
         subtitle="HIGH/CRITICAL tools wait here when the policy requires a human decision."
       />
-      <Card title="Approval requests" hint={list.length > 0 ? `${list.length} shown` : undefined}>
+      <Card title="Approval requests" hint={list?.length ? `${stale ? 'Last known: ' : ''}${list.length} shown` : undefined}>
+        {stale && list.length > 0 ? (
+          <p role="status" className="mt-0 text-sm text-muted">Refresh failed. Request statuses may have changed.</p>
+        ) : null}
         {approvals.loading ? (
           <SkeletonRows rows={2} />
+        ) : list === null ? (
+          <EmptyState icon={<ListChecks size={22} />} title="Approval list unavailable" />
         ) : (
           <DataTable
             head={['Request', 'Tool', 'Risk', 'Status', 'Decision']}
@@ -65,8 +72,8 @@ export function ApprovalsScreen() {
             empty={
               <EmptyState
                 icon={<ListChecks size={22} />}
-                title="No pending approvals"
-                hint="When an agent hits a HIGH/CRITICAL action under a gated policy, it lands here."
+                title={stale ? 'Last known approval list was empty' : 'No pending approvals'}
+                hint={stale ? undefined : 'When an agent hits a HIGH/CRITICAL action under a gated policy, it lands here.'}
               />
             }
           />

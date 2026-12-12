@@ -63,6 +63,48 @@ describe('distributed coordinator', () => {
     expect(coordinator.getJob(job.id).inputArtifacts).toEqual(assets);
   });
 
+  it.each(['explicit', 'automatic'])('binds %s duplicate submission to the same artifact input set', (mode) => {
+    const first = `art_${'1'.repeat(64)}`;
+    const second = `art_${'2'.repeat(64)}`;
+    const spec = {
+      tool: 'run_test',
+      args: { n: 1 },
+      ...(mode === 'explicit' ? { idempotencyKey: 'artifact-inputs' } : {}),
+    };
+    const initial = coordinator.submitJob({ ...spec, inputArtifacts: [second, first] }).job;
+    expect(coordinator.submitJob({ ...spec, inputArtifacts: [first, second, first] }))
+      .toMatchObject({ duplicate: true, job: { id: initial.id, inputArtifacts: [first, second] } });
+    expect(() => coordinator.submitJob({ ...spec, inputArtifacts: ['invalid'] })).toThrow(/invalid artifact id/);
+    expect(() => coordinator.submitJob({ ...spec, inputArtifacts: [first, `art_${'3'.repeat(64)}`] }))
+      .toThrow(/different inputArtifacts/);
+    expect(() => coordinator.submitJob({ ...spec, inputArtifacts: [first] })).toThrow(/different inputArtifacts/);
+    expect(() => coordinator.submitJob(spec)).toThrow(/different inputArtifacts/);
+    expect(coordinator.listJobs()).toEqual([initial]);
+  });
+
+  it.each(['explicit', 'automatic'])('rejects conflicting replay policy on %s duplicate submissions', (mode) => {
+    const spec = { tool: 'run_test', args: {}, ...(mode === 'explicit' ? { idempotencyKey: 'retry-policy' } : {}) };
+    const initial = coordinator.submitJob({ ...spec, replayPolicy: 'idempotent' }).job;
+    expect(coordinator.submitJob(spec)).toEqual({ duplicate: true, job: initial });
+    expect(coordinator.submitJob({ ...spec, replayPolicy: 'idempotent' })).toEqual({ duplicate: true, job: initial });
+    expect(() => coordinator.submitJob({ ...spec, replayPolicy: 'no-replay' })).toThrow(/different replayPolicy/);
+    expect(coordinator.listJobs()).toEqual([initial]);
+  });
+
+  it.each(['explicit', 'automatic'])('rejects conflicting capabilities on %s duplicate submissions', (mode) => {
+    const spec = { tool: 'run_test', args: {}, ...(mode === 'explicit' ? { idempotencyKey: 'retry-caps' } : {}) };
+    const initial = coordinator.submitJob({ ...spec, requiredCapabilities: ['tests', 'node22'] }).job;
+    expect(coordinator.submitJob(spec)).toEqual({ duplicate: true, job: initial });
+    expect(coordinator.submitJob({ ...spec, requiredCapabilities: [' node22 ', 'tests', 'tests'] }))
+      .toEqual({ duplicate: true, job: initial });
+    expect(() => coordinator.submitJob({ ...spec, requiredCapabilities: ['bad capability'] }))
+      .toThrow(/invalid capability/);
+    expect(() => coordinator.submitJob({ ...spec, requiredCapabilities: ['tests', 'node24'] }))
+      .toThrow(/different requiredCapabilities/);
+    expect(() => coordinator.submitJob({ ...spec, requiredCapabilities: [] })).toThrow(/different requiredCapabilities/);
+    expect(coordinator.listJobs()).toEqual([initial]);
+  });
+
   it('accepts and verifies signed output evidence exceeding the old 64-artifact count quota', () => {
     const assets = Array.from({ length: 65 }, (_, i) => `art_${i.toString(16).padStart(64, '0')}`);
     const keys = workerKeys();

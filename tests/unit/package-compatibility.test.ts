@@ -128,9 +128,10 @@ describe('package and CI compatibility contract', () => {
       }
     }
     expect(probe!.run).toBe('node scripts/child-mcp-third-party.mjs --output .folderforge-ci/child-mcp-third-party.json');
-    expect(upload!.uses).toMatch(/^actions\/upload-artifact@[a-f0-9]{40}$/);
-    expect(upload!.with?.path).toBe('.folderforge-ci/child-mcp-third-party.json');
-    expect(upload!.with?.name).toContain('child-mcp-third-party-${{ matrix.os }}-');
+    expect(upload!.run).toContain('python3 -I .github/scripts/ci-evidence.py third-party');
+    const collector = readFileSync(join(root, '.github/scripts/ci-evidence.py'), 'utf8');
+    expect(collector).toContain('"third-party": ["child-mcp-third-party.json"]');
+    expect(collector).toContain('f"{sha}-{run}-{attempt}-{scope}"');
   });
 
   it('keeps Dependabot from proposing unsupported TypeScript minor or major upgrades', () => {

@@ -63,6 +63,19 @@ function fixture(mode: 'dev' | 'danger' = 'dev') {
 }
 
 describe.skipIf(!supportsBackend)('managed file_edit_block via held root and leaf descriptors', () => {
+  it('refuses empty edit context without splitting a Unicode character', async () => {
+    const h = fixture();
+    const path = 'nested/safe.txt';
+    const before = Buffer.from('🙂');
+    writeFileSync(join(h.root, path), before);
+    const result = await h.edit(path, '', '_');
+
+    expect(fs.readFileSync(join(h.root, path))).toEqual(before);
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/oldText.*non-empty/i);
+    expect(result.diff).toBeUndefined();
+  });
+
   it('edits an existing lexical nested regular file, revalidates before mutation and closes every FD', async () => {
     const h = fixture();
     const before = fs.readdirSync('/proc/self/fd').length;

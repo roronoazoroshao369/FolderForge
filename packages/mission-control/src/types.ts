@@ -112,6 +112,7 @@ export interface ApprovalRecord {
 }
 
 export interface AuditRecord {
+  ts?: string;
   timestamp?: string;
   time?: string;
   type?: string;

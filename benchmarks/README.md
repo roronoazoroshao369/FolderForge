@@ -35,6 +35,12 @@ npm run benchmark:compare -- \
   benchmarks/results/competitor.json
 ```
 
+The table pools runs, so repeating an easy task more often can raise an
+overall success rate even when both systems perform identically on each task.
+If per-task run counts differ, the CLI lists the mismatches above the table in
+system order. Read those rows separately, not as a comparison. Plan matching
+repetitions before the benchmark; never discard runs to equalize counts.
+
 Latency is displayed only when all submissions declare the same OS/hardware
 fingerprint. Token comparisons are displayed only when every run reports tokens.
 The comparison script now reads every referenced raw evidence file and verifies its

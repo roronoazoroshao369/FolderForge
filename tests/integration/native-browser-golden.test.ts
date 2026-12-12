@@ -62,6 +62,15 @@ function observedState(snapshot: string): string | undefined {
 
 type Attempt = 'before' | 'after' | 'desktop' | 'mobile';
 
+// The pinned child's YAML serializes span text containing ": " as a quoted
+// value. Do not treat a prefix, a previous attempt or two markers as completion.
+function observedAttempt(snapshot: string): string | undefined {
+  const rows = snapshot.split(/\r?\n/).filter(line => line.includes('Probe finished:'));
+  return rows.length === 1
+    ? rows[0]?.match(/^\s*- \w+(?: \[[^\]]+\])*: "Probe finished: ([^"]+)"$/)?.[1]
+    : undefined;
+}
+
 // The pinned child returns numbered network rows and level-prefixed console rows.
 // Keep all matches (including incomplete/duplicate ones) so contradictory evidence fails.
 function readProbe(origin: string, attempt: Attempt, snapshot: string, network: string, consoleText: string) {
@@ -76,11 +85,11 @@ function readProbe(origin: string, attempt: Attempt, snapshot: string, network: 
     return row && row[2] === attempt && row[4] === page ? [row[1] + ':' + row[3]] : [];
   });
   const errors = consoleText.match(/^Total messages: \d+ \(Errors: (\d+), Warnings: \d+\)$/m)?.[1];
-  return { dom: observedState(snapshot), statuses, messages, errors };
+  return { dom: observedState(snapshot), completed: observedAttempt(snapshot), statuses, messages, errors };
 }
 
-function assertHealthy(probe: ReturnType<typeof readProbe>): void {
-  expect(probe).toEqual({ dom: 'READY', statuses: ['200'], messages: ['INFO:READY'], errors: '0' });
+function assertHealthy(probe: ReturnType<typeof readProbe>, attempt: Attempt): void {
+  expect(probe).toEqual({ dom: 'READY', completed: attempt, statuses: ['200'], messages: ['INFO:READY'], errors: '0' });
 }
 
 // Keep the original application contract independent of Chromium's fetch/log oracle.
@@ -114,23 +123,45 @@ describe('Golden A browser fixture oracle', () => {
     const attempt = 'after';
     const endpoint = origin + '/api/status?attempt=after';
     const page = origin + '/?attempt=after';
-    const snapshot = '- heading "State: READY" [ref=e1]';
+    const marker = '- generic [ref=e3]: "Probe finished: after"';
+    const snapshot = '- heading "State: READY" [ref=e1]\n' + marker;
     const net = '2. [GET] ' + endpoint + ' => [200] OK';
     const ok = '[INFO] probe:after READY @ ' + page + ':8';
     const log = 'Total messages: 1 (Errors: 0, Warnings: 0)\n\n' + ok;
     const read = (network: string, consoleText: string, dom = snapshot) =>
       readProbe(origin, attempt, dom, network, consoleText);
-    expect(() => assertHealthy(read(net, log))).not.toThrow();
+    expect(() => assertHealthy(read(net, log), attempt)).not.toThrow();
+    expect(() => assertHealthy(read(net, log, snapshot.replace('\n- generic [ref=e3]', '\r\n- text')), attempt)).not.toThrow();
     for (const [network, consoleText] of [
       ['', log], [net, ''], [net.replace('after', 'before'), log], [net, log.replaceAll('after', 'before')],
       [net.replace('[200]', '[500]'), log], [net + '\n' + net, log],
       [net, log.replace('Errors: 0', 'Errors: 1')], [net, log + '\n[ERROR] probe:after BROKEN @ ' + page + ':9'],
     ] as const) {
-      expect(() => assertHealthy(read(network, consoleText))).toThrow();
+      expect(() => assertHealthy(read(network, consoleText), attempt)).toThrow();
     }
-    expect(() => assertHealthy(read(net, log, ''))).toThrow();
-    expect(() => assertHealthy(read(net, log, '- heading "State: BROKEN" [ref=e1]'))).toThrow();
+    expect(() => assertHealthy(read(net, log, ''), attempt)).toThrow();
+    expect(() => assertHealthy(read(net, log, marker), attempt)).toThrow();
+    expect(() => assertHealthy(read(net, log, snapshot.replace('State: READY', 'State: BROKEN')), attempt)).toThrow();
   });
+  it.each([
+    ['no marker', ''],
+    ['different attempt', '- text: "Probe finished: before"'],
+    ['suffix', '- text: "Probe finished: after-old"'],
+    ['trailing text', '- text: "Probe finished: after retry"'],
+    ['duplicate', '- text: "Probe finished: after"\n- text: "Probe finished: after"'],
+    ['conflicting', '- text: "Probe finished: before"\n- generic [ref=e4]: "Probe finished: after"'],
+  ])('rejects ambiguous DOM completion (%s) even with healthy same-attempt API and browser signals', (_, markers) => {
+    const origin = 'http://127.0.0.1:1234';
+    const snapshot = [
+      '- heading "State: READY" [ref=e1]', markers, '- heading "Service detail: READY" [ref=e5]',
+    ].join('\n');
+    assertAppState({ status: 200, body: { state: 'READY' } }, snapshot, 'READY');
+    const probe = readProbe(origin, 'after', snapshot,
+      `2. [GET] ${origin}/api/status?attempt=after => [200] OK`,
+      `Total messages: 1 (Errors: 0, Warnings: 0)\n\n[INFO] probe:after READY @ ${origin}/?attempt=after:8`);
+    expect(() => assertHealthy(probe, 'after')).toThrow();
+  });
+
   it('checks the independent direct API and rendered service detail, not the static shell', () => {
     const shell = '- heading "State: READY"';
     const broken = shell + '\n- heading "Service detail: BROKEN"';
@@ -225,7 +256,7 @@ const button=document.querySelector('#apply');button.onclick=()=>{const r=button
         requestInit: { headers: { authorization: `Bearer ${token}` } },
       }));
       const listed = (await client.listTools()).tools.map(tool => tool.name);
-      expect(listed).toEqual(expect.arrayContaining(['file_write', 'browser_network', 'browser_console', 'browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_set_viewport', 'browser_screenshot', 'artifact_get']));
+      expect(listed).toEqual(expect.arrayContaining(['file_read', 'file_write', 'browser_network', 'browser_console', 'browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_set_viewport', 'browser_screenshot', 'artifact_get']));
       expect(connectedPrincipal?.id).toBe(credentialPrincipalId(token));
       if (!connectedPrincipal?.sessionId) throw new Error('Missing authenticated fixture session');
       container.capsules.create({ workspaceRoot: root, principalId: credentialPrincipalId(token), sessionId: connectedPrincipal.sessionId,
@@ -245,8 +276,8 @@ const button=document.querySelector('#apply');button.onclick=()=>{const r=button
         let snapshot = '';
         await expect.poll(async () => {
           snapshot = childText(await call('browser_snapshot'));
-          return snapshot;
-        }, { timeout: 8_000 }).toContain('Probe finished: ' + attempt);
+          return observedAttempt(snapshot);
+        }, { timeout: 8_000 }).toBe(attempt);
         const network = childText(await call('browser_network'));
         const consoleText = childText(await call('browser_console'));
         return { directApi, snapshot, probe: readProbe(appUrl, attempt, snapshot, network, consoleText) };
@@ -257,13 +288,13 @@ const button=document.querySelector('#apply');button.onclick=()=>{const r=button
       expect(existsSync(runtime.chromiumExecutablePath), `Install exact child Chromium: ${runtime.chromiumExecutablePath}`).toBe(true);
       const before = await observe('before');
       const redApp = assertAppState(before.directApi, before.snapshot, 'BROKEN');
-      expect(before.probe).toMatchObject({ dom: 'READY', statuses: ['500'], messages: ['ERROR:BROKEN'] });
-      expect(() => assertHealthy(before.probe)).toThrow();
+      expect(before.probe).toMatchObject({ dom: 'READY', completed: 'before', statuses: ['500'], messages: ['ERROR:BROKEN'] });
+      expect(() => assertHealthy(before.probe, 'before')).toThrow();
       await call('file_write', { path: SOURCE, content: JSON.stringify({ state: 'READY' }) });
       expect(JSON.parse(readFileSync(join(root, SOURCE), 'utf8'))).toEqual({ state: 'READY' });
       const after = await observe('after');
       const greenApp = assertAppState(after.directApi, after.snapshot, 'READY');
-      assertHealthy(after.probe);
+      assertHealthy(after.probe, 'after');
 
       const snapshots: Array<{ label: string; id: string; sha256: string; width: number; height: number }> = [];
       const capture = async (label: string, args: Record<string, unknown>, size: { width: number; height: number }) => {
@@ -298,7 +329,7 @@ const button=document.querySelector('#apply');button.onclick=()=>{const r=button
       await call('browser_set_viewport', DESKTOP);
       const desktop = await observe('desktop');
       assertAppState(desktop.directApi, desktop.snapshot, 'READY');
-      assertHealthy(desktop.probe);
+      assertHealthy(desktop.probe, 'desktop');
       const clicked = await applyRepairNote(desktop.snapshot, 'verified');
       // Playwright encloses the exact document rectangle in integer pixels.
       // A fractional origin can produce a 121x41 crop for a 120x40 button.
@@ -317,7 +348,7 @@ const button=document.querySelector('#apply');button.onclick=()=>{const r=button
       await call('browser_set_viewport', MOBILE);
       const mobile = await observe('mobile');
       assertAppState(mobile.directApi, mobile.snapshot, 'READY');
-      assertHealthy(mobile.probe);
+      assertHealthy(mobile.probe, 'mobile');
       expect(mobile.snapshot).not.toContain('verified');
       await applyRepairNote(mobile.snapshot, 'mobile-verified');
       await capture('mobile', {}, MOBILE);

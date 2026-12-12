@@ -42,20 +42,38 @@ export const A11Y_AUDIT_FUNCTION = String.raw`() => {
     return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0 && rect.width > 0 && rect.height > 0;
   };
   const accessibleName = (element) => {
+    const valueContent = element.tagName === 'SELECT' || element.tagName === 'TEXTAREA';
+    // Option text and initial textarea content are values, not labels, even
+    // when the control is nested in the label. Only test for non-blank text.
+    const labelText = (label) => {
+      if (!label) return '';
+      if (!valueContent || !label.contains(element)) return label.textContent || '';
+      const walker = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!element.contains(node) && node.textContent.trim()) return node.textContent;
+      }
+      return '';
+    };
     const labelledBy = element.getAttribute('aria-labelledby');
     if (labelledBy) {
-      const value = labelledBy.split(/\s+/).map((id) => document.getElementById(id)?.textContent || '').join(' ').trim();
+      const value = labelledBy.split(/\s+/).map((id) => labelText(document.getElementById(id))).join(' ').trim();
       if (value) return value;
     }
     const aria = element.getAttribute('aria-label')?.trim();
     if (aria) return aria;
-    if (element instanceof HTMLInputElement && element.labels?.length) {
-      const value = Array.from(element.labels).map((label) => label.textContent || '').join(' ').trim();
+    if ((valueContent || element instanceof HTMLInputElement) && element.labels?.length) {
+      const value = Array.from(element.labels).map(labelText).join(' ').trim();
       if (value) return value;
     }
     const title = element.getAttribute('title')?.trim();
     if (title) return title;
-    return (element.textContent || '').trim();
+    // Only button-like inputs display their value as a caption. For image
+    // inputs use the explicit alternative, never the submitted value.
+    if (element instanceof HTMLInputElement) {
+      if (element.type === 'image') return element.getAttribute('alt')?.trim() || '';
+      if (['button', 'submit', 'reset'].includes(element.type)) return element.getAttribute('value')?.trim() || '';
+    }
+    return valueContent ? '' : (element.textContent || '').trim();
   };
   const parseRgb = (value) => {
     const match = value.match(/rgba?\((\d+(?:\.\d+)?)[, ]+(\d+(?:\.\d+)?)[, ]+(\d+(?:\.\d+)?)(?:[, /]+([\d.]+))?\)/i);
@@ -134,9 +152,31 @@ export const A11Y_AUDIT_FUNCTION = String.raw`() => {
     const style = getComputedStyle(element);
     const foreground = parseRgb(style.color);
     const bg = background(element);
-    if (!foreground || foreground[3] < 0.99) return;
-    const light = Math.max(luminance(foreground), luminance(bg));
-    const dark = Math.min(luminance(foreground), luminance(bg));
+    if (!foreground) return;
+    const alpha = foreground[3];
+    let textRgb = foreground;
+    if (alpha < 1) {
+      // Composite in sRGB before computing relative luminance. Only extend the
+      // approximation to a solid opaque background on the text element itself.
+      const surface = parseRgb(style.backgroundColor);
+      // A text-clipped background paints the glyph, not its backdrop. An
+      // explicit text-fill override can likewise differ from computed color.
+      const paintsText = style.backgroundClip?.includes('text') || style.webkitBackgroundClip?.includes('text');
+      const fill = style.webkitTextFillColor;
+      const usesColor = !fill || fill === 'currentcolor' || fill === style.color;
+      let solid = surface && surface[3] === 1 && style.backgroundImage === 'none' &&
+        !paintsText && usesColor && Number(style.opacity) === 1;
+      for (let parent = element.parentElement; solid && parent; parent = parent.parentElement) {
+        solid = Number(getComputedStyle(parent).opacity) === 1;
+      }
+      if (solid) {
+        textRgb = foreground.slice(0, 3).map((channel, i) => channel * alpha + surface[i] * (1 - alpha));
+      } else if (alpha < 0.99) {
+        return; // Preserve the previous behavior for unresolved surfaces.
+      }
+    }
+    const light = Math.max(luminance(textRgb), luminance(bg));
+    const dark = Math.min(luminance(textRgb), luminance(bg));
     const ratio = (light + 0.05) / (dark + 0.05);
     const fontSize = Number.parseFloat(style.fontSize);
     const fontWeight = Number.parseInt(style.fontWeight, 10) || 400;
@@ -392,6 +432,16 @@ function stringCandidates(value: unknown, output: string[], depth = 0): void {
   }
 }
 
+function parseJsonObject(text: string): Record<string, unknown> | null {
+  try {
+    let parsed: unknown = JSON.parse(text);
+    if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function extractJsonReport(value: unknown): Record<string, unknown> | null {
   const candidates: string[] = [];
   stringCandidates(value, candidates);
@@ -402,16 +452,52 @@ export function extractJsonReport(value: unknown): Record<string, unknown> | nul
     const last = trimmed.lastIndexOf('}');
     if (first >= 0 && last > first) attempts.push(trimmed.slice(first, last + 1));
     for (const attempt of attempts) {
-      try {
-        let parsed: unknown = JSON.parse(attempt);
-        if (typeof parsed === 'string') parsed = JSON.parse(parsed);
-        if (isRecord(parsed)) return parsed;
-      } catch {
-        // Continue through bounded candidates.
-      }
+      const parsed = parseJsonObject(attempt);
+      if (parsed) return parsed;
     }
   }
   return null;
+}
+
+function accessibilityReport(content: ToolResult['content']): Record<string, unknown> | null {
+  // The fixed script returns a JSON string; browser_evaluate stringifies it
+  // again. Read only its result, never the generated code or page metadata.
+  const texts = content?.filter(block => block.kind === 'text');
+  if (texts?.length !== 1) return null;
+  let text = texts[0]!.text.trim();
+  const markdown = /^### Result\r?\n/.test(text);
+  if (markdown) {
+    text = text.slice(text.indexOf('\n') + 1);
+    if (/\n### (?:Result|Error)(?:\r?\n|$)/.test(text)) return null;
+    text = text.split(/\r?\n### /, 1)[0]!;
+  }
+  // Do not salvage JSON substrings from a failed evaluation or alternate
+  // text block. Only JSON mode wraps the actual result in another object.
+  let report = parseJsonObject(text);
+  if (!markdown && report && typeof report.result === 'string') {
+    if (report.isError === true || 'summary' in report || 'violations' in report) return null;
+    report = parseJsonObject(report.result);
+  }
+  if (!report || report.isError === true || typeof report.url !== 'string' || typeof report.title !== 'string' ||
+      !isRecord(report.scanned) || !isRecord(report.summary) || !Array.isArray(report.violations)) return null;
+  const { elements, contrastTextNodes } = report.scanned;
+  if (typeof elements !== 'number' || !Number.isSafeInteger(elements) || elements < 0 ||
+      typeof contrastTextNodes !== 'number' || !Number.isSafeInteger(contrastTextNodes) ||
+      contrastTextNodes < 0 || contrastTextNodes > elements || contrastTextNodes > 500) return null;
+
+  // A successful audit may contain findings. Its counts must describe the
+  // returned records, not a different (or stale) clean run.
+  const { byImpact, violations } = report.summary;
+  if (!isRecord(byImpact) || violations !== report.violations.length) return null;
+  const counts = new Map<string, number>();
+  for (const item of report.violations) {
+    if (!isRecord(item) || typeof item.rule !== 'string' || typeof item.impact !== 'string' ||
+        typeof item.selector !== 'string') return null;
+    counts.set(item.impact, (counts.get(item.impact) ?? 0) + 1);
+  }
+  if (Object.keys(byImpact).length !== counts.size) return null;
+  for (const [impact, count] of counts) if (byImpact[impact] !== count) return null;
+  return report;
 }
 
 async function routeToPlaywright(
@@ -451,16 +537,54 @@ const FLOW_ACTIONS = new Set([
   'browser_close',
 ]);
 
-function boundedFlowResult(action: string, result: ToolResult): Record<string, unknown> {
-  const content = result.content?.map((block) =>
-    block.kind === 'image'
+function flowPrefix(text: string, limit: number): string {
+  // Never encode a second full copy or split a UTF-8 character at the boundary.
+  const prefix = Buffer.alloc(limit);
+  const written = prefix.write(text, 'utf8');
+  return prefix.toString('utf8', 0, written);
+}
+
+function flowError(message: string): string {
+  const suffix = ' [truncated]';
+  return Buffer.byteLength(message) <= 4000 ? message : flowPrefix(message, 4000 - suffix.length) + suffix;
+}
+
+function boundedFlowContent(blocks: NonNullable<ToolResult['content']>) {
+  const content: object[] = [];
+  let remaining = 100_000 - 2; // Serialized array brackets.
+  let contentTruncated = false;
+  const append = (block: object) => {
+    // Rich evidence blocks are flat. Reject oversized fields before escaping them.
+    if (Object.values(block).some((value) => typeof value === 'string' && value.length > remaining)) return false;
+    const bytes = Buffer.byteLength(JSON.stringify(block)) + (content.length ? 1 : 0);
+    if (bytes > remaining) return false;
+    remaining -= bytes;
+    content.push(block);
+    return true;
+  };
+  for (const block of blocks) {
+    const item = block.kind === 'image'
       ? { kind: 'image', mimeType: block.mimeType, bytes: Buffer.byteLength(block.data, 'base64') }
-      : block
-  );
+      : block;
+    if (append(item)) continue;
+    contentTruncated = true;
+    // Keep URIs and metadata intact or omit the block. Never imply a partial
+    // reference is usable. A later small link or image summary may still fit.
+    if ((block.kind === 'text' || block.kind === 'resource') && remaining > 0) {
+      const bytes = Buffer.byteLength(block.text);
+      const limit = Math.min(20_000, remaining);
+      if (bytes > limit) append({ ...block, text: flowPrefix(block.text, limit), truncated: true, bytes });
+    }
+  }
+  return { content, ...(contentTruncated ? { contentTruncated: true } : {}) };
+}
+
+function boundedFlowResult(action: string, result: ToolResult): Record<string, unknown> {
   const dataText = result.data === undefined ? '' : JSON.stringify(result.data);
   let data = result.data;
-  if (dataText.length > 100_000) {
-    const truncated = { truncated: true, bytes: Buffer.byteLength(dataText), preview: dataText.slice(0, 20_000) };
+  const bytes = Buffer.byteLength(dataText);
+  if (bytes > 100_000) {
+    const truncated = { truncated: true, bytes, preview: flowPrefix(dataText, 20_000) };
     data = truncated;
     // These handlers attach a rich image only after validating and persisting
     // it. Retain their artifact reference even when the accompanying child
@@ -469,20 +593,20 @@ function boundedFlowResult(action: string, result: ToolResult): Record<string, u
     if ((action === 'browser_screenshot' || action === 'browser_visual_compare') &&
         result.content?.some((block) => block.kind === 'image') && isRecord(result.data) && isRecord(result.data.artifact)) {
       const withArtifact = { ...truncated, artifact: result.data.artifact };
-      if (JSON.stringify(withArtifact).length <= 100_000) {
+      if (Buffer.byteLength(JSON.stringify(withArtifact)) <= 100_000) {
         data = withArtifact;
         if (action === 'browser_visual_compare' && isRecord(result.data.comparison)) {
           const withComparison = { ...withArtifact, comparison: result.data.comparison };
-          if (JSON.stringify(withComparison).length <= 100_000) data = withComparison;
+          if (Buffer.byteLength(JSON.stringify(withComparison)) <= 100_000) data = withComparison;
         }
       }
     }
   }
   return {
     ok: result.ok,
-    ...(result.error ? { error: result.error.slice(0, 4000) } : {}),
+    ...(result.error ? { error: flowError(result.error) } : {}),
     data,
-    ...(content ? { content } : {}),
+    ...(result.content ? boundedFlowContent(result.content) : {}),
   };
 }
 
@@ -543,7 +667,7 @@ async function runBrowserFlow(
     // observed step result but never report a cancelled flow as successful.
     if (ctx.control?.signal?.aborted) return { ok: false, error: 'Browser flow cancelled.', data: { evidence } };
     if (!result.ok) {
-      const failure = `step ${index + 1} (${action}): ${result.error ?? 'unknown error'}`;
+      const failure = `step ${index + 1} (${action}): ${flowError(result.error ?? 'unknown error')}`;
       if (raw.continueOnError !== true) {
         return {
           ok: false,
@@ -737,11 +861,11 @@ export function browserTools(): ToolDefinition[] {
           'browser_accessibility_audit'
         );
         if (!raw.ok) return raw;
-        const report = extractJsonReport(raw.data ?? raw.content);
+        const report = accessibilityReport(raw.content);
         if (!report) {
           return {
             ok: false,
-            error: 'Accessibility audit returned no parseable structured report.',
+            error: 'Accessibility audit returned no valid, consistent report.',
             data: { childResult: raw.data },
           };
         }
