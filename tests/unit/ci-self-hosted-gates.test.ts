@@ -39,7 +39,9 @@ describe('Linux-only self-hosted CI during the Windows pause', () => {
   });
 
   it('does not schedule unreviewed PR or fork code on persistent runners', () => {
-    expect(ci.on).toEqual({ push: { branches: ['main'] }, workflow_dispatch: null });
+    expect(ci.on).toEqual({ push: { branches: ['main'] }, workflow_dispatch: {
+      inputs: { reviewed_sha: { type: 'string', required: true, description: expect.any(String) } },
+    } });
     expect(ci.permissions).toEqual({ contents: 'read' });
     for (const job of Object.values(ci.jobs)) {
       expect(evalExpression(job.if)).toBe(true);

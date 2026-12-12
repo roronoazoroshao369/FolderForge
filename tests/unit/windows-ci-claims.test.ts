@@ -13,6 +13,7 @@ interface WorkflowStep {
   name?: string;
   if?: string;
   uses?: string;
+  run?: string;
 }
 
 interface Workflow {
@@ -138,7 +139,7 @@ describe('Windows CI claim reconciliation', () => {
     const preserveThirdParty = byName.get('Preserve third-party child MCP evidence');
     expect(runsOn(thirdParty?.if, WINDOWS, 22)).toBe(true);
     expect(runsOn(thirdParty?.if, WINDOWS, 24)).toBe(false);
-    expect(preserveThirdParty?.uses).toContain('actions/upload-artifact');
+    expect(preserveThirdParty?.run).toContain('python3 -I .github/scripts/ci-evidence.py third-party');
     expect(runsOn(preserveThirdParty?.if, WINDOWS, 22)).toBe(true);
     expect(runsOn(preserveThirdParty?.if, WINDOWS, 24)).toBe(false);
   });

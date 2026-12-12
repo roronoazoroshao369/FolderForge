@@ -31,7 +31,9 @@ When Windows CI is restored, its retained compatibility steps install dependenci
 architecture and documentation checks, routing-only sandbox selection tests,
 Fleet reconnect recovery, the focused Windows danger-mode regression (including
 conservative tunnel exposure scanner tests), and the production build. Windows/Node 22 also runs the pinned third-party child-MCP
-probe and retains its artifact. Windows danger-mode regression is not the full unit and integration suite.
+probe and retains its artifact. The current host preflight and local retention helper target Linux;
+a reviewed platform equivalent is needed before any Windows restoration.
+Windows danger-mode regression is not the full unit and integration suite.
 The package, stdio, and authenticated HTTP smokes are not Windows evidence.
 In particular, heartbeat stress and MCP Inspector do not run on Windows.
 No Windows gate was removed to make this contract true.
@@ -44,6 +46,7 @@ that already runs on Windows stops running.
 <!-- windows-ci-contract:start -->
 | Step | Node 22 | Node 24 |
 | --- | --- | --- |
+| Validate reviewed branch and private runner before checkout | run | run |
 | Install dependencies without lifecycle downloads | run | run |
 | Typecheck | run | run |
 | Lint | run | run |

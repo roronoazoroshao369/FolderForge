@@ -36,22 +36,24 @@ describe('visual CI failure evidence', () => {
     const gate = steps.findIndex(step => step.name === 'Run strict pixel diff and 390px viewport assertions');
     expect(gate).toBeGreaterThanOrEqual(0);
     expect(steps[gate].run).toContain('tests/visual/spa-visual.test.ts');
-    const upload = steps.slice(gate + 1).find(step => step.uses?.startsWith('actions/upload-artifact@'));
-    expect(upload).toBeDefined();
-    expect(upload?.if).toBe('failure()');
-    expect(upload?.uses).toMatch(/^actions\/upload-artifact@[a-f0-9]{40}$/);
+    const capture = steps.slice(gate + 1).find(step => step.run?.includes('python3 -I .github/scripts/ci-evidence.py visual'));
+    expect(capture).toBeDefined();
+    expect(capture?.if).toBe('failure()');
+    expect(capture?.env?.PRODUCER_RAN).toContain('steps.receipt_visual.outcome');
     const directory = "${{ runner.temp }}/folderforge-visual-${{ github.run_id }}-${{ github.run_attempt }}";
     expect(steps[gate].env?.FF_VISUAL_FAILURE_DIR).toBe(directory);
     expect(steps[gate].env?.FF_VISUAL_FONT_DIAGNOSTICS).toBe('1');
     expect(readFileSync('.github/workflows/ci.yml', 'utf8').match(/FF_VISUAL_FONT_DIAGNOSTICS/g)).toHaveLength(1);
-    expect(upload?.with?.path).toBe(directory + '/ff-visual-*.actual.png\n' + directory + '/ff-visual-*.diff.png\n');
+    expect(capture?.env?.FF_CI_EVIDENCE_DIR).toBe('${{ vars.FF_CI_EVIDENCE_DIR }}');
     const writer = readFileSync('tests/visual/spa-visual.test.ts', 'utf8');
     expect(writer).toContain('process.env.FF_VISUAL_FAILURE_DIR');
     expect(writer).not.toContain('/tmp/ff-visual-');
     expect(steps.slice(0, gate).find(step => step.name === 'Verify Ubuntu 24.04 visual baseline host')?.run)
       .toContain('test "$VERSION_ID" = 24.04');
-    expect(upload?.with?.['if-no-files-found']).toBe('warn');
-    expect(upload?.with?.['retention-days']).toBe(14);
+    const collector = readFileSync('.github/scripts/ci-evidence.py', 'utf8');
+    expect(collector).toContain('folderforge-visual-{run}-{attempt}');
+    expect(collector).toContain('require(images)');
+    expect(collector).toContain('14 * 86400');
   });
 });
 
