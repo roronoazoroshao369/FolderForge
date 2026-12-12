@@ -17,7 +17,6 @@ interface Workflow {
 const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8')) as Workflow;
 const compat = ci.jobs.compatibility;
 const linux = ['self-hosted', 'linux', 'x64', 'org-ci-linux'];
-const windows = ['self-hosted', 'windows', 'x64', 'windows-latest'];
 const lanes = compat.strategy!.matrix.os.flatMap(os => compat.strategy!.matrix.node.map(node => ({ os, node })));
 
 function evalExpression(expression: string, lane?: Lane, repository = 'roronoazoroshao/FolderForge', isPrivate = true, event = 'push'): unknown {
@@ -27,25 +26,16 @@ function evalExpression(expression: string, lane?: Lane, repository = 'roronoazo
   }, { timeout: 100 });
 }
 
-describe('Linux and Windows self-hosted CI', () => {
-  it('routes only six checks to the dedicated x64 runners', () => {
+describe('Linux-only self-hosted CI during the Windows pause', () => {
+  it('routes only the three Linux checks; no Windows job can claim a runner', () => {
     expect(lanes.map(lane => `${lane.os}/${lane.node}`).sort()).toEqual([
-      'ubuntu-latest/22', 'ubuntu-latest/24', 'windows-latest/22', 'windows-latest/24',
+      'ubuntu-latest/22', 'ubuntu-latest/24',
     ]);
-    expect(Object.keys(ci.jobs).sort()).toEqual(['compatibility', 'native-golden', 'visual-pixels']);
+    expect(Object.keys(ci.jobs).sort()).toEqual(['compatibility', 'visual-pixels']);
     expect(ci.jobs['visual-pixels']['runs-on']).toEqual(linux);
-    expect(ci.jobs['native-golden']['runs-on']).toEqual(windows);
-    for (const lane of lanes) {
-      expect(evalExpression(compat['runs-on'] as string, lane))
-        .toEqual(lane.os === 'ubuntu-latest' ? linux : windows);
-    }
-  });
-
-  it('uses Git Bash for Windows run steps without modifying PowerShell policy', () => {
-    for (const job of [compat, ci.jobs['native-golden']]) {
-      expect(job.defaults?.run?.shell).toBe('bash');
-      expect(job.steps.every(step => !('shell' in step))).toBe(true);
-    }
+    expect(compat['runs-on']).toEqual(linux);
+    expect(compat.defaults?.run?.shell).toBe('bash');
+    expect(ci.jobs['native-golden']).toBeUndefined();
   });
 
   it('does not schedule unreviewed PR or fork code on persistent runners', () => {
@@ -68,7 +58,6 @@ describe('Linux and Windows self-hosted CI', () => {
     expect(visual.some(step => step.run?.includes('install chromium'))).toBe(true);
     expect(visual.some(step => step.run?.includes('--with-deps'))).toBe(false);
     expect(visual.some(step => step.run?.includes('tests/visual/spa-visual.test.ts'))).toBe(true);
-    expect(ci.jobs['native-golden'].steps.some(step => step.run?.includes('tests/integration/native-browser-golden.test.ts'))).toBe(true);
     expect(compat.strategy?.['fail-fast']).toBe(false);
     for (const job of Object.values(ci.jobs)) {
       expect([undefined, false]).toContain(job['continue-on-error']);

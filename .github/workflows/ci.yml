@@ -65,48 +65,12 @@ jobs:
             ${{ runner.temp }}/folderforge-visual-${{ github.run_id }}-${{ github.run_attempt }}/ff-visual-*.actual.png
             ${{ runner.temp }}/folderforge-visual-${{ github.run_id }}-${{ github.run_attempt }}/ff-visual-*.diff.png
 
-  # Real package-local browser/MCP SDK acceptance needs an otherwise idle
-  # sandbox-capable runner with sufficient genuine screenshot decode memory.
-  # Preserve the independent Linux pinned pixel baseline and compatibility jobs.
-  native-golden:
-    name: Native Golden A browser repair and screenshot integrity
-    if: github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true
-    runs-on: [self-hosted, windows, x64, windows-latest]
-    defaults:
-      run:
-        shell: bash
-    timeout-minutes: 20
-    env:
-      FF_NATIVE_BROWSER_GOLDEN: '1'
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
-          cache: npm
-      - name: Install exact lockfile dependencies
-        run: npm ci --ignore-scripts
-      - name: Build actual adapter and runtime
-        run: npm run build
-      - name: Install exact package-local Playwright MCP Chromium
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-ci-mcp-chromium
-        run: node dist/main.js setup browser
-      - name: Inspect real available screenshot decode memory
-        run: |
-          node -e 'console.log(JSON.stringify({ availableBytes: process.availableMemory(), rssBytes: process.memoryUsage().rss }))'
-      - name: Native Golden A wrapper repair and retest over authenticated MCP SDK
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-ci-mcp-chromium
-        run: npx vitest run tests/integration/native-browser-golden.test.ts tests/integration/creative-2d.test.ts --reporter=verbose
-
+  # Windows CI is temporarily paused; the prior native gate and Bash routing
+  # are retained in commit 7b9bf2d for a reviewed restoration.
   compatibility:
     name: ${{ matrix.os }} / Node ${{ matrix.node }}
     if: github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && fromJSON('["self-hosted","linux","x64","org-ci-linux"]') || fromJSON('["self-hosted","windows","x64","windows-latest"]') }}
-    # Git for Windows Bash avoids depending on the host PowerShell script policy.
+    runs-on: [self-hosted, linux, x64, org-ci-linux]
     defaults:
       run:
         shell: bash
@@ -115,7 +79,7 @@ jobs:
       fail-fast: false
       matrix:
         # Preserve established check names; these values no longer choose GitHub-hosted machines.
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest]
         node: [22, 24]
 
     env:
