@@ -54,7 +54,23 @@ jobs:
           FF_VISUAL_FONT_DIAGNOSTICS: '1'
           FF_VISUAL_FAILURE_DIR: ${{ runner.temp }}/folderforge-visual-${{ github.run_id }}-${{ github.run_attempt }}
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-ci-chromium
-        run: npx vitest run tests/visual/spa-visual.test.ts --reporter=verbose
+          FONTCONFIG_FILE: ${{ github.workspace }}/tests/visual/ci-fonts.conf
+        run: |
+          set -euo pipefail
+          test -r "$FONTCONFIG_FILE"
+          test -s "$FONTCONFIG_FILE"
+          test -r /etc/fonts/fonts.conf
+          require_font() {
+            if [ "$(fc-match -f '%{family[0]}' "$1" 2>&1)" != "$2" ] || [ ! -r "$(fc-match -f '%{file}' "$1")" ]; then
+              echo "::error::Visual baseline requires $2 for $1"
+              exit 1
+            fi
+          }
+          require_font 'system-ui:pixelsize=13' 'DejaVu Sans'
+          require_font 'sans-serif:pixelsize=13' 'DejaVu Sans'
+          require_font 'sans-serif:weight=bold:pixelsize=14' 'DejaVu Sans'
+          require_font 'monospace:weight=bold:pixelsize=13' 'DejaVu Sans Mono'
+          npx vitest run tests/visual/spa-visual.test.ts --reporter=verbose
       - name: Preserve visual failure artifacts
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

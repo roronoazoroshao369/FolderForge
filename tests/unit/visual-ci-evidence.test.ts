@@ -7,6 +7,29 @@ import { parse as parseYaml } from 'yaml';
 interface Step { name?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, string | number> }
 
 describe('visual CI failure evidence', () => {
+  it('limits the checked Fontconfig profile to the strict visual step', () => {
+    const source = readFileSync('.github/workflows/ci.yml', 'utf8');
+    const ci = parseYaml(source) as { jobs: Record<string, { steps: Step[] }> };
+    const steps = ci.jobs['visual-pixels']!.steps;
+    const gate = steps.find(step => step.name === 'Run strict pixel diff and 390px viewport assertions');
+    expect(gate?.env?.FONTCONFIG_FILE).toBe('${{ github.workspace }}/tests/visual/ci-fonts.conf');
+    expect(source.match(/^\s*FONTCONFIG_FILE:/gm)).toHaveLength(1);
+    const run = gate!.run!;
+    const command = 'npx vitest run tests/visual/spa-visual.test.ts --reporter=verbose';
+    expect(run.trim().endsWith(command)).toBe(true);
+    expect(run).toContain('test -s "$FONTCONFIG_FILE"');
+    expect(run).toContain('fc-match');
+    expect(run).toContain('exit 1');
+    expect(run).toContain("'sans-serif:pixelsize=13' 'DejaVu Sans'");
+    expect(run).toContain("'monospace:weight=bold:pixelsize=13' 'DejaVu Sans Mono'");
+
+    const profile = readFileSync('tests/visual/ci-fonts.conf', 'utf8');
+    expect(profile).toContain('<include>/etc/fonts/fonts.conf</include>');
+    expect(profile.match(/<match /g)).toHaveLength(1);
+    expect(profile).toContain('<string>sans-serif</string>');
+    expect(profile).toContain('<string>DejaVu Sans</string>');
+  });
+
   it('retains only visual diagnostic PNGs when the strict pixel gate fails', () => {
     const workflow = parseYaml(readFileSync('.github/workflows/ci.yml', 'utf8')) as { jobs: { 'visual-pixels': { steps: Step[] } } };
     const steps = workflow.jobs['visual-pixels'].steps;
