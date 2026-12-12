@@ -77,3 +77,58 @@ it.each([
   });
   expect(readFileSync(path, 'utf8')).toBe(before.replace(previous, 'texture = ExtResource("7_new")'));
 });
+
+it.each([
+  ['Script', 'script', 'badge.gd'],
+  ['GDScript', 'script', 'badge.gd'],
+  ['Texture2D', 'texture', 'badge.tres'],
+  ['GradientTexture1D', 'texture', 'badge.tres'],
+])('reuses the declared %s ID with reordered or spaced attributes', (type, property, file) => {
+  const root = isolatedFixture();
+  const path = join(root, 'shared.tscn');
+  const uri = 'res://' + file;
+  for (const eol of ['\n', '\r\n']) {
+    for (const tag of [
+      '[ext_resource type="' + type + '" id="3_old" path="' + uri + '"]',
+      '[ext_resource type = "' + type + '" path = "' + uri + '" id = "3_old"]',
+    ]) {
+      const node = '[node name="Icon" type="Sprite2D"]';
+      const binding = property + ' = ExtResource("3_old")';
+      const source = [
+        '[gd_scene load_steps=3 format=3]',
+        '[ext_resource type="' + type + '" path="res://old-' + file + '" id="30_other"]',
+        tag, '', node, '[node name="Peer" type="Sprite2D" parent="."]', binding, '',
+      ].join(eol);
+      writeFileSync(path, source);
+      for (let i = 0; i < 2; i++) {
+        if (property === 'script') {
+          expect(cli.attachScript(root, 'shared.tscn', 'Icon', uri)).toMatchObject({ ok: true, data: { scriptId: '3_old' } });
+        } else {
+          expect(cli.loadSprite(root, 'shared.tscn', 'Icon', uri)).toMatchObject({ ok: true, data: { textureId: '3_old' } });
+        }
+        expect(readFileSync(path, 'utf8')).toBe(source.replace(node, node + eol + binding));
+      }
+    }
+  }
+});
+
+it.each([
+  ['Script', 'badge.gd'],
+  ['Texture2D', 'badge.tres'],
+])('does not bind a declared %s to the opposite property', (type, file) => {
+  const root = isolatedFixture();
+  const path = join(root, 'conflict.tscn');
+  const uri = 'res://' + file;
+  const source = [
+    '[gd_scene load_steps=2 format=3]',
+    '[ext_resource type="' + type + '" path="' + uri + '" id="3_old"]',
+    '[node name="Icon" type="Sprite2D"]', '',
+  ].join('\n');
+  writeFileSync(path, source);
+  const result = type === 'Script'
+    ? cli.loadSprite(root, 'conflict.tscn', 'Icon', uri)
+    : cli.attachScript(root, 'conflict.tscn', 'Icon', uri);
+  expect(result.ok).toBe(false);
+  expect(result.error).toMatch(/incompatible/i);
+  expect(readFileSync(path, 'utf8')).toBe(source);
+});

@@ -478,10 +478,8 @@ export class GodotCli {
     if (!loaded.ok) return { ok: false, error: loaded.error };
     let text = loaded.text;
     // Reuse an existing ext_resource for this script, else create one.
-    let id: string | null = matchValue(
-      text,
-      new RegExp(`\\[ext_resource[^\\]]*path="${escapeRe(scriptResPath)}"[^\\]]*id="?([^"\\s\\]]+)"?`)
-    );
+    let id = existingSceneResource(text, scriptResPath, 'Script');
+    if (id === false) return { ok: false, error: 'Existing resource type is incompatible with Script.' };
     if (id === null) {
       id = `${nextExtId(text)}_${randomTag()}`;
       const extLine = `[ext_resource type="Script" path="${scriptResPath}" id="${id}"]`;
@@ -890,10 +888,8 @@ export class GodotCli {
     const loaded = this.loadScene(projectRoot, scenePath);
     if (!loaded.ok) return { ok: false, error: loaded.error };
     let text = loaded.text;
-    let id: string | null = matchValue(
-      text,
-      new RegExp(`\\[ext_resource[^\\]]*path="${escapeRe(texturePath)}"[^\\]]*id="?([^"\\s\\]]+)"?`)
-    );
+    let id = existingSceneResource(text, texturePath, 'Texture2D');
+    if (id === false) return { ok: false, error: 'Existing resource type is incompatible with Texture2D.' };
     if (id === null) {
       id = `${nextExtId(text)}_${randomTag()}`;
       const extLine = `[ext_resource type="Texture2D" path="${texturePath}" id="${id}"]`;
@@ -1286,6 +1282,28 @@ function escapeRe(s: string): string {
 
 function randomTag(): string {
   return Math.random().toString(36).slice(2, 8);
+}
+
+/**
+ * Match the same raw path the caller supplied. Preserve subtype aliases and
+ * only reject explicit conflicts between the supported script/texture kinds.
+ * null means absent; false means there is a conflict and no reusable ID.
+ */
+function existingSceneResource(text: string, path: string, kind: 'Script' | 'Texture2D'): string | null | false {
+  const opposite = kind === 'Script' ? ['Texture', 'Texture2D', 'GradientTexture1D'] : ['Script', 'GDScript'];
+  let alternate: string | undefined;
+  let conflict = false;
+  for (const tag of listSceneTags(text, 'ext_resource')) {
+    const fields = sceneFields(tag);
+    if (fields.get('path') !== path) continue;
+    const id = fields.get('id');
+    if (!id) continue;
+    const declared = fields.get('type') ?? '';
+    if (declared === kind) return id;
+    if (opposite.includes(declared)) conflict = true;
+    else alternate ??= id;
+  }
+  return alternate ?? (conflict ? false : null);
 }
 
 /** Next free ext_resource integer id (max existing leading int + 1). */
