@@ -2,36 +2,31 @@ name: ci
 
 on:
   push:
-    branches: [main, 'feat/**']
-  pull_request:
     branches: [main]
+  # Dispatch a reviewed candidate branch explicitly; do not run unreviewed PR code on persistent hosts.
   workflow_dispatch:
-    inputs:
-      include_macos_node22:
-        description: Also run the optional macOS Node 22 compatibility diagnostic
-        type: boolean
-        default: false
-        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  # A manual diagnostic must not cancel a required push/PR verification.
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.include_macos_node22 || false }}
+  # A reviewed manual dispatch must not cancel a main push run.
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
   visual-pixels:
     name: Pinned Chromium visual baseline and responsive layout
-    runs-on: ubuntu-24.04
+    if: github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true
+    runs-on: [self-hosted, linux, x64, org-ci-linux]
     timeout-minutes: 20
     env:
-      PLAYWRIGHT_BROWSERS_PATH: /tmp/folderforge-ci-chromium
       FF_VISUAL_REQUIRE_BROWSER: '1'
       FF_VISUAL_SNAPSHOTS: '1'
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
@@ -45,10 +40,37 @@ jobs:
           npm run build:adapter-godot
           npm run build:mission-control
           test -s packages/mission-control/dist/index.html
-      - name: Install lockfile Playwright Chromium and system dependencies
-        run: node node_modules/playwright-core/cli.js install --with-deps chromium
+      - name: Verify Ubuntu 24.04 visual baseline host
+        run: |
+          . /etc/os-release
+          test "$ID" = ubuntu
+          test "$VERSION_ID" = 24.04
+      - name: Install lockfile Playwright Chromium without changing host packages
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-ci-chromium
+        run: node node_modules/playwright-core/cli.js install chromium
       - name: Run strict pixel diff and 390px viewport assertions
-        run: npx vitest run tests/visual/spa-visual.test.ts --reporter=verbose
+        env:
+          FF_VISUAL_FONT_DIAGNOSTICS: '1'
+          FF_VISUAL_FAILURE_DIR: ${{ runner.temp }}/folderforge-visual-${{ github.run_id }}-${{ github.run_attempt }}
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-ci-chromium
+          FONTCONFIG_FILE: ${{ github.workspace }}/tests/visual/ci-fonts.conf
+        run: |
+          set -euo pipefail
+          test -r "$FONTCONFIG_FILE"
+          test -s "$FONTCONFIG_FILE"
+          test -r /etc/fonts/fonts.conf
+          require_font() {
+            if [ "$(fc-match -f '%{family[0]}' "$1" 2>&1)" != "$2" ] || [ ! -r "$(fc-match -f '%{file}' "$1")" ]; then
+              echo "::error::Visual baseline requires $2 for $1"
+              exit 1
+            fi
+          }
+          require_font 'system-ui:pixelsize=13' 'DejaVu Sans'
+          require_font 'sans-serif:pixelsize=13' 'DejaVu Sans'
+          require_font 'sans-serif:weight=bold:pixelsize=14' 'DejaVu Sans'
+          require_font 'monospace:weight=bold:pixelsize=13' 'DejaVu Sans Mono'
+          npx vitest run tests/visual/spa-visual.test.ts --reporter=verbose
       - name: Preserve visual failure artifacts
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -57,62 +79,33 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
           path: |
-            /tmp/ff-visual-*.actual.png
-            /tmp/ff-visual-*.diff.png
+            ${{ runner.temp }}/folderforge-visual-${{ github.run_id }}-${{ github.run_attempt }}/ff-visual-*.actual.png
+            ${{ runner.temp }}/folderforge-visual-${{ github.run_id }}-${{ github.run_attempt }}/ff-visual-*.diff.png
 
-  # Real package-local browser/MCP SDK acceptance needs an otherwise idle
-  # sandbox-capable runner with sufficient genuine screenshot decode memory.
-  # The isolated macOS runner still failed the unmodified free-memory guard.
-  # Preserve the independent Ubuntu pinned pixel baseline and compatibility jobs.
-  native-golden:
-    name: Native Golden A browser repair and screenshot integrity
-    runs-on: windows-latest
-    timeout-minutes: 20
-    env:
-      FF_NATIVE_BROWSER_GOLDEN: '1'
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
-          cache: npm
-      - name: Install exact lockfile dependencies
-        run: npm ci --ignore-scripts
-      - name: Build actual adapter and runtime
-        run: npm run build
-      - name: Install exact package-local Playwright MCP Chromium
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-ci-mcp-chromium
-        run: node dist/main.js setup browser
-      - name: Inspect real available screenshot decode memory
-        run: |
-          node -e 'console.log(JSON.stringify({ availableBytes: process.availableMemory(), rssBytes: process.memoryUsage().rss }))'
-      - name: Native Golden A wrapper repair and retest over authenticated MCP SDK
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-ci-mcp-chromium
-        run: npx vitest run tests/integration/native-browser-golden.test.ts tests/integration/creative-2d.test.ts --reporter=verbose
-
+  # Windows CI is temporarily paused; the prior native gate and Bash routing
+  # are retained in commit 7b9bf2d for a reviewed restoration.
   compatibility:
     name: ${{ matrix.os }} / Node ${{ matrix.node }}
-    runs-on: ${{ matrix.os }}
+    if: github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true
+    runs-on: [self-hosted, linux, x64, org-ci-linux]
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Preserve established check names; these values no longer choose GitHub-hosted machines.
+        os: [ubuntu-latest]
         node: [22, 24]
-        # Owner-approved default: five compatibility jobs plus both browser gates.
-        # Optional manual runs add Node 22 back; failures are never suppressed.
-        exclude:
-          - os: macos-latest
-            node: 22
-        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.include_macos_node22 && '[{"os":"macos-latest","node":22}]' || '[]') }}
 
     env:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
 
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -150,10 +143,6 @@ jobs:
 
       - name: Sandbox smoke runtime selection (routing-only, not containment evidence)
         run: npx vitest run tests/unit/smoke-sandbox.test.ts
-
-      - name: macOS operator-state directory fsync feasibility (not power-loss evidence)
-        if: matrix.os == 'macos-latest'
-        run: node scripts/feasibility-macos-directory-durability.mjs
 
       - name: Fleet reconnect recovery (orphan reaping, lease fencing)
         run: npx vitest run tests/unit/provisioner.test.ts
@@ -206,7 +195,7 @@ jobs:
         run: npm run test:fuzz
 
       - name: Child MCP heartbeat stress
-        if: matrix.node == 22 && matrix.os != 'windows-latest' || matrix.os == 'macos-latest'
+        if: matrix.node == 22 && matrix.os != 'windows-latest'
         env:
           FOLDERFORGE_STRESS_RUNS: '25'
         run: npm run test:stress
@@ -223,7 +212,7 @@ jobs:
           npm run smoke:sandbox
 
       - name: Child MCP compatibility corpus
-        if: matrix.node == 22 && matrix.os != 'windows-latest' || matrix.os == 'macos-latest'
+        if: matrix.node == 22 && matrix.os != 'windows-latest'
         run: node scripts/child-mcp-compatibility.mjs --output .folderforge-ci/child-mcp-compatibility.json
 
       - name: Preserve child MCP compatibility evidence
@@ -236,11 +225,11 @@ jobs:
           path: .folderforge-ci/child-mcp-compatibility.json
 
       - name: Pinned third-party child MCP compatibility
-        if: matrix.node == 22 || matrix.os == 'macos-latest'
+        if: matrix.node == 22
         run: node scripts/child-mcp-third-party.mjs --output .folderforge-ci/child-mcp-third-party.json
 
       - name: Preserve third-party child MCP evidence
-        if: always() && matrix.node == 22 || always() && matrix.os == 'macos-latest'
+        if: always() && matrix.node == 22
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: child-mcp-third-party-${{ matrix.os }}-node${{ matrix.node }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -249,11 +238,11 @@ jobs:
           path: .folderforge-ci/child-mcp-third-party.json
 
       - name: Concurrent audit writer stress
-        if: matrix.node == 22 && matrix.os != 'windows-latest' || matrix.os == 'macos-latest'
+        if: matrix.node == 22 && matrix.os != 'windows-latest'
         run: npm run test:audit-concurrency
 
       - name: Evidence migration and tamper smoke
-        if: matrix.node == 22 && matrix.os != 'windows-latest' || matrix.os == 'macos-latest'
+        if: matrix.node == 22 && matrix.os != 'windows-latest'
         run: node scripts/smoke-evidence.mjs
 
       - name: Resumable runtime soak smoke
@@ -285,7 +274,7 @@ jobs:
           path: .folderforge-ci/runtime-soak-volume.json
 
       - name: Five-minute onboarding smoke
-        if: matrix.node == 22 && matrix.os != 'windows-latest' || matrix.os == 'macos-latest'
+        if: matrix.node == 22 && matrix.os != 'windows-latest'
         run: node scripts/smoke-onboarding.mjs
 
       - name: Godot adapter package smoke

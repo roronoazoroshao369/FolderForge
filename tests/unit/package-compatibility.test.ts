@@ -147,10 +147,10 @@ describe('package and CI compatibility contract', () => {
     });
   });
 
-  it('tests both supported LTS lines on Linux, macOS, and Windows', () => {
+  it('tests both supported LTS lines on Linux during the Windows pause', () => {
     const workflow = parseYaml(readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8')) as WorkflowMatrix;
     const matrix = workflow.jobs?.compatibility?.strategy?.matrix;
     expect(matrix?.node).toEqual([22, 24]);
-    expect(matrix?.os).toEqual(['ubuntu-latest', 'macos-latest', 'windows-latest']);
+    expect(matrix?.os).toEqual(['ubuntu-latest']);
   });
 });

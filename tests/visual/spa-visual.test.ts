@@ -39,6 +39,7 @@ import { buildRegistry } from '../../src/tools/index.js';
 import { FleetManager } from '../../src/provisioner/fleet-manager.js';
 import { stoppedFleetPorts } from '../fixtures/fleet-ports.js';
 import { diffPngs, MAX_DIFF_RATIO } from './lib/pixel-diff.js';
+import { reportSnapshotFailure } from './lib/sidebar-diagnostics.js';
 
 const UPDATE = process.env.FF_VISUAL_UPDATE === '1';
 const SNAPSHOTS = process.env.FF_VISUAL_SNAPSHOTS === '1' || UPDATE;
@@ -130,8 +131,9 @@ async function startHarness(withGit = false, auth: { token?: string; requireAuth
 /** Navigate, stabilize, and capture a full-page screenshot. Security
  * amendment: any request off 127.0.0.1 is aborted AND fails the test — the
  * SPA must be fully self-contained (bundled icons, system fonts). */
-async function shoot(context: BrowserContext, url: string): Promise<Buffer> {
+async function checkSnapshot(context: BrowserContext, url: string, name: string, viewport: 'desktop' | 'mobile'): Promise<void> {
   const page = await context.newPage();
+  let comparisonFailed = false;
   const external: string[] = [];
   await page.route('**/*', (route) => {
     const u = new URL(route.request().url());
@@ -166,10 +168,26 @@ async function shoot(context: BrowserContext, url: string): Promise<Buffer> {
         element => { (element as HTMLButtonElement).disabled = true; },
       );
     }
-    return await page.screenshot({ fullPage: true });
+    const shot = await page.screenshot({ fullPage: true });
+    try {
+      compare(name, viewport, shot);
+    } catch (error) {
+      comparisonFailed = true;
+      await reportSnapshotFailure(page, error);
+    }
   } finally {
-    await page.close();
+    // Cleanup must not mask the original comparison failure.
+    if (comparisonFailed) await page.close().catch(() => undefined);
+    else await page.close();
   }
+}
+
+let localFailureDir: string | undefined;
+function failurePath(name: string, viewportLabel: string, kind: 'actual' | 'diff'): string {
+  const directory = process.env.FF_VISUAL_FAILURE_DIR ??
+    (localFailureDir ??= mkdtempSync(join(tmpdir(), 'ff-visual-evidence-')));
+  mkdirSync(directory, { recursive: true });
+  return join(directory, `ff-visual-${name}.${viewportLabel}.${kind}.png`);
 }
 
 function compare(name: string, viewportLabel: string, actual: Buffer): void {
@@ -188,21 +206,22 @@ function compare(name: string, viewportLabel: string, actual: Buffer): void {
   const result = diffPngs(readFileSync(baselinePath), actual);
   const pct = (result.ratio * 100).toFixed(3);
   if (!result.sameDimensions) {
-    writeFileSync(`/tmp/ff-visual-${name}.${viewportLabel}.actual.png`, actual);
+    const actualPath = failurePath(name, viewportLabel, 'actual');
+    writeFileSync(actualPath, actual);
     throw new Error(
       `Dimension mismatch for ${name}.${viewportLabel}: baseline is ${result.width}x${result.height} ` +
-        `(actual written to /tmp/ff-visual-${name}.${viewportLabel}.actual.png)`,
+        `(actual written to ${actualPath})`,
     );
   }
   if (result.ratio > MAX_DIFF_RATIO) {
-    writeFileSync(`/tmp/ff-visual-${name}.${viewportLabel}.actual.png`, actual);
-    if (result.diffPng) {
-      writeFileSync(`/tmp/ff-visual-${name}.${viewportLabel}.diff.png`, result.diffPng);
-    }
+    const actualPath = failurePath(name, viewportLabel, 'actual');
+    writeFileSync(actualPath, actual);
+    const diffPath = result.diffPng ? failurePath(name, viewportLabel, 'diff') : null;
+    if (diffPath && result.diffPng) writeFileSync(diffPath, result.diffPng);
     throw new Error(
       `Visual regression on ${name}.${viewportLabel}: ${result.diffPixels}/${result.totalPixels} px ` +
         `(${pct}%) exceeds ${MAX_DIFF_RATIO * 100}% — artifacts: ` +
-        `/tmp/ff-visual-${name}.${viewportLabel}.{actual,diff}.png`,
+        `${actualPath}${diffPath ? ` and ${diffPath}` : ''}`,
     );
   }
   console.log(`[visual] ${name}.${viewportLabel}: ${result.diffPixels}/${result.totalPixels} px (${pct}%)`);
@@ -239,13 +258,11 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
 
   for (const route of ROUTES) {
     (SNAPSHOTS ? it : it.skip)(`matches the baseline for ${route.name} (desktop)`, { timeout: 30_000 }, async () => {
-      const shot = await shoot(desktop, `${harness.baseUrl}/app${route.path}`);
-      compare(route.name, 'desktop', shot);
+      await checkSnapshot(desktop, `${harness.baseUrl}/app${route.path}`, route.name, 'desktop');
     });
     if (MOBILE_ROUTES.has(route.name)) {
       (SNAPSHOTS ? it : it.skip)(`matches the baseline for ${route.name} (mobile)`, { timeout: 30_000 }, async () => {
-        const shot = await shoot(mobile, `${harness.baseUrl}/app${route.path}`);
-        compare(route.name, 'mobile', shot);
+        await checkSnapshot(mobile, `${harness.baseUrl}/app${route.path}`, route.name, 'mobile');
       });
     }
   }
