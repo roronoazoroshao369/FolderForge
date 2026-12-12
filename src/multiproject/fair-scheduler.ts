@@ -112,6 +112,21 @@ export class FairProjectScheduler {
     }
     return true;
   }
+  private reserve(projectId: string): () => void {
+    this.active++;
+    this.activeProjects.set(projectId, (this.activeProjects.get(projectId) ?? 0) + 1);
+    this.lastServed = projectId;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.active--;
+      const remaining = (this.activeProjects.get(projectId) ?? 1) - 1;
+      if (remaining) this.activeProjects.set(projectId, remaining);
+      else this.activeProjects.delete(projectId);
+      this.dispatch();
+    };
+  }
   private dispatch(): void {
     while (!this.stopped && this.active < this.config.globalConcurrency && this.queued > 0) {
       const ids = [...this.pending.keys()];
@@ -128,19 +143,7 @@ export class FairProjectScheduler {
       if (!chosen) break;
       const next = this.pending.get(chosen)![0]!;
       this.remove(next);
-      this.active++;
-      this.activeProjects.set(chosen, (this.activeProjects.get(chosen) ?? 0) + 1);
-      this.lastServed = chosen;
-      let released = false;
-      next.resolve(() => {
-        if (released) return;
-        released = true;
-        this.active--;
-        const remaining = (this.activeProjects.get(chosen) ?? 1) - 1;
-        if (remaining) this.activeProjects.set(chosen, remaining);
-        else this.activeProjects.delete(chosen);
-        this.dispatch();
-      });
+      next.resolve(this.reserve(chosen));
     }
   }
 
@@ -150,18 +153,18 @@ export class FairProjectScheduler {
       return Promise.reject(this.fail("invalid_admission"));
     }
     if (signal?.aborted) return Promise.reject(this.fail("queue_cancelled", 499));
-    // A project may never occupy another authorized project's reserved queue
-    // memory. Do not penalize a ready-to-run request for queue bytes it does
-    // not actually retain while waiting.
-    const dispatchImmediately = this.queued === 0 &&
-      this.active < this.config.globalConcurrency &&
-      (this.activeProjects.get(projectId) ?? 0) < this.config.perProjectConcurrency;
+    // Release synchronously dispatches all eligible waiters. A backlog at
+    // another project's limit must not charge this ready call any queue bytes.
+    if (!this.pending.has(projectId) && this.active < this.config.globalConcurrency &&
+        (this.activeProjects.get(projectId) ?? 0) < this.config.perProjectConcurrency) {
+      this.accepted++;
+      return Promise.resolve(this.reserve(projectId));
+    }
     const reservedPerProject = Math.floor(this.config.maxQueuedBytes / this.authorizedProjectCount);
-    if (!dispatchImmediately &&
-        (this.queued >= MAX_PENDING_REQUESTS ||
-          (this.pending.get(projectId)?.length ?? 0) >= this.config.maxQueuedPerProject ||
-          bytes + this.queuedBytes > this.config.maxQueuedBytes ||
-          bytes + (this.pendingBytes.get(projectId) ?? 0) > reservedPerProject)) {
+    if (this.queued >= MAX_PENDING_REQUESTS ||
+        (this.pending.get(projectId)?.length ?? 0) >= this.config.maxQueuedPerProject ||
+        bytes + this.queuedBytes > this.config.maxQueuedBytes ||
+        bytes + (this.pendingBytes.get(projectId) ?? 0) > reservedPerProject) {
       return Promise.reject(this.fail("queue_full", 503));
     }
     this.accepted++;

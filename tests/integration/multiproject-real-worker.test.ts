@@ -38,6 +38,56 @@ async function rpc(url: string, project: string, sessionId: string | undefined, 
   return { status: res.status, session: res.headers.get("mcp-session-id"), body };
 }
 describe("F14 real process boundary", () => {
+  it("lets B read immediately while A waits on its own project limit", async () => {
+    const parent = fixture();
+    let startA!: () => void;
+    const holdA = new Promise<void>(resolve => { startA = resolve; });
+    const g = await createProjectGateway({
+      parentRoot: parent, host: "127.0.0.1", port: 0, token, maxBodyBytes: 512,
+      projects: [{ id: "a", root: join(parent, "a") }, { id: "b", root: join(parent, "b") }],
+      scheduling: {
+        globalConcurrency: 2, perProjectConcurrency: 1, maxQueuedBytes: 416, queueTimeoutMs: 30000,
+      },
+    }, async project => {
+      if (project.id === "a") await holdA;
+      return spawnProjectWorker(project);
+    });
+    gateways.push(g);
+    const address = g.server.address();
+    if (!address || typeof address === "string") throw new Error("gateway port missing");
+    const url = "http://127.0.0.1:" + address.port;
+    const init = (name: string) => ({
+      protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name, version: "1" },
+    });
+    const pendingA = [1, 2].map(id => rpc(url, "a", undefined, "initialize", init("a"), id));
+    try {
+      await expect.poll(() => g.snapshot().queued, { timeout: 3000 }).toBe(1);
+      const backlog = g.snapshot();
+      expect(backlog.active).toBe(1);
+      // B's 245-byte initialize exceeds its 208-byte queue share but fits the 512-byte request cap.
+      const b = await rpc(url, "b", undefined, "initialize", init("b".repeat(100)), 3);
+      expect(b.status).toBe(200);
+      expect(b.session).toBeTruthy();
+      expect((await rpc(url, "b", b.session!, "notifications/initialized", {})).status).toBe(202);
+      const read = await rpc(url, "b", b.session!, "tools/call", {
+        name: "file_read", arguments: { path: "identifier.txt" },
+      }, 4);
+      expect(read.status).toBe(200);
+      expect(read.body).toMatchObject({ jsonrpc: "2.0", id: 4 });
+      expect(read.body.result.isError).not.toBe(true);
+      expect(JSON.parse(read.body.result.content[0].text).data.content).toBe("marker-b");
+      const tooLarge = await rpc(url, "b", undefined, "initialize", init("b".repeat(512)), 5);
+      expect(tooLarge.status).toBe(413);
+      expect(g.snapshot()).toMatchObject({ active: 1, queued: 1, queuedBytes: backlog.queuedBytes });
+    } finally {
+      startA();
+      await Promise.allSettled(pendingA);
+    }
+    const replies = await Promise.all(pendingA);
+    expect(replies.map(r => r.status)).toEqual([200, 200]);
+    expect(g.snapshot()).toMatchObject({ active: 0, queued: 0, queuedBytes: 0, accepted: 5, rejected: 0 });
+  }, 40000);
+
   it("starts separate MCP child processes and keeps pathless workspace state within each project", async () => {
     const parent = fixture();
     const g = await createProjectGateway({
