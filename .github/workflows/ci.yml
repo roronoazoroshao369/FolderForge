@@ -72,6 +72,9 @@ jobs:
     name: Native Golden A browser repair and screenshot integrity
     if: github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true
     runs-on: [self-hosted, windows, x64, windows-latest]
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 20
     env:
       FF_NATIVE_BROWSER_GOLDEN: '1'
@@ -103,6 +106,10 @@ jobs:
     name: ${{ matrix.os }} / Node ${{ matrix.node }}
     if: github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true
     runs-on: ${{ matrix.os == 'ubuntu-latest' && fromJSON('["self-hosted","linux","x64","org-ci-linux"]') || fromJSON('["self-hosted","windows","x64","windows-latest"]') }}
+    # Git for Windows Bash avoids depending on the host PowerShell script policy.
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 35
     strategy:
       fail-fast: false

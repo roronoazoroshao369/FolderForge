@@ -13,7 +13,7 @@
 
 Compatibility check names are retained, not used as hosted selectors. All six checks must pass on the exact reviewed candidate and then exact main. A missing, queued or runnerless job is not a pass. Linux coverage, Docker checks, dependency audits, Windows regressions and both strict browser gates remain.
 
-Use dedicated workers and confirm they are reachable by the private FolderForge repository. Scope organization runner groups to this repository. Configure the labels above, Git, Docker on Linux, Ubuntu 24.04 system libraries and fonts for the Linux visual baseline, and sufficient memory and local browser sandbox support on Windows. The workflow installs Chromium in runner temp storage without changing host system packages.
+Use dedicated workers and confirm they are reachable by the private FolderForge repository. Scope organization runner groups to this repository. Configure the labels above, Git, Docker on Linux, Ubuntu 24.04 system libraries and fonts for the Linux visual baseline, and sufficient memory and local browser sandbox support on Windows. The workflow installs Chromium in runner temp storage without changing host system packages. On Windows the run steps use Git for Windows Bash; no PowerShell execution-policy change is required.
 
 Automatic execution is limited to pushes to main. Dispatch only the exact reviewed branch from the Actions UI. Never dispatch unreviewed or untrusted code on persistent workers. Each job also validates the private repository identity and checkout does not persist credentials. Do not rerun a historic attempt to validate the new routing. Verify assignment and all six results on a fresh run. No runner access, billing or organization settings are changed by this file.
 

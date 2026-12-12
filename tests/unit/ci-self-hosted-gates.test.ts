@@ -6,6 +6,7 @@ import { parse } from 'yaml';
 interface Lane { os: string; node: number }
 interface Step { name?: string; if?: string; run?: string; uses?: string; with?: Record<string, unknown>; 'continue-on-error'?: unknown }
 interface Job {
+  defaults?: { run?: { shell?: string } };
   if: string; 'runs-on': string | string[]; steps: Step[]; 'continue-on-error'?: unknown;
   strategy?: { 'fail-fast': boolean; matrix: { os: string[]; node: number[] } };
 }
@@ -37,6 +38,13 @@ describe('Linux and Windows self-hosted CI', () => {
     for (const lane of lanes) {
       expect(evalExpression(compat['runs-on'] as string, lane))
         .toEqual(lane.os === 'ubuntu-latest' ? linux : windows);
+    }
+  });
+
+  it('uses Git Bash for Windows run steps without modifying PowerShell policy', () => {
+    for (const job of [compat, ci.jobs['native-golden']]) {
+      expect(job.defaults?.run?.shell).toBe('bash');
+      expect(job.steps.every(step => !('shell' in step))).toBe(true);
     }
   });
 
