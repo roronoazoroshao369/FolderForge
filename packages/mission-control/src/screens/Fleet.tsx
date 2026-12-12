@@ -135,7 +135,7 @@ export function FleetScreen() {
   const [tunnelFor, setTunnelFor] = useState<FleetInstance | null>(null);
   const [openAiFor, setOpenAiFor] = useState<FleetInstance | null>(null);
   const [logsFor, setLogsFor] = useState<FleetInstance | null>(null);
-  const [connectFor, setConnectFor] = useState<FleetInstance | null>(null);
+  const [connectId, setConnectId] = useState<string | null>(null);
 
   const tunnelByPort = useMemo(() => {
     const map = new Map<number, TunnelRecord>();
@@ -482,7 +482,16 @@ export function FleetScreen() {
     return () => { cancelled = true; };
   }, [fleet.data?.instances]);
 
-  const connectionTunnel = connectFor ? tunnelByPort.get(connectFor.port) : undefined;
+  // Keep the selection, not a cached configuration, across independent polls.
+  const connectFor = instances.find(instance => instance.id === connectId);
+  useEffect(() => {
+    if (connectId && !connectFor) setConnectId(null);
+  }, [connectId, connectFor]);
+  // A failed poll retains old data. Suppress setup links, not the tunnel record
+  // that still prevents offering a second Cloudflare action.
+  const canShowPublicUrl = (instance: FleetInstance) =>
+    fleet.error === null && tunnels.error === null && instance.authMode !== 'none';
+  const connectionTunnel = connectFor && canShowPublicUrl(connectFor) ? tunnelByPort.get(connectFor.port) : undefined;
   const oauthMissing = authMode === 'oauth' && (!oauthResource.trim() || !oauthIssuer.trim());
 
   return (
@@ -764,7 +773,7 @@ export function FleetScreen() {
                       <span className="font-medium">OpenAI tunnel: </span>{instance.openAiTunnel.lastError}
                     </div>
                   ) : null}
-                  {tunnel?.publicUrl ? (
+                  {tunnel?.publicUrl && canShowPublicUrl(instance) ? (
                     <div className="rounded-lg border border-[#26476b] bg-[#0d1b2c]/60 px-2.5 py-2 text-xs">
                       <span className="text-muted">Cloudflare: </span>
                       <a href={`${tunnel.publicUrl}/mcp`} target="_blank" rel="noreferrer" className="break-all font-mono text-blue hover:underline">
@@ -846,7 +855,7 @@ export function FleetScreen() {
                       </Button>
                     ) : null}
                     <Button size="sm" variant="ghost" onClick={() => setLogsFor(instance)}><ScrollText size={13} aria-hidden /> Logs</Button>
-                    <Button size="sm" variant="ghost" onClick={() => setConnectFor(instance)}><Plug size={13} aria-hidden /> Connect</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setConnectId(instance.id)}><Plug size={13} aria-hidden /> Connect</Button>
                     {instance.state === 'running' && !tunnel && instance.authMode !== 'none' ? (
                       <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => setTunnelFor(instance)}>
                         <Share2 size={13} aria-hidden /> Cloudflare
@@ -958,7 +967,8 @@ export function FleetScreen() {
       {logsFor ? <LogsModal instance={instances.find(instance => instance.id === logsFor.id) ?? logsFor} onClose={() => setLogsFor(null)} /> : null}
       {connectFor ? (
         <ConnectModal instance={connectFor} publicUrl={connectionTunnel?.publicUrl}
-          publicTunnelState={connectionTunnel?.state} onClose={() => setConnectFor(null)} />
+          publicTunnelState={connectionTunnel?.state} fleetUnavailable={fleet.error !== null}
+          tunnelsUnavailable={tunnels.error !== null} onClose={() => setConnectId(null)} />
       ) : null}
     </div>
   );
@@ -1438,8 +1448,19 @@ function secureTunnelSupervisorLabel(instance: FleetInstance): string {
   }
 }
 
-export function ConnectModal(props: { instance: FleetInstance; publicUrl?: string; publicTunnelState?: string; onClose: () => void }) {
+export function ConnectModal(props: {
+  instance: FleetInstance; publicUrl?: string; publicTunnelState?: string;
+  fleetUnavailable?: boolean; tunnelsUnavailable?: boolean; onClose: () => void;
+}) {
   const toast = useToast();
+  const title = `Connect a client — ${props.instance.id}`;
+  if (props.fleetUnavailable) {
+    return (
+      <Modal open title={title} onClose={props.onClose}>
+        <Banner tone="warn">Fleet status unavailable. Configuration is hidden until the next successful refresh.</Banner>
+      </Modal>
+    );
+  }
   const localEndpoint = `http://127.0.0.1:${props.instance.port}/mcp`;
   const endpoint = props.publicUrl ? `${props.publicUrl}/mcp` : localEndpoint;
   const name = `folderforge-${props.instance.id}`;
@@ -1464,7 +1485,7 @@ export function ConnectModal(props: { instance: FleetInstance; publicUrl?: strin
         ? 'This endpoint has no application authentication and is intentionally loopback-only.'
         : `Paste the ${props.instance.authMode === 'api-key' ? 'API key' : 'bearer token'} shown at provision/rotation time.`;
   return (
-    <Modal open title={`Connect a client — ${props.instance.id}`} onClose={props.onClose}>
+    <Modal open title={title} onClose={props.onClose}>
       <div className="grid gap-3">
         {props.publicUrl ? (
           <Banner tone="info">
@@ -1472,6 +1493,8 @@ export function ConnectModal(props: { instance: FleetInstance; publicUrl?: strin
             This snippet uses its public URL. Public reachability is not verified here.
             Local endpoint: <Code>{localEndpoint}</Code>
           </Banner>
+        ) : props.tunnelsUnavailable ? (
+          <Banner tone="warn">Tunnel status unavailable. This configuration uses only the loopback endpoint.</Banner>
         ) : <Banner tone="info">Loopback endpoint for clients on this machine.</Banner>}
         <p className="m-0 text-xs text-muted">{explanation}</p>
         {props.instance.openAiTunnel ? (

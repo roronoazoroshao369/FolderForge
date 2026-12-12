@@ -606,6 +606,79 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
     }
   });
 
+  it('keeps an open Connect dialog tied to the latest Fleet and tunnel observations', { timeout: 30_000 }, async () => {
+    const local = await startHarness();
+    const page = await browser.newPage({ viewport: DESKTOP });
+    try {
+      const [port, nextPort] = await stoppedFleetPorts();
+      const { fleet } = local.container;
+      const { id } = fleet.create({ projectPath: local.root, port }).instance;
+      const publicUrl = 'https://changed.example.invalid';
+      let tunnelsStale = false;
+      await page.route('**/tunnels', route => route.fulfill(tunnelsStale
+        ? { status: 503 }
+        : { json: { tunnels: [{ targetPort: nextPort, publicUrl, state: 'running' }] } }));
+      // Advance the normal polling interval in this page's private browser context.
+      await page.clock.install();
+      await page.goto(`${local.baseUrl}/app/fleet`, { waitUntil: 'networkidle' });
+      await page.getByRole('button', { name: 'Connect', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: `Connect a client — ${id}` });
+      const snippet = dialog.locator('pre');
+      expect(await snippet.textContent()).toContain('Authorization');
+
+      fleet.setAuth(id, { mode: 'api-key' });
+      await page.clock.fastForward(5_000);
+      await page.getByRole('button', { name: 'Rotate API key' }).waitFor();
+      expect(await snippet.textContent()).toContain('X-API-Key');
+      expect(await snippet.textContent()).not.toContain('Authorization');
+
+      const list = vi.spyOn(fleet, 'list').mockReturnValue([{ ...fleet.get(id), name: 'renamed', port: nextPort }]);
+      await page.clock.fastForward(5_000);
+      await dialog.getByText(`http://127.0.0.1:${nextPort}/mcp`, { exact: true }).waitFor();
+      expect(await snippet.textContent()).toContain(publicUrl + '/mcp');
+      const publicLink = page.getByRole('link', { name: publicUrl + '/mcp' });
+      expect(await publicLink.count()).toBe(1);
+
+      tunnelsStale = true;
+      await page.clock.fastForward(5_000);
+      await dialog.getByText(/Tunnel status unavailable/).waitFor();
+      expect(await snippet.textContent()).toContain(`http://127.0.0.1:${nextPort}/mcp`);
+      expect(await snippet.textContent()).not.toContain(publicUrl);
+      expect(await publicLink.count()).toBe(0);
+
+      tunnelsStale = false;
+      await page.route('**/fleet', route => route.fulfill({ status: 503 }));
+      await page.clock.fastForward(5_000);
+      await dialog.getByText(/Fleet status unavailable/).waitFor();
+      expect(await snippet.count()).toBe(0);
+      expect(await dialog.getByRole('button', { name: 'Copy config' }).count()).toBe(0);
+      expect(await publicLink.count()).toBe(0);
+
+      await page.unroute('**/fleet');
+      await page.clock.fastForward(5_000);
+      await publicLink.waitFor();
+      expect(await snippet.textContent()).toContain(publicUrl + '/mcp');
+
+      // A refreshed loopback-only instance cannot use a leftover tunnel record.
+      list.mockReturnValue([{ ...fleet.get(id), port: nextPort, authMode: 'none' }]);
+      await page.clock.fastForward(5_000);
+      await dialog.getByText(/intentionally loopback-only/).waitFor();
+      expect(await snippet.textContent()).not.toContain(publicUrl);
+      expect(await publicLink.count()).toBe(0);
+
+      list.mockRestore();
+      fleet.destroy(id);
+      await page.clock.fastForward(5_000);
+      await page.getByText('Nothing provisioned yet').waitFor();
+      expect(await dialog.count()).toBe(0);
+    } finally {
+      await page.close();
+      local.server.closeAllConnections();
+      await new Promise<void>(resolve => local.server.close(() => resolve()));
+      rmSync(local.root, { recursive: true, force: true });
+    }
+  });
+
   it('switches between local Fleet and retained OpenAI tunnel logs', { timeout: 30_000 }, async () => {
     const local = await startHarness();
     const instance = local.container.fleet.create({ projectPath: local.root }).instance;
