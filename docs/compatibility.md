@@ -3,34 +3,30 @@
 **Audience:** Users, operators, and contributors.
 
 FolderForge supports Node.js 22 and 24. The required repository matrix covers the
-current GitHub-hosted Ubuntu, macOS, and Windows runners.
+Linux and Windows x64 self-hosted runners. macOS is not in the current matrix.
 
 ## Required matrix
 
 | Operating system | Node 22 | Node 24 |
 | --- | --- | --- |
 | Ubuntu latest | Required | Required |
-| macOS latest | Optional manual diagnostic | Required |
 | Windows latest | Required | Required |
 
 A green job proves only the steps that ran. NOT_RUN is not a pass. Docker
 success is not Podman evidence, and a Windows success is not Ubuntu or macOS
 evidence.
 
-Ubuntu and macOS jobs install dependencies with lifecycle scripts disabled and
+Linux jobs install dependencies with lifecycle scripts disabled and
 run typecheck, lint, architecture and documentation checks, the full unit and
 integration suite, production build, packed-tarball CLI smoke, stdio MCP smoke,
 and authenticated HTTP MCP smoke. Ubuntu/Node 22 additionally runs coverage,
 property/fuzz, real Docker isolation, the containerized child-MCP boundary,
 heartbeat stress, MCP Inspector, and the Ubuntu-only evidence gates named in
-the workflow. Mandatory macOS/Node 24 retains heartbeat stress, directory fsync
-feasibility, child-MCP and pinned third-party compatibility, audit concurrency,
-evidence migration and onboarding checks formerly selected only on macOS/Node 22.
-The optional manual Node 22 lane runs these same checks without suppressing errors.
+the workflow on the dedicated Linux host.
 See the [CI acceptance policy](ci-policy.md) for exact gate names and invocation.
 A separate mandatory native Golden A job runs the exact package-local Chromium
-and authenticated SDK repair fixture on a fresh Windows Node 22 runner, independent
-from the Ubuntu strict pixel gate and five default compatibility jobs. This separate browser fixture does not establish
+and authenticated SDK repair fixture on an isolated Windows Node 22 runner, independent
+from the Linux strict pixel gate and four compatibility jobs. This separate browser fixture does not establish
 full Windows, macOS or Linux native browser conformance beyond its exact assertions.
 
 Windows jobs install dependencies the same way and run typecheck, lint,
@@ -57,7 +53,6 @@ that already runs on Windows stops running.
 | Documentation and version checks | run | run |
 | Real container-runtime isolation (Docker, digest-pinned image) | NOT_RUN | NOT_RUN |
 | Sandbox smoke runtime selection (routing-only, not containment evidence) | run | run |
-| macOS operator-state directory fsync feasibility (not power-loss evidence) | NOT_RUN | NOT_RUN |
 | Fleet reconnect recovery (orphan reaping, lease fencing) | run | run |
 | Audit durability failure injection | NOT_RUN | NOT_RUN |
 | Preserve audit durability evidence | NOT_RUN | NOT_RUN |
