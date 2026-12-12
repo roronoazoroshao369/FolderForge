@@ -645,3 +645,13 @@ Same Noble container image, Node 22.22.1, Chromium 1255 and unfiltered strict co
 - `d033d20a`: **35/35** (24 behaviors, including Connect and Create, and 11 snapshots); same three views 338/298/341 pixels, Tools 219, seven other shots including Audit zero. Log SHA-256 `1cae5c7a8199a992c035259237f4ad90bf6ffe1dd41b6e43eca44c7ccbc2d71a`.
 
 Both runs exited zero without skips. Independent review checked ordered cases and both 815-file manifests. Separate local evidence only; not a GitHub check, release or client sign-off. **0/22 UA closed; 0/8 goals accepted.**
+
+## 2026-12-13 ICT · Overview with a long workspace (UA-013 / AC08)
+
+**UI.** On a 390px viewport a 50-character workspace pushed the policy and version past the card's right edge despite the document still fitting. A 137-character path also clipped desktop. `2039799bc0364199cb7b7b2830bc715895c3fa68` constrains Control plane to one shrinkable column; only the workspace may ellipsize. Two real-root browser regressions failed before and passed after. Local Chromium 1248 geometry: 6/6 (30, 50 and 137 characters × 390 and 1,280 pixels). This fixes hidden fields, not arbitrary differences in screenshots of varying path text.
+
+**Strict replay.** On `2039799b` only, the same local Ubuntu 24.04 container image, Node 22.22.1, Chromium 1255 and default `/tmp`: **37/37**, no skips (26 behaviors, including both new cases; 11 snapshots, Audit zero changed pixels). All 815 files matched before and after. Log SHA-256 `080d7c83d95be99e59968a43aa51961a7111f03ba025132828f63b7ed8315fc9`.
+
+**Integrated default suite.** Clean `f9ee51a0ef2d9d4788ec8af49ca5309c3835c7a6` (parents `4491c67e` and `2039799b`) differs from `2039799b` only by the previous ledger entry. All 814 non-ledger paths and modes matched. The JS matched the strict container build. Both host builds emitted the same 59,213-byte CSS file, but its bytes differed from the container output. Node 24.24.0/npm 11.21.3, lock-checked existing dependencies, `npm test -- --maxWorkers=2` including pretest: **3,116 passed, 62 skipped, 0 failed**. Includes 26 ordinary SPA passes on Chromium 1248; 11 strict snapshots skipped. Suite log SHA-256 `3b56ea754cf25237669f37d66e44f31ff9c1c1461c585b8a471ac17cade9056e`. Typecheck, lint, SPA TypeScript, architecture, docs and diff checks passed. No strict run claimed on `f9ee51a0`.
+
+No approval, GitHub CI, merge to main, deployment or client acceptance inferred. **0/22 UA closed; 0/8 goals accepted.**
