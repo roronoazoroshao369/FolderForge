@@ -106,12 +106,31 @@ describe('package and CI compatibility contract', () => {
     );
   });
 
-  it('runs the pinned third-party MCP probe on Windows and preserves its artifact', () => {
-    const workflowText = readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
-    expect(workflowText).toMatch(
-      /- name: Pinned third-party child MCP compatibility\n\s+if: matrix\.node == 22\n/,
-    );
-    expect(workflowText).toContain('name: child-mcp-third-party-${{ matrix.os }}-');
+  it('runs the pinned third-party MCP probe on Windows and preserves its artifact', async () => {
+    const { runInNewContext } = await import('node:vm');
+    const workflow = parseYaml(readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8')) as {
+      jobs: { compatibility: { steps: Array<{
+        name?: string; if?: string; run?: string; uses?: string; with?: { name?: string; path?: string };
+      }> } };
+    };
+    const probe = workflow.jobs.compatibility.steps.find(step => step.name === 'Pinned third-party child MCP compatibility');
+    const upload = workflow.jobs.compatibility.steps.find(step => step.name === 'Preserve third-party child MCP evidence');
+    expect(probe).toBeDefined();
+    expect(upload).toBeDefined();
+    for (const step of [probe!, upload!]) {
+      expect(step.if).toBeDefined();
+      for (const [node, expected] of [[22, true], [24, false]] as const) {
+        // Evaluate the actual selection instead of locking its textual spelling.
+        const selected = runInNewContext(step.if!, {
+          matrix: { os: 'windows-latest', node }, always: () => true,
+        }, { timeout: 100 }) as boolean;
+        expect(selected, `${step.name} / Windows Node ${node}`).toBe(expected);
+      }
+    }
+    expect(probe!.run).toBe('node scripts/child-mcp-third-party.mjs --output .folderforge-ci/child-mcp-third-party.json');
+    expect(upload!.uses).toMatch(/^actions\/upload-artifact@[a-f0-9]{40}$/);
+    expect(upload!.with?.path).toBe('.folderforge-ci/child-mcp-third-party.json');
+    expect(upload!.with?.name).toContain('child-mcp-third-party-${{ matrix.os }}-');
   });
 
   it('keeps Dependabot from proposing unsupported TypeScript minor or major upgrades', () => {

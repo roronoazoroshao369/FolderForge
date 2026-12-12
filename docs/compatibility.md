@@ -10,7 +10,7 @@ current GitHub-hosted Ubuntu, macOS, and Windows runners.
 | Operating system | Node 22 | Node 24 |
 | --- | --- | --- |
 | Ubuntu latest | Required | Required |
-| macOS latest | Required | Required |
+| macOS latest | Optional manual diagnostic | Required |
 | Windows latest | Required | Required |
 
 A green job proves only the steps that ran. NOT_RUN is not a pass. Docker
@@ -23,11 +23,14 @@ integration suite, production build, packed-tarball CLI smoke, stdio MCP smoke,
 and authenticated HTTP MCP smoke. Ubuntu/Node 22 additionally runs coverage,
 property/fuzz, real Docker isolation, the containerized child-MCP boundary,
 heartbeat stress, MCP Inspector, and the Ubuntu-only evidence gates named in
-the workflow. macOS/Node 22 also runs heartbeat stress. These checks remain
-required where the workflow enables them. A separate mandatory native Golden A
-job runs the exact package-local Chromium and authenticated SDK repair fixture
-on a fresh Windows Node 22 runner, independent from the Ubuntu strict pixel gate
-and all six compatibility jobs. This separate browser fixture does not establish
+the workflow. Mandatory macOS/Node 24 retains heartbeat stress, directory fsync
+feasibility, child-MCP and pinned third-party compatibility, audit concurrency,
+evidence migration and onboarding checks formerly selected only on macOS/Node 22.
+The optional manual Node 22 lane runs these same checks without suppressing errors.
+See the [CI acceptance policy](ci-policy.md) for exact gate names and invocation.
+A separate mandatory native Golden A job runs the exact package-local Chromium
+and authenticated SDK repair fixture on a fresh Windows Node 22 runner, independent
+from the Ubuntu strict pixel gate and five default compatibility jobs. This separate browser fixture does not establish
 full Windows, macOS or Linux native browser conformance beyond its exact assertions.
 
 Windows jobs install dependencies the same way and run typecheck, lint,

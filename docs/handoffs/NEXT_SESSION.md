@@ -1,6 +1,16 @@
 # NEXT SESSION — FolderForge Universal Body roadmap
 
-**Active handoff revised 2026-12-10 after PR #282 integration.** Read [stable master](../continuation/MASTER_PROMPT.md), [rolling context](../continuation/CURRENT_CONTEXT.md), [CORE RULES](../../AGENTS.md) and actual main/CI before work. The 2026-11-17 record below is historical, not the active launch gate.
+**Active handoff revised 2026-12-11 Asia/Ho_Chi_Minh.** Read [stable master](../continuation/MASTER_PROMPT.md), [rolling context](../continuation/CURRENT_CONTEXT.md), [CI acceptance policy](../ci-policy.md), [CORE RULES](../../AGENTS.md) and actual main/CI before work.
+
+The implementation baseline is `main@b29a9522bae6c882208af416d2f365c943de5562` (#319), not #282. #283 is merged, not an open draft. #319's main run 48583724223 has seven successes and macOS Node 24 CANCELLED; overall FAILURE remains recorded. Its visual gate passed, but full integration is not certified.
+
+Current bounded work implements the approved seven mandatory jobs plus manual macOS Node 22 diagnostic, preserving the old macOS checks on Node 24 and separating manual-run concurrency. Verify its PR receipt and exact main before calling it delivered. No security gate or historical result is relaxed.
+
+Next product acceptance remains UA-006/#297 and UA-019 using an already-authorized real client and one correlated receipt; #296 requires one managed Godot SDK session. G1–G8 and operational C0 remain incomplete. Source/fixture merges are not live acceptance. Do not bulk-delete the 166 local branches/worktrees observed before this task or admin isolation `iso_b781c6ce045e430bb5a4`.
+
+## Historical handoff snapshots — do not execute their superseded next steps
+
+**Snapshot after PR #282 integration (2026-12-10).** The following statements describe that past checkpoint, not current PR state. Their evidence and residual risks are retained; use the active context above for new work.
 
 **Vision:** external chat-web AI is the brain; FolderForge is its free, unlimited, full-capability body. Prioritize actual workflows, not a new model framework or workspace-management rewrite.
 

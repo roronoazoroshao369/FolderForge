@@ -1,9 +1,11 @@
 # FolderForge — Recursive Execution Master Prompt
 
 **PROMPT_ID:** `FF-RECURSIVE-01` (stable)
-**REVISION:** 37 · **UPDATED:** 2026-12-03 Asia/Ho_Chi_Minh
+**REVISION:** 38 · **UPDATED:** 2026-12-11 Asia/Ho_Chi_Minh
 **ENTRY:** `docs/continuation/MASTER_PROMPT.md`
 **STATE:** `docs/continuation/CURRENT_CONTEXT.md`
+
+**Current CI contract:** follow [CI acceptance policy](../ci-policy.md): seven mandatory default jobs; macOS Node 22 is an explicit manual diagnostic. Keep all former macOS checks on mandatory Node 24. Do not infer that cancelled historical runs passed or that GitHub protections are configured. Current source/roadmap checkpoint is #319 and the CI-policy reconciliation, not the historical #283 draft. Read the actual PR/main receipt before claiming delivery.
 
 Follow the owner-approved [CORE RULES](../../AGENTS.md). North Star: **The Universal Body for Any AI Agent — Free, Unlimited, Full Access.** The external AI is the brain; FolderForge is the body (eyes, hands, senses, environment, evidence). Reuse existing runtime, no proprietary model agent or rebuild. Deliver one bounded working goal: verified merged main, no leftover task branches, explicitly recorded deferred risk. This prompt is a continuation aid, not a substitute for current source and owner instructions.
 

@@ -1,12 +1,30 @@
 # FolderForge — Rolling Session Context
 
 **CONTEXT_ID:** `FF-RECURSIVE-01/STATE`
-**CHECKED:** 2026-12-10 UTC (#285 and #282 merged; #283 draft)
-**GOAL:** Refresh the managed recursive-copy draft against the merged listing change; keep operational acceptance separate.
-**STATUS:** P0 source/main DONE per #259. UA-002/003/006/019 remain IN_PROGRESS. Golden A/B have fixture evidence. Actual external-client acceptance and operational C0 remain open.
-**MASTER:** [MASTER_PROMPT.md](MASTER_PROMPT.md)
+**CHECKED:** 2026-12-11 Asia/Ho_Chi_Minh; implementation baseline main `b29a9522bae6c882208af416d2f365c943de5562` (#319).
+**GOAL:** Deliver the owner-approved seven-check CI policy and accurate continuation, then resume real-client Universal Runtime acceptance.
+**STATUS:** PARTIAL. P0 source/main remains accepted per #259; operational C0 remains HOLD. No new full UA or G1–G8 acceptance is claimed.
+**MASTER:** [MASTER_PROMPT.md](MASTER_PROMPT.md) · **CI:** [acceptance policy](../ci-policy.md).
 
-## Latest verified checkpoint — 2026-12-10 UTC
+## Latest observed checkpoint — 2026-12-11 Asia/Ho_Chi_Minh
+
+- GitHub confirms #283 merged at `1d5fd89d0a9f8f09e19a584bd2287fe63b8db6f2` and #319 merged at `b29a9522bae6c882208af416d2f365c943de5562`. The draft instructions below are historical, not work to repeat.
+- Before this task, local main matched remote main, its working tree was clean, remote branches contained only main and there were zero open PRs. Local inventory still contained 166 branches and 166 worktrees; that is not main-only completion. Preserve other tasks and admin isolation `iso_b781c6ce045e430bb5a4`.
+- [Exact #319 main CI](https://github.com/roronoazoroshao/FolderForge/actions/runs/48583724223) has seven successful jobs and macOS Node 24 CANCELLED, overall FAILURE. macOS Node 22 and pinned visual passed. The earlier PR's Node 22 cancellation is a different result; neither is rewritten as PASS.
+- The approved prospective policy is seven mandatory jobs plus explicitly requested macOS Node 22. The retained macOS Node 24 job runs the old macOS-specific stress/compatibility/evidence checks. This source change still needs exact PR/main CI and review; use its PR receipt for integration status rather than assuming this text proves merge.
+- Branch-protection/rules inspection returned HTTP 403 for the private repository. No protection, personal-runner routing, owner grant, endpoint or host deployment was changed.
+
+### Next executable actions
+
+1. Verify the CI-policy candidate with contract tests, full suite, build/static/docs checks and real seven-job hosted CI. Review and merge only when eligible, then verify exact main and clean only this task's integrated worktree.
+2. Resume [#297](https://github.com/roronoazoroshao/FolderForge/issues/297), an already-authorized real-client initialize/discovery/read/result trace. Keep the existing partial receipt separate from unverified handshake, grant provenance and runtime identity. No grant broadening or restart is authorized by this documentation task.
+3. Continue UA-019 installed/granted-group conformance and the separate [#296](https://github.com/roronoazoroshao/FolderForge/issues/296) managed Godot session. Do not join unrelated fixture sessions to claim live acceptance. #310 preview observations and #309 artifact handoff remain bounded source follow-ups.
+
+### Risks retained
+
+HIGH: same-UID namespace races, same-device bind mounts, host writer fencing and review provenance remain unresolved for the affected operational modes (#118/#202); preserve existing refusal controls and C0 HOLD. HIGH: bulk cleanup could destroy unmerged or owner-preserved work; reconcile ownership, ancestry/content, dirtiness and ignored outputs per isolation before removal. Deferred because current evidence does not authorize safe disposal. MEDIUM: reduced macOS/Node 22 coverage and continuing hosted-runner cancellations are recorded with mitigation in [CI policy](../ci-policy.md). None is hidden by this checkpoint refresh.
+
+## Historical #283 preparation checkpoint — superseded, 2026-12-10 UTC
 
 **Main / prior integration**
 - PR #281 merged at `48679ee3f22f746e3882d9c1b0a214516c1c5eaf` (tested tree `58e11833a980763c3cc0f5346e8a0b6a2e15959f`). [Main CI, attempt 2](https://github.com/roronoazoroshao/FolderForge/actions/runs/48206509961) passed 8/8.
