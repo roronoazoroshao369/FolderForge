@@ -35,6 +35,14 @@ interface InternalSession extends ProcessSession {
   forceKill?: (() => Promise<void>) | undefined;
 }
 
+// Keep existing UTF-16 window and cursor units. When clipping bisects a
+// decoded character, omit its trailing surrogate rather than growing the cap.
+function retainedSuffix(text: string, limit: number): string {
+  const suffix = text.slice(-limit);
+  const first = suffix.charCodeAt(0);
+  return first >= 0xdc00 && first <= 0xdfff ? suffix.slice(1) : suffix;
+}
+
 function wakeWaiters(session: InternalSession): void {
   const waiters = session.waiters;
   if (!waiters.size) return;
@@ -145,8 +153,9 @@ export class ProcessManager {
       if (!text) return;
       session.output += text;
       if (session.output.length > this.maxBuffer) {
-        const discarded = session.output.length - this.maxBuffer;
-        session.output = session.output.slice(discarded);
+        const retained = retainedSuffix(session.output, this.maxBuffer);
+        const discarded = session.output.length - retained.length;
+        session.output = retained;
         // The read cursor indexes the retained window, not all output ever produced.
         session.cursor = Math.max(0, session.cursor - discarded);
       }
@@ -226,7 +235,7 @@ export class ProcessManager {
   /** Read buffered output WITHOUT advancing the read cursor (for UI viewers). */
   peek(sessionId: string, maxBytes = 16_000): { output: string; status: string } {
     const s = this.require(sessionId);
-    return { output: s.output.slice(-maxBytes), status: s.status };
+    return { output: retainedSuffix(s.output, maxBytes), status: s.status };
   }
 
   /**

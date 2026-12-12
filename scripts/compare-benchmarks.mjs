@@ -17,6 +17,13 @@ const latencyDifferences = [];
 if (new Set(summaries.map((item) => item.hardware)).size > 1) latencyDifferences.push('OS/hardware fingerprints');
 if (new Set(loaded.map(({ result }) => result.system.model)).size > 1) latencyDifferences.push('model versions');
 
+// The repository's test harness sets this literal note. Do not infer
+// provenance from free-form substrings or echo arbitrary run notes.
+if (loaded.some(({ result }) => result.runs.some((run) => run.notes === 'fixture harness'))) {
+  console.log('> **Not comparable:** At least one run is labeled "fixture harness". The repository test harness emits fixed metrics. This table is diagnostic only, not measured performance.');
+  console.log('');
+}
+
 const limits = [...new Set(loaded.flatMap((item) => item.timeoutLimits ?? []))].sort((a, b) => a - b);
 if (limits.length > 1) {
   latencyDifferences.push('per-run timeout limits');

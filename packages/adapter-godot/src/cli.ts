@@ -122,18 +122,13 @@ export class GodotCli {
         timeout: timeoutMs,
         reject: false,
       });
-      if (sub.exitCode !== 0) {
-        // Some Godot builds print the version and exit non-zero in headless
-        // mode; trust stdout if it looks like a version string.
-        const v = parseVersion(sub.stdout) ?? parseVersion(sub.stderr);
-        if (v) return { ok: true, data: { available: true, version: v, path: bin } };
-        return {
-          ok: true,
-          data: { available: false, path: bin },
-        };
+      // Some builds report their version and exit non-zero. A partial line
+      // from an interrupted probe is never evidence of a completed launch.
+      if (sub.exitCode !== undefined && !sub.timedOut && !sub.isCanceled && !sub.isMaxBuffer) {
+        const version = parseVersion(sub.stdout) ?? parseVersion(sub.stderr);
+        if (version) return { ok: true, data: { available: true, version, path: bin } };
       }
-      const version = parseVersion(sub.stdout) ?? (sub.stdout.trim() || undefined);
-      return { ok: true, data: { available: true, ...(version ? { version } : {}), path: bin } };
+      return { ok: true, data: { available: false, path: bin } };
     } catch {
       // ENOENT / spawn failure -> not available, but this is a normal state.
       return { ok: true, data: { available: false, path: bin } };
@@ -1118,9 +1113,9 @@ function mainSceneSetting(scenePath: string): { ok: true; resPath: string } | { 
 }
 
 function parseVersion(s: string | undefined): string | undefined {
-  if (!s) return undefined;
-  const m = s.match(/\b(\d+\.\d+(?:\.\d+)?[^\s]*)\b/);
-  return m ? m[1] : undefined;
+  // Match a complete version line or engine banner, not a version mentioned
+  // inside launcher diagnostics (e.g. "requires Godot 4.7.2").
+  return s?.match(/^[ \t]*(?:Godot(?: Engine)?[ \t]+v?)?(\d+\.\d+(?:[.+_~-][a-z0-9]+)*)(?:[ \t]+-[ \t]+https:\/\/godotengine\.org\/?)?[ \t]*$/im)?.[1];
 }
 
 /** Read the format version, sections and application metadata without opening a scene. */

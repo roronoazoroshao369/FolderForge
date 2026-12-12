@@ -199,6 +199,52 @@ describe('benchmark result validation and comparison scripts', () => {
     expect(source).not.toContain('Object.values(result.pass).every(Boolean)');
   });
 
+  it('discloses the exact fixture harness marker before the table without changing any rows', () => {
+    const fixture = spawnSync(process.execPath, ['tests/fixtures/benchmark-harness.mjs'], {
+      encoding: 'utf8', env: { FOLDERFORGE_BENCHMARK_TASK_JSON: '{"id":"sample"}' },
+    });
+    expect(fixture.status).toBe(0);
+    const marker = JSON.parse(fixture.stdout.trim().split('\n').at(-1)!).notes;
+    expect(marker).toBe('fixture harness');
+
+    const evidence = 'opaque local log';
+    writeFileSync(join(root, 'local.log'), evidence);
+    const bundle = (name: string) => {
+      const input = result(name, 'same-machine') as {
+        runs: Array<{ notes?: string; evidenceFile?: string; evidenceSha256: string }>;
+      };
+      for (const run of input.runs) {
+        run.notes = 'private control: not fixture harness';
+        run.evidenceFile = 'local.log';
+        run.evidenceSha256 = createHash('sha256').update(evidence).digest('hex');
+      }
+      return input;
+    };
+    const first = join(root, 'first.json');
+    const second = join(root, 'second.json');
+    writeFileSync(first, JSON.stringify(bundle('First')));
+    for (const flags of [[], ['--allow-unverified']]) {
+      const compare = () => spawnSync(process.execPath,
+        ['scripts/compare-benchmarks.mjs', ...flags, first, second], { encoding: 'utf8' });
+      const input = bundle('Second');
+      writeFileSync(second, JSON.stringify(input));
+      const control = compare();
+      expect(control.status).toBe(0);
+      expect(control.stdout).not.toContain('fixture harness');
+      input.runs.at(-1)!.notes = marker;
+      writeFileSync(second, JSON.stringify(input));
+      const mixed = compare();
+      expect(mixed.status).toBe(0);
+      const [warning] = mixed.stdout.split('| System |');
+      expect(warning).toContain('labeled "fixture harness"');
+      expect(warning).toContain('fixed metrics');
+      expect(warning).toContain('diagnostic only');
+      expect(mixed.stdout).not.toContain('private control');
+      expect(mixed.stdout.slice(mixed.stdout.indexOf('| System |'))).toBe(control.stdout);
+      expect(mixed.stdout).toContain(flags.length ? 'verification was explicitly disabled' : 'Every run evidence file was read');
+    }
+  });
+
   it('flags different per-task run counts even with equal verified totals and identical task outcomes', () => {
     const bundle = (name: string, extraTask: number, reverse = false) => {
       const input = result(name, 'same-machine') as {

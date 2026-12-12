@@ -21,6 +21,7 @@ function fakePreview() {
     stdout: (s: string | Buffer) => stdout.emit('data', typeof s === 'string' ? Buffer.from(s) : s),
     stderr: (s: string | Buffer) => stderr.emit('data', typeof s === 'string' ? Buffer.from(s) : s),
     read: () => manager.read(sessionId),
+    peek: (limit?: number) => manager.peek(sessionId, limit),
     stop: () => manager.stop(sessionId),
     kill: () => manager.kill(sessionId),
     exit: () => child.emit('exit', null),
@@ -165,6 +166,41 @@ describe('managed output between supervisor exit and pipe closure', () => {
 });
 
 describe('managed process UTF-8 output', () => {
+  it.each(['stdout', 'stderr'] as const)('omits a split leading surrogate pair in retained %s', async (stream) => {
+    const p = fakePreview();
+    const body = 'x'.repeat(CAPACITY - 1);
+    p[stream]('🌊' + body);
+    const first = await p.tail();
+    expect(first.output.length).toBe(body.length);
+    expect(first.output).toBe(body);
+    expect(first.cursor).toBe(CAPACITY - 1);
+    p[stream]('!');
+    expect(p.read()).toMatchObject({ output: '!', cursor: CAPACITY });
+    expect(p.read().output).toBe('');
+  });
+
+  it('rebases a consumed cursor by the entire clipped pair without skipping new text', () => {
+    const p = fakePreview();
+    p.stdout('🌊' + 'x'.repeat(CAPACITY - 2));
+    expect(p.read().output.startsWith('🌊')).toBe(true);
+    p.stderr('A');
+    expect(p.read()).toMatchObject({ output: 'A', cursor: CAPACITY - 1 });
+    p.stdout('🌊');
+    expect(p.read()).toMatchObject({ output: '🌊', cursor: CAPACITY });
+    expect(p.read().output).toBe('');
+  });
+
+  it('clips a passive peek at a character boundary without consuming the original output', () => {
+    const p = fakePreview();
+    const body = 'x'.repeat(15_999);
+    p.stdout('🌊' + body);
+    expect(p.peek().output.length).toBe(body.length);
+    expect(p.peek().output).toBe(body);
+    expect(p.peek(Infinity).output).toBe('🌊' + body);
+    expect(p.read().output).toBe('🌊' + body);
+    expect(p.read().output).toBe('');
+  });
+
   it('decodes split stdout and stderr independently without waking for a partial character', async () => {
     const p = fakePreview();
     const first = p.tail();
