@@ -104,6 +104,7 @@ export async function verifyReadSession(url, key, version) {
     instance,
     headers: { 'mcp-session-id': sessionId, 'mcp-protocol-version': protocolVersion },
   };
+  let completed = false;
   try {
     if (!instance) throw new Error('MCP initialize did not identify the server instance.');
     if (result.serverInfo?.version !== version || result.protocolVersion !== protocolVersion) {
@@ -123,9 +124,13 @@ export async function verifyReadSession(url, key, version) {
       try { contents = JSON.parse(block.text)?.data?.content; } catch { /* No raw payload in diagnostics. */ }
     }
     if (contents !== 'folderforge release smoke\n') throw new Error('MCP file_read did not return the smoke fixture.');
+    completed = true;
     return listed;
   } finally {
-    await closeSession(url, key, session);
+    await closeSession(url, key, session).catch(error => {
+      // A failed cleanup must not replace the first protocol error.
+      if (completed) throw error;
+    });
   }
 }
 

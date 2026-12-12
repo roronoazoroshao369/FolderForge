@@ -28,17 +28,17 @@ async function exercise(fault = '') {
     }
     if (fault !== 'unidentified') res.setHeader('x-folderforge-instance-id', fault === 'instance' && !init ? 'different' : instance);
     if (method === 'DELETE') {
-      res.writeHead(fault === 'delete' ? 500 : 200).end();
+      res.writeHead(fault === 'delete' || fault === 'both' ? 500 : 200).end();
       return;
     }
     if (method === 'notifications/initialized') {
-      res.writeHead('id' in packet || fault === 'notification' ? 400 : 202).end();
+      res.writeHead('id' in packet || fault === 'notification' || fault === 'both' ? 400 : 202).end();
       return;
     }
     if (!(init && fault === 'missing')) {
       res.setHeader('mcp-session-id', fault === 'replacement' && !init ? 'different' : session);
     }
-    const id = fault === 'id' && !init ? 'unrelated' : packet.id;
+    const id = (fault === 'id' && !init) || (fault === 'init-id' && init) ? 'unrelated' : packet.id;
     let result;
     if (init) result = { protocolVersion: version, serverInfo: { version: '1.0.0' } };
     else if (method === 'tools/list') result = { tools: [{ name: fault === 'catalog' ? 'other' : 'file_read' }] };
@@ -70,12 +70,14 @@ it('keeps discovery and the read in the initialized HTTP smoke session, then ret
   expect(result).toEqual({ tools: [{ name: 'file_read' }] });
 });
 
-it.each(['missing', 'unidentified', 'instance', 'notification', 'replacement', 'id', 'catalog', 'read', 'delete'])(
+it.each(['missing', 'unidentified', 'init-id', 'instance', 'both', 'notification', 'replacement', 'id', 'catalog', 'read', 'delete'])(
   'fails rather than accepting a broken smoke session: %s', async fault => {
     const { calls, result } = await exercise(fault);
     expect(result).toBeInstanceOf(Error);
     for (const marker of [key, session, instance]) expect(result.message).not.toContain(marker);
-    if (fault === 'missing') expect(calls).toEqual(['initialize']);
+    if (fault === 'both') expect(result.message).toContain('HTTP 400 for notifications/initialized');
+    // Do not send DELETE for an uncorrelated initialize response.
+    if (fault === 'missing' || fault === 'init-id') expect(calls).toEqual(['initialize']);
     else expect(calls.at(-1)).toBe('DELETE');
     if (!['read', 'delete'].includes(fault)) expect(calls).not.toContain('tools/call');
   },
