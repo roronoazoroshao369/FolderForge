@@ -484,8 +484,10 @@ export class GodotCli {
     );
     if (id === null) {
       id = `${nextExtId(text)}_${randomTag()}`;
-      const extLine = `[ext_resource type="Script" path="${scriptResPath}" id="${id}"]\n`;
-      text = insertExtResource(text, extLine);
+      const extLine = `[ext_resource type="Script" path="${scriptResPath}" id="${id}"]`;
+      const inserted = insertExtResource(text, extLine);
+      if (!inserted) return { ok: false, error: 'Expected a leading [gd_scene] declaration on its own line.' };
+      text = inserted;
     }
     const updated = upsertNodeProperty(text, name, 'script', `ExtResource("${id}")`);
     if (updated === null) return { ok: false, error: `Node "${name}" not found in ${scenePath}.` };
@@ -894,8 +896,10 @@ export class GodotCli {
     );
     if (id === null) {
       id = `${nextExtId(text)}_${randomTag()}`;
-      const extLine = `[ext_resource type="Texture2D" path="${texturePath}" id="${id}"]\n`;
-      text = insertExtResource(text, extLine);
+      const extLine = `[ext_resource type="Texture2D" path="${texturePath}" id="${id}"]`;
+      const inserted = insertExtResource(text, extLine);
+      if (!inserted) return { ok: false, error: 'Expected a leading [gd_scene] declaration on its own line.' };
+      text = inserted;
     }
     const updated = upsertNodeProperty(text, nodeName, property, `ExtResource("${id}")`);
     if (updated === null) return { ok: false, error: `Node "${nodeName}" not found in ${scenePath}.` };
@@ -1295,20 +1299,19 @@ function nextExtId(text: string): number {
   return max + 1;
 }
 
-/** Insert an ext_resource line after the gd_scene header (or other ext lines). */
-function insertExtResource(text: string, line: string): string {
-  const lastExt = [...text.matchAll(/\[ext_resource[^\]]*\]\n/g)].pop();
-  if (lastExt && lastExt.index !== undefined) {
-    const at = lastExt.index + lastExt[0].length;
-    return `${text.slice(0, at)}${line}${text.slice(at)}`;
-  }
-  // No ext_resources yet: place right after the gd_scene header line.
-  const header = text.match(/\[gd_scene[^\]]*\]\n/);
-  if (header && header.index !== undefined) {
-    const at = header.index + header[0].length;
-    return `${text.slice(0, at)}\n${line}${text.slice(at)}`;
-  }
-  return `${line}${text}`;
+/** Insert only in the leading resource block, preserving its line endings. */
+function insertExtResource(text: string, line: string): string | null {
+  if (!hasSceneDeclaration(text)) return null;
+  const header = /^[ \t\uFEFF]*\[gd_scene\b[^\]]*\][ \t]*(?:;[^\r\n]*)?(\r?\n)/m.exec(text);
+  if (!header) return null;
+  let at = header.index + header[0].length;
+  const eol = header[1];
+  // Stop at the first non-resource block, ignoring blank and comment lines.
+  const resource = /(?:[ \t]*(?:;[^\r\n]*)?\r?\n)*[ \t]*\[ext_resource\b[^\r\n]*\][ \t]*(?:;[^\r\n]*)?\r?\n/y;
+  resource.lastIndex = at;
+  while (resource.test(text)) at = resource.lastIndex;
+  const gap = at === header.index + header[0].length ? eol : '';
+  return text.slice(0, at) + gap + line + eol + text.slice(at);
 }
 
 /** Keep the gd_scene `load_steps` in sync with the ext_resource count. */
@@ -1340,12 +1343,13 @@ function upsertNodeProperty(
   const nextHeader = rest.search(/\n\[/);
   const blockEnd = nextHeader === -1 ? text.length : blockStart + nextHeader;
   const block = text.slice(blockStart, blockEnd);
-  const propRe = new RegExp(`(^|\\n)${escapeRe(property)}\\s*=\\s*[^\\n]*`);
+  const propRe = new RegExp(`(^|\\n)${escapeRe(property)}\\s*=\\s*[^\\r\\n]*`);
   let newBlock: string;
   if (propRe.test(block)) {
     newBlock = block.replace(propRe, `$1${property} = ${value}`);
   } else {
-    newBlock = `\n${property} = ${value}${block.startsWith('\n') ? '' : '\n'}${block}`;
+    const eol = rest.match(/\r?\n/)?.[0] ?? text.match(/\r?\n/)?.[0] ?? '\n';
+    newBlock = eol + property + ' = ' + value + block;
   }
   return text.slice(0, blockStart) + newBlock + text.slice(blockEnd);
 }

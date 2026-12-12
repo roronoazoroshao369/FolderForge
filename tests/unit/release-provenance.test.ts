@@ -199,6 +199,38 @@ describe('release provenance', () => {
     }
   }, 20_000);
 
+  it('never downgrades a requested source check when its path is missing', () => {
+    const fixture = createFixture();
+    const bundle = join(fixture.path, 'release bundle');
+    mustRun(process.execPath, [
+      createBundle, '--root', fixture.path, '--tag', 'v1.2.3', '--commit', fixture.commit,
+      '--tarball', fixture.tarball, '--sbom', 'sbom.json', '--notes', 'release-notes.md',
+      '--pack-json', 'npm-pack.json', '--output-dir', bundle,
+    ], root);
+    const args = [verifyBundle, '--bundle-dir', bundle];
+    const offline = JSON.parse(mustRun(process.execPath, args, root));
+    expect(offline).toMatchObject({ ok: true, localSourceVerified: false, registryVerified: false });
+    const checked = JSON.parse(mustRun(process.execPath, [verifyBundle, '--root', fixture.path, '--bundle-dir', bundle], root));
+    expect(checked).toMatchObject({ ok: true, localSourceVerified: true, registryVerified: false });
+    for (const value of [[], [''], [' \t '], ['--bundle-dir']]) {
+      const missing = run(process.execPath, [...args, '--root', ...value], root);
+      expect.soft(missing.status).toBe(1);
+      expect.soft(missing.stdout).toBe('');
+      expect.soft(missing.stderr).toContain('Missing required --root path');
+    }
+  }, 20_000);
+
+  it('requires the bundle path and points to the actual local producer', () => {
+    for (const args of [[], ['--bundle-dir'], ['--bundle-dir', ''], ['--bundle-dir', '  '], ['--bundle-dir', '--root']]) {
+      const invalid = run(process.execPath, [verifyBundle, ...args], root);
+      expect(invalid.status).toBe(1);
+      expect(invalid.stdout).toBe('');
+      expect(invalid.stderr).toContain('Missing required --bundle-dir path');
+      expect(invalid.stderr).toContain('node scripts/create-release-bundle.mjs');
+      expect(invalid.stderr).not.toContain('Create a bundle first with: npm run release:bundle');
+    }
+  });
+
   it('detects package-byte tampering', () => {
     const fixture = createFixture();
     const bundleDir = join(fixture.path, 'bundle');
