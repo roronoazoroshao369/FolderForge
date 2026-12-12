@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { getToken, setToken } from '../api';
 import { useAction, useApi } from '../hooks';
 import { Button, Card, ErrorNote, Field, Input, PageHeader, Select, useToast } from '../ui';
@@ -22,29 +22,31 @@ export function SettingsScreen() {
   const runtime = useApi<RuntimeSettingsView>('/runtime/settings');
   const action = useAction();
   const [token, setTokenValue] = useState(getToken());
-  const [mode, setMode] = useState('dev');
-  const [timeout, setTimeout] = useState('120000');
-  const [outputBytes, setOutputBytes] = useState('200000');
-  const hydratedRuntimeKey = useRef<string | null>(null);
+  const [draftMode, setMode] = useState<string>();
+  const [draftTimeout, setTimeout] = useState<string>();
+  const [draftOutput, setOutputBytes] = useState<string>();
 
-  useEffect(() => {
-    const current = status.data?.policy?.mode;
-    if (current) setMode(current);
-  }, [status.data]);
+  const reported = status.data?.policy?.mode;
+  const observedMode = reported && POLICY_MODES.includes(reported) ? reported : '';
+  const policyReady = !!observedMode && status.error === null;
+  const mode = policyReady ? draftMode ?? observedMode : observedMode;
+  const limits = runtime.data?.terminal;
+  const terminal = limits && Number.isSafeInteger(limits.defaultTimeoutMs) && limits.defaultTimeoutMs > 0 &&
+    Number.isSafeInteger(limits.maxOutputBytes) && limits.maxOutputBytes > 0 &&
+    ['redact', 'passthrough'].includes(limits.envPolicy) &&
+    ['process', 'docker', 'podman'].includes(limits.sandbox?.mode) &&
+    typeof limits.sandbox.requireInDanger === 'boolean' ? limits : null;
+  const stale = terminal !== null && runtime.error !== null;
+  // Show the last observation, never an unsaved draft, while refresh is failing.
+  const timeout = (!stale ? draftTimeout : undefined) ?? String(terminal?.defaultTimeoutMs ?? '');
+  const outputBytes = (!stale ? draftOutput : undefined) ?? String(terminal?.maxOutputBytes ?? '');
 
+  // Preserve edits across unchanged polls; reset when the source values change.
+  useEffect(() => { setMode(undefined); }, [observedMode]);
   useEffect(() => {
-    if (!runtime.data) return;
-    const key = [
-      runtime.data.terminal.defaultTimeoutMs,
-      runtime.data.terminal.maxOutputBytes,
-      runtime.data.updatedAt ?? '',
-    ].join(':');
-    // Background status polling must not overwrite a form being edited.
-    if (hydratedRuntimeKey.current === key) return;
-    hydratedRuntimeKey.current = key;
-    setTimeout(String(runtime.data.terminal.defaultTimeoutMs));
-    setOutputBytes(String(runtime.data.terminal.maxOutputBytes));
-  }, [runtime.data]);
+    setTimeout(undefined);
+    setOutputBytes(undefined);
+  }, [terminal?.defaultTimeoutMs, terminal?.maxOutputBytes, runtime.data?.updatedAt]);
 
   return (
     <div className="grid gap-6 max-w-3xl">
@@ -89,15 +91,15 @@ export function SettingsScreen() {
       <Card title="Policy mode" hint="admin only · saved across restart">
         <div className="flex flex-wrap items-end gap-3">
           <Field label="Runtime policy" className="w-56">
-            <Select value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Policy mode">
-              {POLICY_MODES.map((m) => (
+            <Select value={mode} disabled={!policyReady} onChange={(e) => setMode(e.target.value)} aria-label="Policy mode">
+              {observedMode ? POLICY_MODES.map((m) => (
                 <option key={m} value={m}>{m}</option>
-              ))}
+              )) : <option value="">{status.loading ? 'Loading…' : 'Unavailable'}</option>}
             </Select>
           </Field>
           <Button
             variant="primary"
-            disabled={action.busy}
+            disabled={action.busy || !policyReady}
             busy={action.busy}
             onClick={() =>
               void action.run('/policy/mode', { mode }).then((ok) => {
@@ -111,19 +113,25 @@ export function SettingsScreen() {
             Apply
           </Button>
         </div>
+        {observedMode && !policyReady ? (
+          <p role="status" className="text-xs text-warn">Refresh failed. Showing the last known policy.</p>
+        ) : null}
+        <ErrorNote message={status.error} />
         <ErrorNote message={action.error} />
       </Card>
 
-      <Card title="Terminal execution" hint="effective runtime configuration">
+      <Card title="Terminal execution" hint={terminal
+        ? stale ? 'last known runtime configuration' : 'effective runtime configuration'
+        : undefined}>
         {runtime.error ? <ErrorNote message={runtime.error} /> : null}
-        {runtime.data ? (
+        {terminal ? (
           <div className="grid gap-4">
             <div className="rounded-lg border border-border bg-raised p-3 text-sm">
-              <p>Sandbox engine: <strong>{runtime.data.terminal.sandbox.mode}</strong></p>
-              <p>Required for danger mode: <strong>{runtime.data.terminal.sandbox.requireInDanger ? 'Yes' : 'No'}</strong></p>
-              <p>Environment policy: <strong>{runtime.data.terminal.envPolicy}</strong></p>
-              {mode === 'danger' && runtime.data.terminal.sandbox.mode === 'process' &&
-                runtime.data.terminal.sandbox.requireInDanger ? (
+              <p>Sandbox engine: <strong>{terminal.sandbox.mode}</strong></p>
+              <p>Required for danger mode: <strong>{terminal.sandbox.requireInDanger ? 'Yes' : 'No'}</strong></p>
+              <p>Environment policy: <strong>{terminal.envPolicy}</strong></p>
+              {mode === 'danger' && terminal.sandbox.mode === 'process' &&
+                terminal.sandbox.requireInDanger ? (
                 <p className="mt-2 text-danger">
                   Danger-mode shell commands are blocked until a Docker/Podman
                   sandbox is configured. Changing policy mode alone does not disable containment.
@@ -132,18 +140,18 @@ export function SettingsScreen() {
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Default command timeout (ms)">
-                <Input type="number" min={1000} max={1800000} step={1000}
+                <Input type="number" disabled={stale} min={1000} max={1800000} step={1000}
                   value={timeout} onChange={(event) => setTimeout(event.target.value)}
                   aria-label="Terminal timeout in milliseconds" />
               </Field>
               <Field label="Maximum captured output (bytes)">
-                <Input type="number" min={1024} max={2000000} step={1024}
+                <Input type="number" disabled={stale} min={1024} max={2000000} step={1024}
                   value={outputBytes} onChange={(event) => setOutputBytes(event.target.value)}
                   aria-label="Terminal output limit in bytes" />
               </Field>
             </div>
             <div className="flex items-center gap-3">
-              <Button variant="primary" busy={action.busy} disabled={action.busy}
+              <Button variant="primary" busy={action.busy} disabled={action.busy || stale}
                 onClick={() => void action.run('/runtime/settings', {
                   defaultTimeoutMs: Number(timeout),
                   maxOutputBytes: Number(outputBytes),
@@ -165,7 +173,9 @@ export function SettingsScreen() {
             </p>
           </div>
         ) : (
-          <p className="text-sm text-muted">Loading runtime configuration…</p>
+          <p role="status" className="text-sm text-muted">
+            {runtime.loading ? 'Loading runtime configuration…' : 'Runtime configuration unavailable'}
+          </p>
         )}
         <ErrorNote message={action.error} />
       </Card>

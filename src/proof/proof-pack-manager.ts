@@ -86,6 +86,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// Match workflow_run's first-ready order across all recorded steps before
+// projecting result subsets. This orders dependencies, not timestamps or
+// individual retries; the original plan and step records stay untouched.
+function dependencyOrder(run: WorkflowRun, recorded: WorkflowRun['steps']): WorkflowRun['steps'] {
+  const dependencies = new Map(run.definition.steps.map(step => [step.id, step.dependsOn ?? []]));
+  if (dependencies.size !== run.steps.length || run.definition.steps.some((step, index) =>
+    step.id !== run.steps[index]?.id || !Array.isArray(dependencies.get(step.id)))) return recorded;
+  const pending = [...recorded];
+  const succeeded = new Set<string>();
+  const ordered: WorkflowRun['steps'] = [];
+  while (pending.length) {
+    const index = pending.findIndex(step => dependencies.get(step.id)?.every(id => succeeded.has(id)));
+    // Incomplete historical records cannot establish a full dependency order.
+    if (index < 0) return recorded;
+    const step = pending.splice(index, 1)[0]!;
+    ordered.push(step);
+    if (step.state === 'succeeded') succeeded.add(step.id);
+  }
+  return ordered;
+}
+
 /** Project only recorded artifact_get metadata, never dereference a receipt or trust child output. */
 function artifactLookupSection(run: WorkflowRun): string[] {
   const rows: string[] = [];
@@ -254,11 +275,12 @@ export class ProofPackManager {
     const run = input.run;
     // A named plan step is not a result. Keep recorded failures (including failed
     // expectations), but not an approval request, a skipped step or an unfinished attempt.
-    const recordedResults = run.steps.filter((step) =>
+    const recorded = run.steps.filter((step) =>
       (step.state === 'succeeded' || step.state === 'failed') &&
       Number.isSafeInteger(step.attempts) && step.attempts > 0 &&
       typeof step.evidence?.ok === 'boolean' && !step.evidence.approvalId,
     );
+    const recordedResults = dependencyOrder(run, recorded);
     const tests = recordedResults.filter((step) => {
       const evidence = step.evidence;
       const data = evidence?.data;

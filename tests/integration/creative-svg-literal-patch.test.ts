@@ -49,6 +49,56 @@ for (const mode of ['ordinary', 'managed'] as const) {
 
   const latin1 = Buffer.from('<?xml version="1.0" encoding="ISO-8859-1"?>\n' + drawing('Café'), 'latin1');
   for (const tool of ['file_edit_block', 'file_patch']) {
+    for (const declaration of [
+      '<?xml version="1.0" encoding="ISO-8859-1"?>',
+      "<?xml version='1.0'\r\n encoding = 'US-ASCII' standalone='yes'?>",
+    ]) {
+      test(`${mode}: ${tool} refuses UTF-8 label bytes under ${declaration}`, async () => {
+        const { root, call } = fixture();
+        const file = join(root, path);
+        const source = declaration + '\n' + drawing('Cafe');
+        writeFileSync(file, source);
+        const result = await call(tool, { path, oldText: 'Cafe', newText: 'Café' });
+        expect.soft(readFileSync(file)).toEqual(Buffer.from(source));
+        expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/UTF-8/) });
+        expect(result.diff).toBeUndefined();
+      });
+    }
+
+    test(`${mode}: ${tool} checks the final declaration, including on .SVG with BOM`, async () => {
+      const { root, call } = fixture();
+      const name = 'MENU.SVG';
+      const file = join(root, name);
+      const initial = '\uFEFF<?xml version="1.0" encoding="UTF-8"?>\n' + drawing('Café');
+      writeFileSync(file, initial);
+      const rejected = await call(tool, { path: name, oldText: 'UTF-8', newText: 'ISO-8859-1' });
+      expect(rejected).toMatchObject({ ok: false, error: expect.stringMatching(/UTF-8/) });
+      expect(rejected.diff).toBeUndefined();
+      expect(readFileSync(file)).toEqual(Buffer.from(initial));
+
+      const legacy = '<?xml version="1.0" encoding="ISO-8859-1"?>\n' + drawing('Cafe');
+      writeFileSync(file, legacy);
+      expect((await call(tool, { path: name, oldText: legacy, newText: initial })).ok).toBe(true);
+      expect(readFileSync(file)).toEqual(Buffer.from(initial));
+    });
+
+    test(`${mode}: ${tool} keeps compatible declared SVG edits exact`, async () => {
+      const { root, call } = fixture();
+      const file = join(root, path);
+      for (const [declaration, label] of [
+        ['<?xml version="1.0" encoding="ISO-8859-1"?>', 'Lunch'],
+        ['<?xml-stylesheet type="text/css" encoding="ISO-8859-1"?>', 'Café'],
+        ['<?xml version="1.0" encoding="UTF8"?>', 'Café'],
+        ['\uFEFF<?xml version="1.0" encoding="uTf-8"?>', 'Café 🎨'],
+        ["<?xml version='1.0'?>\n<!-- encoding='ISO-8859-1' -->", 'Café'],
+      ] as const) {
+        const source = declaration + '\n' + drawing('Cafe');
+        writeFileSync(file, source);
+        expect((await call(tool, { path, oldText: 'Cafe', newText: label })).ok).toBe(true);
+        expect(readFileSync(file)).toEqual(Buffer.from(source.replace('Cafe', label)));
+      }
+    });
+
     test(`${mode}: ${tool} refuses a lossy SVG label edit before rewriting unrelated bytes`, async () => {
       const { root, call } = fixture();
       const file = join(root, path);

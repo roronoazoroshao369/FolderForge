@@ -59,6 +59,13 @@ function git(root, args) {
   }).trim();
 }
 
+// Match the v1 writer's exact declaration, not the current runtime's version.
+function verifyNodeEngine(metadata, manifest, label) {
+  if ((metadata.engines?.node ?? null) !== (manifest.package.nodeEngine ?? null)) {
+    throw new Error(`${label} Node engine does not match release-bundle.json`);
+  }
+}
+
 function verifyLocalSource(root, manifest) {
   const tagRef = `refs/tags/${manifest.source.tag}`;
   const tagType = git(root, ['cat-file', '-t', tagRef]);
@@ -74,6 +81,7 @@ function verifyLocalSource(root, manifest) {
   ) {
     throw new Error('Tagged source package metadata does not match release bundle');
   }
+  verifyNodeEngine(packageJson, manifest, 'Tagged source');
 }
 
 function verifyRegistry(manifest, tarballFile) {
@@ -159,6 +167,7 @@ async function main() {
   ) {
     throw new Error('Tarball package metadata does not match release-bundle.json');
   }
+  verifyNodeEngine(packedPackage, manifest, 'Tarball');
   const tarballDescription = describeFile(tarballFile);
   if (manifest.npmPack.integrity !== sha512Integrity(tarballDescription.sha512)) {
     throw new Error('Manifest npm integrity does not match the tarball');

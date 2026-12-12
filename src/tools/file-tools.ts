@@ -192,6 +192,19 @@ function nonUtf8Edit(): ToolResult {
   return { ok: false, error: 'Contextual edit requires valid UTF-8. No edit was applied.' };
 }
 
+// An ASCII-only SVG can pass isUtf8 while declaring a different encoding.
+// Check the proposed XML declaration, not comments or stylesheet instructions.
+// Contextual writes emit UTF-8; do not silently change how a reader sees a label.
+function svgEncodingRefusal(path: string, after: string): FileEditPlan | undefined {
+  if (!/\.svg$/i.test(path) || !/^\uFEFF?<\?xml[ \t\r\n]/.test(after)) return;
+  const end = after.indexOf('?>');
+  if (end < 0) return;
+  const encoding = /[ \t\r\n]encoding\s*=\s*(['"])([A-Za-z][A-Za-z0-9._-]*)\1/.exec(after.slice(0, end))?.[2];
+  if (encoding && !/^utf-?8$/i.test(encoding) && /[\u0080-\uFFFF]/.test(after)) {
+    return { result: { ok: false, error: 'Non-ASCII SVG edits require a UTF-8 declaration or no encoding declaration. No edit was applied.' } };
+  }
+}
+
 function planBlockEdit(before: string, args: Record<string, unknown>): FileEditPlan {
   const oldText = String(args.oldText);
   const expected = args.expectedOccurrences !== undefined ? Number(args.expectedOccurrences) : 1;
@@ -201,6 +214,8 @@ function planBlockEdit(before: string, args: Record<string, unknown>): FileEditP
     return { result: { ok: false, error: `Found ${count} occurrences, expected ${expected}. Refusing to edit.` } };
   }
   const after = before.split(oldText).join(String(args.newText));
+  const refusal = svgEncodingRefusal(String(args.path), after);
+  if (refusal) return refusal;
   return { after, result: { ok: true, diff: simpleDiff(before, after, String(args.path)), data: { replaced: count } } };
 }
 
@@ -217,6 +232,8 @@ function planFilePatch(before: string, args: Record<string, unknown>): FileEditP
     }
     // Replace only the first match; newText is literal content, not a replacement template.
     after = before.replace(String(args.oldText), () => String(args.newText));
+    const refusal = svgEncodingRefusal(String(args.path), after);
+    if (refusal) return refusal;
   } else {
     after = String(args.newText);
   }
