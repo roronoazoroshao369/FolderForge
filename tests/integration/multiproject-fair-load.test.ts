@@ -17,7 +17,7 @@ afterEach(async () => {
 });
 
 describe("F15 bounded fair multi-project HTTP load", () => {
-  it("handles 3 projects x 2 clients x 200 calls with isolated project identities and no 429/503", async () => {
+  it("verifies project routing for 3 projects x 2 request loops x 200 calls without 429/503", async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "ff-f15-load-")));
     dirs.push(root);
     const ids = ["alpha", "bravo", "charlie"];
@@ -78,6 +78,8 @@ describe("F15 bounded fair multi-project HTTP load", () => {
       feature: "F15", scenario: "3projects_2clients_200calls",
       count: latencies.length, observedP95Ms: Math.round(p95 * 100) / 100,
       elapsedMs: Math.round(elapsed),
+      projectRoutes: workerRequests.size, configuredGatewayCredentials: 1,
+      authenticatedPrincipals: "not_measured", mcpSessions: "not_measured",
     }));
     expect(latencies.length).toBe(1200);
     for (const id of ids) expect(workerRequests.get(id)).toBe(400);
