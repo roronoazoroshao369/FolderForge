@@ -675,7 +675,7 @@ export function FleetScreen() {
               const needsOwnerVerification = ownerSessionVerified === false;
               return (
                 <div key={instance.id} className="grid gap-3 rounded-[14px] border border-border bg-gradient-to-b from-panel-2 to-panel p-4">
-                  <div className="flex items-start justify-between gap-3">
+                  <div className="flex min-w-0 items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <Code>{instance.id}</Code>
