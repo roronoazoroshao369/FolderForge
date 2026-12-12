@@ -711,7 +711,8 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
 
   it('keeps the advanced AI access modal inside a short mobile viewport with scrollable actions', { timeout: 30_000 }, async () => {
     const local = await startHarness();
-    const project = join(local.root, 'modal-project');
+    // Exercise a long instance path independently of the machine's temporary directory.
+    const project = join(local.root, 'modal-project-' + 'w'.repeat(32));
     mkdirSync(project);
     local.container.fleet.create({ projectPath: project, authMode: 'api-key' });
     const context = await browser.newContext({
@@ -723,7 +724,9 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
         status: 200, contentType: 'application/json', body: '{"verified":false}',
       }));
       await page.goto(`${local.baseUrl}/app/fleet?token=local-preview-token`, { waitUntil: 'networkidle' });
-      await page.getByRole('button', { name: 'Configure', exact: true }).first().click();
+      const configure = page.getByRole('button', { name: 'Configure', exact: true }).first();
+      expect(await configure.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(MOBILE.width);
+      await configure.click();
       const modal = page.getByRole('dialog', { name: 'AI access to this computer' });
       await modal.getByRole('button', { name: 'Advanced settings', exact: true }).click();
       const dimensions = await modal.evaluate(element => {
@@ -731,9 +734,11 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
         const body = element.querySelector('[data-modal-scroll-content]') as HTMLElement | null;
         return {
           top: rect.top, bottom: rect.bottom, viewport: window.innerHeight,
+          pageWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth,
           scrollHeight: body?.scrollHeight ?? 0, clientHeight: body?.clientHeight ?? 0,
         };
       });
+      expect(dimensions.pageWidth).toBeLessThanOrEqual(dimensions.clientWidth);
       expect(dimensions.top).toBeGreaterThanOrEqual(0);
       expect(dimensions.bottom).toBeLessThanOrEqual(dimensions.viewport);
       expect(dimensions.scrollHeight).toBeGreaterThan(dimensions.clientHeight);
