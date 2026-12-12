@@ -1,12 +1,22 @@
 # FolderForge — Rolling Session Context
 
 **CONTEXT_ID:** `FF-RECURSIVE-01/STATE`
-**CHECKED:** 2026-12-11 Asia/Ho_Chi_Minh; implementation baseline main `b29a9522bae6c882208af416d2f365c943de5562` (#319).
-**GOAL:** Deliver the owner-approved seven-check CI policy and accurate continuation, then resume real-client Universal Runtime acceptance.
-**STATUS:** PARTIAL. P0 source/main remains accepted per #259; operational C0 remains HOLD. No new full UA or G1–G8 acceptance is claimed.
-**MASTER:** [MASTER_PROMPT.md](MASTER_PROMPT.md) · **CI:** [acceptance policy](../ci-policy.md).
+**CHECKED:** 2026-12-12 Asia/Ho_Chi_Minh. Private [main after #333](https://github.com/roronoazoroshao/FolderForge/commit/c8b04cd7cd1bb02e7713828cc8be4c6ec7cfa733).
+**STATUS:** PARTIAL. P0 source/main accepted (#259); C0 operational HOLD. [Master](MASTER_PROMPT.md) · [CI policy](../ci-policy.md) · [Acceptance matrix](../strategy/UNIVERSAL_AGENT_GROUPED_VERIFICATION_2026-12-10.md).
 
-## Latest observed checkpoint — 2026-12-11 Asia/Ho_Chi_Minh
+## Current handoff
+
+- **Main CI failed, 2/3 jobs passed.** [Push run 48979017659](https://github.com/roronoazoroshao/FolderForge/actions/runs/48979017659) passed Node 22 and pinned Chromium. [Node 24](https://github.com/roronoazoroshao/FolderForge/actions/runs/48979017659/job/150647109749) observed `/app/agent-loops` instead of the expected `/app/fleet`. Check actual navigation and the rendered workspace, not network idle alone. A local reproduction is not a Node 24 CI result.
+- **Next delivery gate.** Check current main and PR head first. For a trusted, independently reviewed candidate, use the manual Linux workflow on the exact branch; recheck that its run SHA still matches. Require all three jobs and all applicable scoped workflows. [Fleet consent](../../.github/workflows/owner-consent-visual.yml) runs separately on covered PR paths, including the SPA visual test and dashboard server. Verify hosting authorization before opening a PR. After an eligible merge, verify the new main push independently. Windows, macOS and Native Golden A are not passes during the pause.
+- **Product evidence.** No verified product PR at this checkpoint. Keep local product tests separate from main CI. The local Audit copy change still needs review on canonical Ubuntu 24.04 with pinned Chromium; preserve the approved image and threshold. Do not refresh snapshots from a fallback browser.
+- **Next acceptance.** [#297](https://github.com/roronoazoroshao/FolderForge/issues/297), [#296](https://github.com/roronoazoroshao/FolderForge/issues/296) and [#327](https://github.com/roronoazoroshao/FolderForge/issues/327) are closed, not acceptance receipts. Prioritize UA-006/019 in one authorized client session: record build identity, grant scope, initialization, discovery and the first visible result correlated to a redacted server record. UA-021 requires its own managed Godot session. No new grant, service restart or deployment is implied.
+- **Risks.** Preserve C0, writer-fencing and review-provenance holds (#118/#202). Verify live remote refs, local worktrees, ownership, unique changes and ignored outputs before any cleanup. Preserve unmerged work, recovery state and admin isolation `iso_b781c6ce045e430bb5a4`.
+
+## Historical instructions below are superseded
+
+The dated receipts below remain evidence for their own commits only. Do not run their old next steps or substitute their CI policies.
+
+## Historical checkpoint — 2026-12-11 Asia/Ho_Chi_Minh
 
 - GitHub confirms #283 merged at `1d5fd89d0a9f8f09e19a584bd2287fe63b8db6f2` and #319 merged at `b29a9522bae6c882208af416d2f365c943de5562`. The draft instructions below are historical, not work to repeat.
 - Before this task, local main matched remote main, its working tree was clean, remote branches contained only main and there were zero open PRs. Local inventory still contained 166 branches and 166 worktrees; that is not main-only completion. Preserve other tasks and admin isolation `iso_b781c6ce045e430bb5a4`.
@@ -14,7 +24,7 @@
 - The approved prospective policy is seven mandatory jobs plus explicitly requested macOS Node 22. The retained macOS Node 24 job runs the old macOS-specific stress/compatibility/evidence checks. This source change still needs exact PR/main CI and review; use its PR receipt for integration status rather than assuming this text proves merge.
 - Branch-protection/rules inspection returned HTTP 403 for the private repository. No protection, personal-runner routing, owner grant, endpoint or host deployment was changed.
 
-### Next executable actions
+### Historical next actions (superseded)
 
 1. Verify the CI-policy candidate with contract tests, full suite, build/static/docs checks and real seven-job hosted CI. Review and merge only when eligible, then verify exact main and clean only this task's integrated worktree.
 2. Resume [#297](https://github.com/roronoazoroshao/FolderForge/issues/297), an already-authorized real-client initialize/discovery/read/result trace. Keep the existing partial receipt separate from unverified handshake, grant provenance and runtime identity. No grant broadening or restart is authorized by this documentation task.

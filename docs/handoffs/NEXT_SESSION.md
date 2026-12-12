@@ -1,12 +1,10 @@
 # NEXT SESSION — FolderForge Universal Body roadmap
 
-**Active handoff revised 2026-12-11 Asia/Ho_Chi_Minh.** Read [stable master](../continuation/MASTER_PROMPT.md), [rolling context](../continuation/CURRENT_CONTEXT.md), [CI acceptance policy](../ci-policy.md), [CORE RULES](../../AGENTS.md) and actual main/CI before work.
+**Current handoff · 2026-12-12 Asia/Ho_Chi_Minh.** Read the [core rules](../../AGENTS.md), [master](../continuation/MASTER_PROMPT.md), [current status](../continuation/CURRENT_CONTEXT.md) and [Linux CI policy](../ci-policy.md). Recheck live main, PRs and exact run SHAs first.
 
-The implementation baseline is `main@b29a9522bae6c882208af416d2f365c943de5562` (#319), not #282. #283 is merged, not an open draft. #319's main run 48583724223 has seven successes and macOS Node 24 CANCELLED; overall FAILURE remains recorded. Its visual gate passed, but full integration is not certified.
-
-Current bounded work implements the approved seven mandatory jobs plus manual macOS Node 22 diagnostic, preserving the old macOS checks on Node 24 and separating manual-run concurrency. Verify its PR receipt and exact main before calling it delivered. No security gate or historical result is relaxed.
-
-Next product acceptance remains UA-006/#297 and UA-019 using an already-authorized real client and one correlated receipt; #296 requires one managed Godot SDK session. G1–G8 and operational C0 remain incomplete. Source/fixture merges are not live acceptance. Do not bulk-delete the 166 local branches/worktrees observed before this task or admin isolation `iso_b781c6ce045e430bb5a4`.
+1. [#333](https://github.com/roronoazoroshao/FolderForge/pull/333) merged at `main@c8b04cd7`; [main CI](https://github.com/roronoazoroshao/FolderForge/actions/runs/48979017659) failed on Node 24 at the retired Agent Loops redirect. Verify the redirect fix on an independently reviewed candidate. Require the three Linux jobs, separate Fleet consent where triggered, and fresh main verification after merge.
+2. Keep the local product candidate separate. Review the Audit empty-state wording and canonical screenshot before shipping. No product PR is verified here.
+3. Resume the [live checklist](../strategy/UNIVERSAL_AGENT_GROUPED_VERIFICATION_2026-12-10.md), beginning with UA-006/019. Tracking closures are not proof. C0 remains on hold. Do not bulk-delete worktrees or use historical inventory for cleanup.
 
 ## Historical handoff snapshots — do not execute their superseded next steps
 

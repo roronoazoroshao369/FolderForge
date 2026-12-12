@@ -2,7 +2,7 @@
 
 **Direction:** owner-approved 2026-11-15; revised 2026-12-03. **Status:** implementation targets, not shipped capabilities. Existing UA/FF and C0–C8 gate identifiers remain stable even where phase priorities change. Dates are not commitments. [Goal Map](UNIVERSAL_AGENT_GOALMAP_2026-11-15.md) · [Spec](../superpowers/specs/2026-11-15-universal-agent-work-environment-design.md) · [Plan](../superpowers/plans/2026-11-15-universal-agent-work-environment-implementation.md) · [Ledger](../../tasks/universal-agent-todo.md).
 
-**Execution checkpoint, 2026-12-11 Asia/Ho_Chi_Minh:** [#319 baseline and continuation](../continuation/CURRENT_CONTEXT.md) supersede the stale #283 draft instructions. Apply the approved [seven-check CI policy](../ci-policy.md); the #319 main run remains failed with macOS Node 24 cancelled. This reconciliation does not mark any additional UA task or operational gate DONE. Next product priority remains real-client UA-006/#297 and UA-019, with managed Godot #296 separate. Safe per-isolation cleanup and operational #118/#202 risks remain recorded, not silently cleared.
+**Execution checkpoint, 2026-12-12 Asia/Ho_Chi_Minh:** [#333 on main@c8b04cd7](../continuation/CURRENT_CONTEXT.md) established the temporary [Linux CI policy](../ci-policy.md). The exact main run failed on Node 24; all three jobs and applicable scoped checks still count. Start product acceptance with UA-006/019; verify managed Godot separately. Neither issue closure nor local tests complete these gates.
 
 ## 1. Dependency order, not an indiscriminate feature list
 
