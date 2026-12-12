@@ -205,7 +205,7 @@ export function OverviewScreen() {
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card title="Control plane" hint={{ current: 'live', loading: 'loading', stale: 'last known', unavailable: 'unavailable' }[statusState]}>
-          <div className="grid">
+          <div className="grid grid-cols-1">
             <div className="flex items-center justify-between gap-4 py-1.5 border-b border-border-soft text-[13px]">
               <span className="text-muted">Policy mode</span>
               <Code>{status.data?.policy?.mode ?? '—'}</Code>
