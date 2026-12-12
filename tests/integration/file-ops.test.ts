@@ -115,6 +115,36 @@ describe('file tools integration (Q8)', () => {
     expect(mismatch.error).toMatch(/not found/i);
   });
 
+  it.each([
+    { before: 'ok', options: {} },
+    { before: '🙂', options: {} },
+    { before: 'abc', options: { expectedOccurrences: 2 } },
+  ])('refuses empty edit context without changing "$before"', async ({ before, options }) => {
+    const { registry } = setup(ws);
+    const path = 'src/hello.txt';
+    writeFileSync(join(ws, path), before);
+    const result = await registry.call('file_edit_block', { path, oldText: '', newText: '_', ...options });
+
+    expect(readFileSync(join(ws, path))).toEqual(Buffer.from(before));
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/oldText.*non-empty/i);
+    expect(result.diff).toBeUndefined();
+  });
+
+  it('counts and deletes a non-empty whitespace block exactly', async () => {
+    const { registry } = setup(ws);
+    const path = 'src/hello.txt';
+    const before = 'a \r\nb \r\nc';
+    writeFileSync(join(ws, path), before);
+    const edit = { path, oldText: ' \r\n', newText: '' };
+
+    expect((await registry.call('file_edit_block', edit)).ok).toBe(false);
+    expect(readFileSync(join(ws, path), 'utf8')).toBe(before);
+    expect(await registry.call('file_edit_block', { ...edit, expectedOccurrences: 2 }))
+      .toMatchObject({ ok: true, data: { replaced: 2 } });
+    expect(readFileSync(join(ws, path), 'utf8')).toBe('abc');
+  });
+
   it('returns nearest-context diagnostics without fuzzy-applying a patch', async () => {
     const { registry } = setup(ws);
     await registry.call('workspace_activate', { path: ws });

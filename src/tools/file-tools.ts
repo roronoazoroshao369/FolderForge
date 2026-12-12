@@ -207,6 +207,10 @@ function svgEncodingRefusal(path: string, after: string): FileEditPlan | undefin
 
 function planBlockEdit(before: string, args: Record<string, unknown>): FileEditPlan {
   const oldText = String(args.oldText);
+  // An empty separator splits UTF-16 code units, not occurrences of an exact block.
+  if (oldText.length === 0) {
+    return { result: { ok: false, error: 'oldText must be a non-empty string. No edit was applied.' } };
+  }
   const expected = args.expectedOccurrences !== undefined ? Number(args.expectedOccurrences) : 1;
   const count = before.split(oldText).length - 1;
   if (count === 0) return { result: contextFailure('oldText not found in file.', before, oldText) };
