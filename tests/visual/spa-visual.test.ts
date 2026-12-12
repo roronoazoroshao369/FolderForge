@@ -483,6 +483,44 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
     }
   });
 
+  it.each(['mobile', 'desktop'])('keeps Overview policy and version readable beside a long workspace on %s', { timeout: 30_000 }, async size => {
+    const local = await startHarness();
+    const page = await (size === 'mobile' ? mobile : desktop).newPage();
+    try {
+      const project = join(local.root, 'long-workspace-name-'.repeat(4));
+      mkdirSync(project);
+      local.container.workspace.activate(project);
+      const status = await (await page.request.get(`${local.baseUrl}/status`)).json();
+      expect(status.workspace.projectRoot).toBe(project);
+      await page.goto(`${local.baseUrl}/app/`, { waitUntil: 'networkidle' });
+      const card = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Control plane' }) });
+      await card.getByText(project, { exact: true }).waitFor();
+      expect(await card.locator('code').allTextContents()).toEqual([status.policy.mode, project, status.server.version]);
+
+      // The card clips its children, so document width alone misses hidden values.
+      const fields = await card.evaluate(section => {
+        const bounds = section.getBoundingClientRect();
+        return Array.from(section.querySelectorAll('code'), code => {
+          const box = code.getBoundingClientRect();
+          return {
+            inside: box.width > 0 && box.left >= bounds.left && box.right <= Math.min(bounds.right, innerWidth),
+            clipped: code.scrollWidth > code.clientWidth,
+          };
+        });
+      });
+      expect(fields).toEqual([
+        { inside: true, clipped: false },
+        { inside: true, clipped: true }, // only the workspace may ellipsize
+        { inside: true, clipped: false },
+      ]);
+    } finally {
+      await page.close();
+      local.server.closeAllConnections();
+      await new Promise<void>(resolve => local.server.close(() => resolve()));
+      rmSync(local.root, { recursive: true, force: true });
+    }
+  });
+
   it.each([false, true])('shows terminal and policy settings without quota controls (signed=%s)', { timeout: 30_000 }, async signed => {
     const token = 'retired-quota-test-signed-owner';
     const local = await startHarness(false, signed ? { token, requireAuth: true } : {});
