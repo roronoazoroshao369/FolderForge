@@ -1354,7 +1354,13 @@ describe('game tools integration (Godot Step 5c - project mgmt + CLI tier)', () 
     expect(res.projects.some((p) => p.name === 'Test Game')).toBe(true);
   });
 
-  it('creates a new project (CRITICAL, approval-gated)', async () => {
+  it.each([
+    { name: 'Fresh', mainScene: 'res://main.tscn', expected: 'res://main.tscn' },
+    { name: 'The "Lantern" Room', mainScene: './Lobby.tscn', expected: 'res://Lobby.tscn' },
+    { name: 'Đèn \\ North\\', mainScene: 'res://Lobby.tscn', expected: 'res://Lobby.tscn' },
+    { name: 'Lantern', mainScene: '.\\levels\\new.tscn', expected: 'res://levels/new.tscn' },
+    { name: 'No scene yet', features: '4.4 "preview"', expected: null },
+  ])('creates a new project (CRITICAL, approval-gated): $name', async ({ name, mainScene, features, expected }) => {
     const { container, registry } = setup(ws, 'danger');
     container.policy.approvals.approve(
       container.policy.approvals.create('game_create_project', {}, 'CRITICAL', 'test').id,
@@ -1364,16 +1370,33 @@ describe('game tools integration (Godot Step 5c - project mgmt + CLI tier)', () 
     const res = data<{ created: boolean; projectFile: string }>(
       await registry.call('game_create_project', {
         targetDir: target,
-        name: 'Fresh',
-        mainScene: 'res://main.tscn',
+        name,
+        mainScene,
+        features,
       })
     );
     expect(res.created).toBe(true);
-    const info = data<{ name: string; mainScene: string }>(
+    expect(readFileSync(res.projectFile, 'utf8')).toContain(
+      `config/features=PackedStringArray(${JSON.stringify(features ?? '4.4')})`
+    );
+    const info = data<{ name: string; mainScene: string | null }>(
       await registry.call('game_get_project_info', { projectPath: target })
     );
-    expect(info.name).toBe('Fresh');
-    expect(info.mainScene).toBe('res://main.tscn');
+    expect(info.name).toBe(name);
+    expect(info.mainScene).toBe(expected);
+  });
+
+  it('rejects a malformed main scene before overwriting a project', async () => {
+    const { container, registry } = setup(ws, 'danger');
+    container.policy.approvals.approve(
+      container.policy.approvals.create('game_create_project', {}, 'CRITICAL', 'test').id,
+      'session'
+    );
+    const result = await registry.call('game_create_project', {
+      targetDir: ws, name: 'Lobby', mainScene: 'Lobby"Final.tscn', overwrite: true,
+    });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('scene path') });
+    expect(readFileSync(join(ws, 'project.godot'), 'utf8')).toBe(PROJECT_GODOT);
   });
 
   it('saves a scene and reads its uid', async () => {
@@ -1516,6 +1539,16 @@ describe('game tools integration (Godot Step 5c - project mgmt + CLI tier)', () 
     { label: 'quoted nickname', key: 'name', value: 'Windows "Playtest"', literal: String.raw`"Windows \"Playtest\""`, plain: true },
     { label: 'backslash path', key: 'export_path', value: String.raw`builds\release\game.exe`, literal: String.raw`"builds\\release\\game.exe"`, plain: true },
     { label: 'prequoted name', key: 'name', value: '"Linux Desktop"', literal: '"Linux Desktop"', plain: false },
+    { label: 'constructor-shaped name', key: 'name', value: 'Linux(Release)', literal: '"Linux(Release)"', plain: true },
+    { label: 'bracketed name', key: 'name', value: '[Experimental]', literal: '"[Experimental]"', plain: true },
+    { label: 'numeric name', key: 'name', value: '0012', literal: '"0012"', plain: true },
+    { label: 'decimal name', key: 'name', value: '3.20', literal: '"3.20"', plain: true },
+    { label: 'boolean-like name', key: 'name', value: 'false', literal: '"false"', plain: true },
+    { label: 'custom platform', key: 'platform', value: 'Linux(X11)', literal: '"Linux(X11)"', plain: true },
+    { label: 'bracketed path', key: 'export_path', value: '[Dev]', literal: '"[Dev]"', plain: true },
+    { label: 'spaced label', key: 'name', value: '  [Dev]  ', literal: '"  [Dev]  "', plain: true },
+    { label: 'prequoted escapes', key: 'name', value: String.raw`"QA \"Beta\""`, literal: String.raw`"QA \"Beta\""`, plain: false },
+    { label: 'raw integer', key: 'script_export_mode', value: '2', literal: '2', plain: false },
     { label: 'raw boolean', key: 'runnable', value: 'true', literal: 'true', plain: false },
   ])('preserves export preset value: $label', async ({ key, value, literal, plain }) => {
     const { registry } = setup(ws, 'danger');

@@ -57,6 +57,7 @@ export function normalizeChildContent(content: unknown): ToolContentBlock[] {
         ...(typeof item.name === 'string' ? { name: item.name } : {}),
         ...(typeof item.title === 'string' ? { title: item.title } : {}),
         ...(typeof item.description === 'string' ? { description: item.description } : {}),
+        ...(typeof item.size === 'number' && Number.isSafeInteger(item.size) && item.size >= 0 ? { size: item.size } : {}),
         ...(typeof item.mimeType === 'string' ? { mimeType: item.mimeType } : {}),
       });
     }

@@ -44,6 +44,14 @@ Every requested check always appears in the report with one authoritative
 Backward-compatible `passed` and `skipped` booleans remain in applicable result
 objects, but `status` is authoritative.
 
+A successful `test` command is not proof that tests ran. For a complete, short
+`npm run test` transcript that shows `node --test` (optionally with
+`--test-reporter=tap`), an empty TAP 13 plan, all-zero counts and no stderr,
+the check's persisted `reason` warns that Node reported zero tests. This
+advisory does not change `status`, `passed`, `overall` or the exit code. Other
+reporters, wrappers, mixed or truncated output may produce no advisory. Its
+absence is not evidence of test coverage.
+
 Run-level `overall` is one of:
 
 - `passed` — every requested check passed;

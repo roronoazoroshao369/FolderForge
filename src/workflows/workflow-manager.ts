@@ -251,33 +251,63 @@ function getPath(value: unknown, path: string): unknown {
   return current;
 }
 
-function sanitizeJson(value: unknown, redact: (text: string) => string): {
+// A bounded prefix of the redacted JSON, allowing for its second layer of
+// escaping as a preview string. Iterate by code point, never UTF-16 offsets.
+function jsonPreview(text: string, remaining: number): string {
+  let end = 0;
+  for (const point of text) {
+    remaining -= Buffer.byteLength(JSON.stringify(point)) - 2;
+    if (remaining < 0) break;
+    end += point.length;
+  }
+  return text.slice(0, end);
+}
+
+function isBrowserCapture(tool?: string): boolean {
+  return tool === 'browser_screenshot' || tool === 'browser_visual_compare';
+}
+
+function sanitizeJson(result: ToolResult, redact: (text: string) => string, tool?: string): {
   value: unknown;
   truncated: boolean;
 } {
-  if (value === undefined) return { value: undefined, truncated: false };
+  if (result.data === undefined) return { value: undefined, truncated: false };
   let text: string;
   try {
-    text = JSON.stringify(value);
+    text = JSON.stringify(result.data);
   } catch {
     return { value: '[unserializable]', truncated: true };
   }
   const redacted = redact(text);
-  if (Buffer.byteLength(redacted) <= MAX_EVIDENCE_BYTES) {
+  const originalBytes = Buffer.byteLength(redacted);
+  if (originalBytes <= MAX_EVIDENCE_BYTES) {
     try {
       return { value: JSON.parse(redacted), truncated: false };
     } catch {
-      return { value: redacted, truncated: false };
+      if (Buffer.byteLength(JSON.stringify(redacted)) <= MAX_EVIDENCE_BYTES) {
+        return { value: redacted, truncated: false };
+      }
     }
   }
-  return {
-    value: {
-      truncated: true,
-      originalBytes: Buffer.byteLength(redacted),
-      preview: redacted.slice(0, MAX_EVIDENCE_BYTES),
-    },
-    truncated: true,
-  };
+
+  // These two wrappers remove child artifact claims and supply a stored
+  // capture. Preserve only its content address, never arbitrary child fields.
+  let artifact: { id: string } | undefined;
+  if (result.ok && isBrowserCapture(tool) &&
+      result.content?.some(block => block.kind === 'image')) {
+    try {
+      const stored = JSON.parse(redacted)?.artifact;
+      if (typeof stored?.sha256 === 'string' && /^[a-f0-9]{64}$/.test(stored.sha256) &&
+          stored.id === 'art_' + stored.sha256) {
+        artifact = { id: stored.id };
+      }
+    } catch {
+      // Redaction can leave invalid JSON. Never recover unredacted fields.
+    }
+  }
+  const value = { truncated: true, originalBytes, preview: '', ...(artifact ? { artifact } : {}) };
+  value.preview = jsonPreview(redacted, MAX_EVIDENCE_BYTES - Buffer.byteLength(JSON.stringify(value)));
+  return { value, truncated: true };
 }
 
 function contentEvidence(
@@ -314,9 +344,10 @@ function contentEvidence(
 
 export function workflowEvidence(
   result: ToolResult,
-  redact: (text: string) => string
+  redact: (text: string) => string,
+  tool?: string,
 ): WorkflowEvidence {
-  const data = sanitizeJson(result.data, redact);
+  const data = sanitizeJson(result, redact, tool);
   const content = contentEvidence(result.content, redact);
   return {
     ok: result.ok,
@@ -336,7 +367,19 @@ export function resolveWorkflowValue(value: unknown, run: WorkflowRun): unknown 
   if (typeof record.$step === 'string') {
     const step = run.steps.find((item) => item.id === record.$step);
     if (!step?.evidence) throw new Error(`Workflow reference step has no evidence: ${record.$step}`);
-    const selected = getPath(step.evidence, String(record.path ?? 'data'));
+    const path = String(record.path ?? 'data');
+    if (step.evidence.truncated) {
+      // A checkpoint's display-only capture ID must not enter another action
+      // through a nested reference, the whole data object or its envelope.
+      const [root, field] = path.split('.').filter(Boolean);
+      // A visual comparison can put the ID inside the preview string too.
+      const diagnostic = field === 'truncated' || field === 'originalBytes' ||
+        (field === 'preview' && !isBrowserCapture(step.tool));
+      if (root === undefined || (root === 'data' && !diagnostic)) {
+        throw new Error(`Workflow reference data was truncated: ${record.$step}`);
+      }
+    }
+    const selected = getPath(step.evidence, path);
     if (selected === undefined) {
       throw new Error(`Workflow reference not found: ${record.$step}.${String(record.path ?? 'data')}`);
     }

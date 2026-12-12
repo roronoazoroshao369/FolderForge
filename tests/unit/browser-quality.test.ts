@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
 import { PNG } from 'pngjs';
 import {
   A11Y_AUDIT_FUNCTION,
@@ -379,6 +380,183 @@ describe('browser artifact, visual, and accessibility quality tools', () => {
     expect(result.data).not.toHaveProperty('comparison');
     expect(JSON.stringify(toCallToolResult(result)).includes(data)).toBe(false);
     expect(ctx.container.artifacts.stats().count).toBe(0);
+  });
+
+  // Execute the actual fixed producer, rather than handing a pre-built
+  // accessibility report to the parser. Only a small DOM surface is needed.
+  it.each(['SELECT', 'TEXTAREA'])('does not mistake %s content for an accessible name', async (tagName) => {
+    class Element {
+      readonly child: { textContent: string };
+      constructor(readonly id: string, readonly textContent: string, readonly attrs: Record<string, string> = {}) {
+        this.child = { textContent };
+      }
+      tagName = tagName;
+      labels: { textContent: string; nodes: { textContent: string }[]; contains: (node: Element) => boolean }[] = [];
+      getAttribute(key: string) { return this.attrs[key] ?? null; }
+      getBoundingClientRect() { return { width: 80, height: 30 }; }
+      contains(node: unknown) { return node === this || node === this.child; }
+    }
+    const value = new Element('value', 'North');
+    const empty = new Element('empty', '');
+    const wrapped = new Element('wrapped', 'North');
+    const named = new Element('named', 'North', { 'aria-label': 'Region' });
+    const titled = new Element('titled', '', { title: 'Region' });
+    const controls = [value, empty, wrapped, named, titled];
+    const label = { textContent: 'Region', nodes: [{ textContent: 'Region' }], contains: () => false };
+    empty.labels = [label];
+    wrapped.labels = [{ textContent: 'North', nodes: [wrapped.child], contains: () => true }];
+    const document = {
+      title: 'Form', documentElement: { lang: 'en' },
+      getElementById: (id: string) => id === 'region' ? label : null,
+      querySelectorAll: (selector: string) => selector === '*' || selector.includes(tagName.toLowerCase()) ? controls : [],
+      createTreeWalker: (root: typeof label) => {
+        const nodes = [...root.nodes];
+        return { nextNode: () => nodes.shift() ?? null };
+      },
+    };
+    const ctx = context(root, async (_name, args) => {
+      expect(args.function).toBe(A11Y_AUDIT_FUNCTION);
+      const text = runInNewContext(`(${A11Y_AUDIT_FUNCTION})()`, {
+        document, location: { href: 'about:blank' }, Element,
+        HTMLInputElement: class {}, NodeFilter: { SHOW_TEXT: 4 }, CSS: { escape: (id: string) => id },
+        getComputedStyle: () => ({ opacity: '1', display: 'block', visibility: 'visible' }),
+      }, { timeout: 1000 });
+      return { content: [{ type: 'text', text: JSON.stringify(text) }] };
+    });
+
+    const verify = () => tools.get('browser_accessibility_audit')!.handler({}, ctx);
+    expect(await verify()).toMatchObject({ ok: true, data: {
+      summary: { violations: 2, byImpact: { critical: 2 } },
+      violations: [{ rule: 'form-label', selector: '#value' }, { rule: 'form-label', selector: '#wrapped' }],
+    } });
+    value.attrs['aria-labelledby'] = 'region';
+    wrapped.labels = [{ textContent: 'North Region', nodes: [wrapped.child, ...label.nodes], contains: () => true }];
+    expect(await verify()).toMatchObject({ ok: true, data: { summary: { violations: 0 }, violations: [] } });
+  });
+
+  it.each([
+    ['button', 'value'], ['submit', 'value'], ['reset', 'value'], ['image', 'alt'],
+  ])('checks only the native caption for input type=%s, not ordinary form values', async (type, caption) => {
+    class HTMLInputElement {
+      tagName = 'INPUT';
+      textContent = '';
+      constructor(readonly id: string, readonly type: string, readonly attrs: Record<string, string>) {}
+      getAttribute(key: string) { return this.attrs[key] ?? null; }
+      getBoundingClientRect() { return { width: 80, height: 30 }; }
+    }
+    // An image's submitted value is not its alternative text. Likewise alt
+    // is not the caption of a non-image button.
+    const subject = new HTMLInputElement('action', type, type === 'image' ? { value: 'save-id' } : { alt: 'Save' });
+    const fields = ['text', 'password', 'checkbox', 'radio'].map((field) =>
+      new HTMLInputElement(field, field, { value: 'not-a-caption', alt: 'not-an-image' }));
+    const controls = [
+      subject, ...fields, new HTMLInputElement('aria', type, { 'aria-label': 'Save' }),
+      new HTMLInputElement('title', type, { title: 'Save' }),
+    ];
+    const document = {
+      title: 'Form', documentElement: { lang: 'en' },
+      querySelectorAll: (selector: string) => selector === '*' || selector.startsWith('input:') ? controls : [],
+    };
+    const ctx = context(root, async (_name, args) => {
+      expect(args.function).toBe(A11Y_AUDIT_FUNCTION);
+      const text = runInNewContext(`(${A11Y_AUDIT_FUNCTION})()`, {
+        document, location: { href: 'about:blank' }, Element: HTMLInputElement, HTMLInputElement,
+        CSS: { escape: (id: string) => id },
+        getComputedStyle: () => ({ opacity: '1', display: 'block', visibility: 'visible' }),
+      }, { timeout: 1000 });
+      return { content: [{ type: 'text', text: JSON.stringify(text) }] };
+    });
+    const verify = async (expected: HTMLInputElement[]) => {
+      const report = await tools.get('browser_accessibility_audit')!.handler({}, ctx);
+      expect(report).toMatchObject({ ok: true, data: {
+        summary: { violations: expected.length, byImpact: { critical: expected.length } },
+        violations: expected.map(({ id }) => ({ rule: 'form-label', selector: '#' + id })),
+      } });
+      expect(JSON.stringify(report)).not.toContain('not-a-caption');
+    };
+    if (type === 'image') {
+      await verify([subject, ...fields]);
+      subject.attrs.alt = '';
+      await verify([subject, ...fields]);
+    }
+    subject.attrs[caption] = '  ';
+    await verify([subject, ...fields]);
+    subject.attrs[caption] = 'Save changes';
+    await verify(fields);
+  });
+
+  describe('fixed contrast audit on a solid sRGB surface', () => {
+    // Run the actual producer and handler with a single synthetic text node.
+    // No rendered pixels, native browser, or external client are involved.
+    const verify = (style: Record<string, string>, ancestorOpacity = '1') => {
+      class Element {
+        id = 'caption';
+        parentElement = { opacity: ancestorOpacity };
+        childNodes = [{ nodeType: 3, textContent: 'Caption' }];
+        getBoundingClientRect() { return { width: 100, height: 24 }; }
+      }
+      const caption = new Element();
+      const document = {
+        title: 'Contrast', documentElement: { lang: 'en' },
+        querySelectorAll: (selector: string) => selector === '*' || selector === 'body *' ? [caption] : [],
+      };
+      const ctx = context(root, async (_name, args) => {
+        expect(args.function).toBe(A11Y_AUDIT_FUNCTION);
+        const result = runInNewContext(`(${A11Y_AUDIT_FUNCTION})()`, {
+          document, location: { href: 'about:blank' }, Element,
+          Node: { TEXT_NODE: 3 }, CSS: { escape: (id: string) => id },
+          getComputedStyle: (node: unknown) => node === caption.parentElement ? caption.parentElement : ({
+            display: 'block', visibility: 'visible', opacity: '1', fontSize: '16px', fontWeight: '400',
+            backgroundColor: 'rgb(255, 255, 255)', backgroundImage: 'none', ...style,
+          }),
+        }, { timeout: 1000 });
+        return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+      });
+      return tools.get('browser_accessibility_audit')!.handler({}, ctx);
+    };
+
+    it('reports translucent black on white and clears the finding after a sufficient opacity repair', async () => {
+      const color = 'rgba(0, 0, 0, 0.25)';
+      expect(await verify({ color, webkitTextFillColor: color, backgroundClip: 'border-box' })).toMatchObject({ ok: true, data: {
+        scanned: { contrastTextNodes: 1 }, summary: { violations: 1, byImpact: { serious: 1 } },
+        violations: [{ rule: 'color-contrast', selector: '#caption', actual: {
+          ratio: 1.83, required: 4.5, foreground: color, background: 'rgb(255, 255, 255)',
+        } }],
+      } });
+      expect(await verify({ color: 'rgba(0, 0, 0, 0.75)' })).toMatchObject({ ok: true, data: {
+        scanned: { contrastTextNodes: 1 }, summary: { violations: 0 }, violations: [],
+      } });
+    });
+
+    it('uses all three surface channels before linearizing and avoids opacity stacks', async () => {
+      const style = { color: 'rgba(240, 180, 120, 0.35)', backgroundColor: 'rgb(20, 30, 40)' };
+      // The composited text is sRGB(97, 82.5, 68), not a mix of linear luminances.
+      expect(await verify(style)).toMatchObject({ ok: true, data: {
+        violations: [{ rule: 'color-contrast', actual: { ratio: 2.26, required: 4.5 } }],
+      } });
+      expect(await verify(style, '0.5')).toMatchObject({ ok: true, data: { violations: [] } });
+    });
+
+    it.each([
+      ['16px', 'rgba(0, 0, 0, 0.53)', 1], ['16px', 'rgba(0, 0, 0, 0.54)', 0],
+      ['24px', 'rgba(0, 0, 0, 0.41)', 1], ['24px', 'rgba(0, 0, 0, 0.42)', 0],
+      ['16px', 'rgb(120, 120, 120)', 1], ['16px', 'rgb(118, 118, 118)', 0],
+    ] as const)('retains the AA threshold for %s and %s', async (fontSize, color, violations) => {
+      expect(await verify({ color, fontSize })).toMatchObject({ ok: true, data: { summary: { violations } } });
+    });
+
+    it.each([
+      { backgroundImage: 'linear-gradient(black, white)' },
+      { backgroundColor: 'rgb(0, 0, 0)', backgroundClip: 'text', color: 'rgba(0, 0, 0, 0)' },
+      { webkitBackgroundClip: 'text', color: 'rgba(0, 0, 0, 0)' },
+      { webkitTextFillColor: 'rgb(0, 0, 0)', color: 'rgba(0, 0, 0, 0)' },
+      { backgroundColor: 'rgba(255, 255, 255, 0.5)' },
+      { opacity: '0.5' },
+    ])('does not extend the translucent check to an unresolved surface: %j', async (style) => {
+      expect(await verify({ color: 'rgba(0, 0, 0, 0.25)', ...style })).toMatchObject({
+        ok: true, data: { violations: [] },
+      });
+    });
   });
 
   it('runs only the fixed accessibility audit and returns parsed structured evidence', async () => {

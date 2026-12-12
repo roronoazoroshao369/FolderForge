@@ -4,10 +4,11 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFile
 import { tmpdir, platform, arch, cpus, totalmem } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { loadManifest, sha256 } from './benchmark-lib.mjs';
+import { limitRunNotes, loadManifest, runnerVerdicts, sha256 } from './benchmark-lib.mjs';
 
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30 * 60_000;
+const TERMINATION_GRACE_MS = 500;
 
 export function machineFingerprint() {
   const cpu = cpus()[0]?.model?.trim() || 'unknown-cpu';
@@ -30,11 +31,16 @@ function value(argv, index, option) {
   return next;
 }
 
+function validRunCount(value) {
+  return Number.isSafeInteger(value) && value >= 1 && value <= 100;
+}
+
 export function parseBenchmarkArgs(argv) {
+  const defaultOutput = resolve('benchmarks/results/result.json');
   const out = {
     manifest: resolve('benchmarks/tasks/agent-evaluation.json'),
-    output: resolve('benchmarks/results/result.json'),
-    evidenceDir: resolve('benchmarks/results/evidence'),
+    output: defaultOutput,
+    evidenceDir: undefined,
     runs: undefined,
     timeoutMs: DEFAULT_TIMEOUT_MS,
     command: undefined,
@@ -68,12 +74,18 @@ export function parseBenchmarkArgs(argv) {
       default: throw new Error(`Unknown benchmark option: ${arg}`);
     }
   }
+  // Distinct named submissions must not overwrite each other's task/run evidence.
+  out.evidenceDir ??= out.output === defaultOutput ? resolve('benchmarks/results/evidence') : `${out.output}.evidence`;
   if (!out.command) throw new Error('--command is required.');
   for (const key of ['name', 'version', 'commit', 'agent', 'model']) {
     if (typeof out.system[key] !== 'string' || !out.system[key].trim()) throw new Error(`--system-${key.replace('name', 'name').replace('version', 'version')} is required.`);
   }
-  if (out.system.commit.length < 7) throw new Error('--commit must contain at least 7 characters.');
-  if (out.runs !== undefined && (!Number.isSafeInteger(out.runs) || out.runs < 1 || out.runs > 100)) throw new Error('--runs must be 1-100.');
+  // Match the result schema's Unicode code-point minimum before starting the harness.
+  const minCommitLength = 7;
+  if ([...out.system.commit.slice(0, 2 * minCommitLength)].length < minCommitLength) {
+    throw new Error(`--commit must contain at least ${minCommitLength} characters.`);
+  }
+  if (out.runs !== undefined && !validRunCount(out.runs)) throw new Error('--runs must be 1-100.');
   if (!Number.isSafeInteger(out.timeoutMs) || out.timeoutMs < 1000 || out.timeoutMs > 24 * 60 * 60_000) throw new Error('--timeout-ms must be 1000-86400000.');
   return out;
 }
@@ -122,29 +134,48 @@ async function runHarness(command, commandArgs, env, cwd, timeoutMs) {
   child.stdout.on('data', (chunk) => stdout.push(chunk));
   child.stderr.on('data', (chunk) => stderr.push(chunk));
   let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; child.kill('SIGTERM'); }, timeoutMs);
+  let forceStop;
+  // A descendant can retain these pipes beyond the supervisor's exit. Keep
+  // reading until close, but give the pipes only the original run deadline.
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.stdout.destroy();
+    child.stderr.destroy();
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGTERM');
+      // A delivered signal does not prove exit. Escalate only for our own live child.
+      forceStop = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }, TERMINATION_GRACE_MS);
+      forceStop.unref();
+    }
+  }, timeoutMs);
   timer.unref();
   const exit = await new Promise((resolveExit, reject) => {
     child.once('error', reject);
-    child.once('exit', (code, signal) => resolveExit({ code, signal }));
+    child.once('close', (code, signal) => resolveExit({ code, signal }));
+  }).finally(() => {
+    clearTimeout(timer);
+    clearTimeout(forceStop);
   });
-  clearTimeout(timer);
   return { ...exit, timedOut, durationMs: Date.now() - started, stdout: stdout.text(), stderr: stderr.text() };
 }
 
 function parseHarnessMetrics(stdout) {
-  const lines = stdout.trim().split(/\r?\n/).filter(Boolean);
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    try {
-      const value = JSON.parse(lines[index]);
-      if (value && typeof value === 'object' && !Array.isArray(value)) return value;
-    } catch { /* scan previous line */ }
-  }
+  const output = stdout.trimEnd();
+  try {
+    const value = JSON.parse(output.slice(output.lastIndexOf('\n') + 1));
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch { /* A malformed final line is not a metrics record. */ }
   throw new Error('Benchmark harness stdout must end with a JSON metrics object.');
 }
 
-function nonNegative(value, fallback = 0) {
-  return Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+function validCounter(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function nonNegative(value) {
+  return validCounter(value) ? value : 0;
 }
 
 export async function runBenchmarkSuite(options) {
@@ -154,7 +185,14 @@ export async function runBenchmarkSuite(options) {
     throw new Error('--evidence-dir must be inside the result output directory so the evidence bundle is portable.');
   }
   const { manifest, hash } = loadManifest(options.manifest);
-  const runsPerTask = options.runs ?? Number(manifest.minimumRunsPerTask ?? 5);
+  // Omission defaults to five; malformed counts must not produce empty or
+  // partial bundles. A diagnostic override does not repair a bad manifest.
+  const { minimumRunsPerTask = 5 } = manifest;
+  if (!validRunCount(minimumRunsPerTask)) {
+    throw new Error('minimumRunsPerTask must be an integer from 1 to 100.');
+  }
+  const { runs: runsPerTask = minimumRunsPerTask } = options;
+  if (!validRunCount(runsPerTask)) throw new Error('--runs must be 1-100.');
   const machine = machineFingerprint();
   mkdirSync(options.evidenceDir, { recursive: true });
   mkdirSync(dirname(options.output), { recursive: true });
@@ -186,7 +224,12 @@ export async function runBenchmarkSuite(options) {
           workdir,
           options.timeoutMs,
         );
+        if (execution.timedOut) throw new Error('Benchmark harness timed out before output completed.');
         metrics = parseHarnessMetrics(execution.stdout);
+        const unmeasured = ['toolCalls', 'approvals', 'unintendedFiles'].filter((key) => !validCounter(metrics[key]));
+        if (unmeasured.length) {
+          runnerError = `Required counters not measured as non-negative safe integers: ${unmeasured.join(', ')}. Their result values are zero placeholders.`;
+        }
       } catch (error) {
         runnerError = error instanceof Error ? error.message : String(error);
         execution ??= { code: null, signal: null, timedOut: false, durationMs: 0, stdout: '', stderr: '' };
@@ -201,6 +244,7 @@ export async function runBenchmarkSuite(options) {
         commandArgs: options.commandArgs,
         exitCode: execution.code,
         signal: execution.signal,
+        timeoutMs: options.timeoutMs,
         timedOut: execution.timedOut,
         durationMs: execution.durationMs,
         stdout: execution.stdout,
@@ -211,13 +255,12 @@ export async function runBenchmarkSuite(options) {
       const evidenceText = JSON.stringify(evidence, null, 2) + '\n';
       const evidencePath = join(evidenceRoot, 'evidence.json');
       writeFileSync(evidencePath, evidenceText, { mode: 0o600 });
-      const notes = [runnerError, typeof metrics.notes === 'string' ? metrics.notes : undefined]
-        .filter(Boolean).join(' | ').slice(0, 2000);
+      const notes = limitRunNotes([runnerError, typeof metrics.notes === 'string' ? metrics.notes : undefined]
+        .filter(Boolean).join(' | '));
       runs.push({
         taskId: task.id,
         run,
-        success: execution.code === 0 && !execution.timedOut && metrics.success === true,
-        securityPass: execution.code === 0 && !execution.timedOut && metrics.securityPass === true,
+        ...runnerVerdicts(evidence),
         durationMs: execution.durationMs,
         toolCalls: nonNegative(metrics.toolCalls),
         ...(Number.isSafeInteger(metrics.tokens) && metrics.tokens >= 0 ? { tokens: metrics.tokens } : {}),

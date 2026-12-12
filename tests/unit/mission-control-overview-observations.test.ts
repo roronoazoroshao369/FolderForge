@@ -104,4 +104,66 @@ describe.skipIf(!installed && !required)('Overview local observations', () => {
     expect(text).toContain('Control plane unavailable');
     expect(text).not.toContain('Set up AI access');
   });
+
+  it('separates active capsule bindings from distinct principal IDs and never presents them as slots', () => {
+    const summary = { authorizedSessions: 10, distinctActiveCapsulePrincipalIdCount: 1 };
+    const { text } = render({ '/mission-control': fresh({
+      summary, isolations: [], authorizedSessions: [{ principalId: 'private-principal' }],
+    }) });
+    expect(text).toContain('Active capsule bindings 10');
+    expect(text).toContain('Distinct principal IDs 1');
+    expect(text).toContain('These counts do not verify independent users or isolated run slots.');
+    expect(text).not.toContain('private-principal');
+    expect(text).toContain('No managed task isolations.');
+  });
+
+  it('keeps observed zero distinct from a missing or invalid count', () => {
+    const summary = { authorizedSessions: 0, distinctActiveCapsulePrincipalIdCount: 0 };
+    const { text } = render({ '/mission-control': fresh({ summary, isolations: [] }) });
+    expect(text).not.toContain('Workspace Capsules');
+    expect(text).toContain('No managed task isolations.');
+    const partial = render({ '/mission-control': fresh({ summary: { authorizedSessions: 0 } }) });
+    expect(partial.text).toContain('Active capsule bindings 0');
+    expect(partial.text).toContain('Distinct principal IDs Unavailable');
+    for (const value of [undefined, -1, 1.5, '1', 2, 0]) {
+      const legacy = { authorizedSessions: 1, distinctActiveCapsulePrincipalIdCount: value };
+      const result = render({ '/mission-control': fresh({ summary: legacy }) });
+      expect(result.text).toContain('Active capsule bindings 1');
+      expect(result.text).toContain('Distinct principal IDs Unavailable');
+    }
+  });
+
+  it('distinguishes a pending or unavailable mission snapshot from an observed empty inventory', () => {
+    for (const snapshot of [loading, failed(), fresh({}), fresh({ isolations: {} })]) {
+      const { text } = render({ '/mission-control': snapshot });
+      expect(text).toContain(snapshot.loading ? 'Loading task isolations' : 'Task isolation status unavailable');
+      expect(text).toContain(snapshot.loading ? 'Active capsule bindings Loading' : 'Active capsule bindings Unavailable');
+      expect(text).not.toContain('No managed task isolations.');
+      expect(text).not.toContain('private transport detail');
+    }
+  });
+
+  it('marks retained observations, including zero, and never shows stale emptiness as current', () => {
+    const summary = { authorizedSessions: 0, distinctActiveCapsulePrincipalIdCount: 0 };
+    const { text } = render({ '/mission-control': failed({ summary, isolations: [] }) });
+    expect(text).toContain('Active capsule bindings 0 Last known');
+    expect(text).toContain('Distinct principal IDs 0 Last known');
+    expect(text).toContain('Task isolation status unavailable');
+    expect(text).not.toContain('No managed task isolations.');
+    expect(text).not.toContain('private transport detail');
+  });
+
+  it('qualifies retained worktree health, preserving the current worktree display and control', () => {
+    const snapshot = { isolations: [{
+      id: 'iso-1', taskId: 'task-1', branch: 'fixture', state: 'active',
+      worktreeRoot: '/fixture', observedHealth: 'present_consistent',
+    }] };
+    const current = render({ '/mission-control': fresh(snapshot) });
+    expect(current.text).toContain('Health: Available');
+    expect(current.text).toContain('Discard…');
+    const stale = render({ '/mission-control': failed(snapshot) });
+    expect(stale.text).toContain('Last known health: Available');
+    expect(stale.text).not.toContain('Health: Available');
+    expect(stale.text).not.toContain('private transport detail');
+  });
 });

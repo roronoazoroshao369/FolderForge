@@ -13,7 +13,7 @@
  * locally installed Chromium/fonts to Linux CI golden images.
  * FF_VISUAL_REQUIRE_BROWSER=1 fails closed when the pinned browser is missing.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
@@ -126,6 +126,18 @@ async function startHarness(withGit = false, auth: { token?: string; requireAuth
   if (!server.listening) await once(server, 'listening');
   const address = server.address() as AddressInfo;
   return { root, server, container, baseUrl: `http://127.0.0.1:${address.port}` };
+}
+
+// Earlier screens make audited reads; the empty Audit golden must not depend on their order or poll timing.
+async function startAuditHarness(): Promise<VisualHarness> {
+  const local = await startHarness();
+  onTestFinished(async () => {
+    local.server.closeAllConnections();
+    await new Promise<void>(resolve => local.server.close(() => resolve()));
+    rmSync(local.root, { recursive: true, force: true });
+  });
+  expect(local.container.audit.recent(1)).toEqual([]);
+  return local;
 }
 
 /** Navigate, stabilize, and capture a full-page screenshot. Security
@@ -258,7 +270,8 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
 
   for (const route of ROUTES) {
     (SNAPSHOTS ? it : it.skip)(`matches the baseline for ${route.name} (desktop)`, { timeout: 30_000 }, async () => {
-      await checkSnapshot(desktop, `${harness.baseUrl}/app${route.path}`, route.name, 'desktop');
+      const target = route.name === 'audit' ? await startAuditHarness() : harness;
+      await checkSnapshot(desktop, `${target.baseUrl}/app${route.path}`, route.name, 'desktop');
     });
     if (MOBILE_ROUTES.has(route.name)) {
       (SNAPSHOTS ? it : it.skip)(`matches the baseline for ${route.name} (mobile)`, { timeout: 30_000 }, async () => {
@@ -266,6 +279,48 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
       });
     }
   }
+
+  it('renders real Audit receipts newest first after a governed read', { timeout: 30_000 }, async () => {
+    const local = await startAuditHarness();
+    const page = await desktop.newPage();
+    let offOrigin = 0;
+    try {
+      await page.route('**/*', route => {
+        if (new URL(route.request().url()).origin === local.baseUrl) return route.continue();
+        offOrigin++;
+        return route.abort();
+      });
+      await page.goto(local.baseUrl + '/app/audit', { waitUntil: 'networkidle' });
+      await page.getByText('0 events', { exact: true }).waitFor({ state: 'visible' });
+      const rows = page.locator('tbody tr');
+      expect(await rows.count()).toBe(0);
+
+      expect((await fetch(local.baseUrl + '/tunnels')).status).toBe(200);
+      const events = local.container.audit.recent(50);
+      expect(events).toMatchObject([
+        { type: 'tool_result', tool: 'tunnel_list', summary: 'ok' },
+        { type: 'tool_call', tool: 'tunnel_list', summary: 'tunnel_list' },
+      ]);
+      const [response] = await Promise.all([
+        page.waitForResponse(local.baseUrl + '/audit?limit=50'),
+        page.reload({ waitUntil: 'networkidle' }),
+      ]);
+      expect(response.status()).toBe(200);
+      expect(await response.json()).toMatchObject({
+        entries: events.map(({ ts, type, summary }) => ({ ts, type, summary })),
+      });
+      await page.getByText('2 events', { exact: true }).waitFor({ state: 'visible' });
+      expect(await rows.count()).toBe(2);
+      for (const [index, event] of events.entries()) {
+        expect(new Date(event.ts).toISOString()).toBe(event.ts);
+        const cells = await rows.nth(index).locator('td').allTextContents();
+        expect(cells.slice(0, 3)).toEqual([event.ts, event.type, event.summary]);
+      }
+      expect(offOrigin).toBe(0);
+    } finally {
+      await page.close();
+    }
+  });
 
   it('redirects the retired Agent Loops route to Fleet without invoking legacy APIs', { timeout: 30_000 }, async () => {
     const page = await desktop.newPage();

@@ -49,6 +49,35 @@ describe('ArtifactStore', () => {
     expect(readFileSync(join(store.root, '.gitignore'), 'utf8')).toContain('!.gitignore');
   });
 
+  it.each(['healthy', 'missing', 'changed tail', 'extra bytes', 'wrong byte count'])(
+    'rechecks a reopened revision before artifact_put reports a duplicate: %s',
+    async condition => {
+      const bytes = Buffer.from('a'.repeat(64 * 1024) + '🎨');
+      const original = new ArtifactStore(root).put(bytes, 'text/plain', { label: 'original', sourceTool: 'editor' });
+      const store = new ArtifactStore(root);
+      const objectPath = join(store.root, 'objects', original.sha256);
+      const metadataPath = join(store.root, 'metadata', original.sha256 + '.json');
+      if (condition === 'missing') rmSync(objectPath);
+      if (condition === 'changed tail') writeFileSync(objectPath, Buffer.concat([bytes.subarray(0, -1), Buffer.of(0)]));
+      if (condition === 'extra bytes') writeFileSync(objectPath, Buffer.concat([bytes, Buffer.of(0)]));
+      if (condition === 'wrong byte count') {
+        writeFileSync(metadataPath, JSON.stringify({ ...original, bytes: bytes.length - 1 }));
+      }
+      const ctx = { projectRoot: root, config: {} as ToolContext['config'], container: { artifacts: store } };
+      const put = artifactTools().find(tool => tool.name === 'artifact_put')!;
+      const get = artifactTools().find(tool => tool.name === 'artifact_get')!;
+      const result = await put.handler({ data: bytes.toString('base64'), mimeType: 'text/plain', label: 'repeat' }, ctx);
+      const retrieved = await get.handler({ id: original.id, includeContent: true }, ctx);
+      if (condition === 'healthy') {
+        expect(result).toMatchObject({ ok: true, data: { artifact: original } });
+        expect(retrieved.content).toEqual([{ kind: 'text', text: bytes.toString('utf8') }]);
+      } else {
+        expect(result.ok).toBe(false);
+        expect(retrieved.ok).toBe(false);
+      }
+    }
+  );
+
   it('looks up artifact_get metadata without reading bytes unless content is requested', async () => {
     const store = new ArtifactStore(root);
     const text = 'Palette notes: use cobalt for the sky.';
@@ -162,6 +191,9 @@ describe('ArtifactStore', () => {
     expect(() => store.put(firstBytes, 'image/png', { requireValidPng: true })).toThrow(/identity mismatch/i);
     expect(() => store.read(first.id)).toThrow(/identity mismatch/i);
     expect(store.read(other.id).data).toEqual(otherBytes);
+    expect.soft(store.list()).toEqual([other]);
+    expect.soft(store.list(1, 1)).toEqual([]);
+    expect.soft(store.stats()).toEqual({ count: 1, bytes: otherBytes.byteLength });
   });
 
   it('deduplicates repeated strictly validated screenshots and preserves readable bytes', () => {
@@ -240,6 +272,39 @@ describe('ArtifactStore', () => {
     expect(store.read(result.diffArtifact!.id).data.byteLength).toBeGreaterThan(0);
   });
 
+  it.each(['binary', 'wrong MIME', 'wrong width', 'wrong height', 'matching PNG'])(
+    'only reports a reusable PNG diff when its original metadata matches: %s',
+    async condition => {
+      const store = new ArtifactStore(root);
+      const baselineId = store.put(png(1, 1, [[0, 0, 0, 255]]), 'image/png').id;
+      const actualId = store.put(png(1, 1, [[0, 0, 255, 255]]), 'image/png').id;
+      const red = png(1, 1, [[255, 0, 0, 255]]);
+      const original = store.put(red, condition === 'binary' ? 'application/octet-stream' : 'image/png', {
+        sourceTool: 'editor',
+      });
+      if (condition.startsWith('wrong')) {
+        if (condition === 'wrong MIME') original.mimeType = 'image/jpeg';
+        if (condition === 'wrong width') original.width = 2;
+        if (condition === 'wrong height') original.height = 2;
+        writeFileSync(join(store.root, 'metadata', original.sha256 + '.json'), JSON.stringify(original));
+      }
+      const ctx = { projectRoot: root, config: {} as ToolContext['config'], container: { artifacts: new ArtifactStore(root) } };
+      const tool = artifactTools().find(entry => entry.name === 'artifact_compare')!;
+      const compare = (storeDiff: boolean) => tool.handler({ baselineId, actualId, storeDiff }, ctx);
+      expect(await compare(false)).toMatchObject({ ok: true, data: { differentPixels: 1 } });
+      const result = await compare(true);
+      if (condition === 'matching PNG') {
+        expect(result).toMatchObject({ ok: true, data: { differentPixels: 1, diffArtifact: original } });
+      } else {
+        expect(result.ok).toBe(false);
+        expect(result.error).toMatch(/metadata.*PNG/i);
+        expect(result.data).toBeUndefined();
+      }
+      expect(store.read(original.id)).toEqual({ data: red, metadata: original });
+      expect(store.stats().count).toBe(3);
+    },
+  );
+
   function compareExports(before: Buffer, after: Buffer) {
     const store = new ArtifactStore(root);
     const baselineId = store.put(before, 'image/png').id;
@@ -254,6 +319,86 @@ describe('ArtifactStore', () => {
     };
     return { compare, store };
   }
+
+  // Pillow 1×1 RGBA exports: all have white default pixels and a tEXt note
+  // containing "acTL". Only the animations have a real acTL chunk and a second frame.
+  const whiteStill = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXRFWHRub3RlAGFjVExV5Hv3AAAADUlEQVR4nGP4////fwAJ+wP9KobjigAAAABJRU5ErkJggg==';
+  const toRed = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXRFWHRub3RlAGFjVExV5Hv3AAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAABAAAAAQAAAAAAAAAAAAEABQAAUSN37QAAAA1JREFUeJxj+P///38ACfsD/SqG44oAAAAaZmNUTAAAAAEAAAABAAAAAQAAAAAAAAAAAAEABQAAylCdOQAAABFmZEFUAAAAAnicY/jPwPAfAAUAAf+alZNkAAAAAElFTkSuQmCC';
+  const toBlue = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXRFWHRub3RlAGFjVExV5Hv3AAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAABAAAAAQAAAAAAAAAAAAEABQAAUSN37QAAAA1JREFUeJxj+P///38ACfsD/SqG44oAAAAaZmNUTAAAAAEAAAABAAAAAQAAAAAAAAAAAAEABQAAylCdOQAAABFmZEFUAAAAAnicY2Bg+P8fAAMCAf/1e6XXAAAAAElFTkSuQmCC';
+
+  it.each([
+    ['both', toRed, toBlue],
+    ['baseline', toRed, whiteStill],
+    ['actual', whiteStill, toBlue],
+  ])('does not report a still-image match for an animated PNG (%s)', async (_side, before, after) => {
+    const store = new ArtifactStore(root);
+    const baseline = store.put(Buffer.from(before, 'base64'), 'image/png');
+    const actual = store.put(Buffer.from(after, 'base64'), 'image/png');
+    const tool = artifactTools().find(entry => entry.name === 'artifact_compare')!;
+    const result = await tool.handler({ baselineId: baseline.id, actualId: actual.id, storeDiff: true, threshold: 5 }, {
+      projectRoot: root, config: {} as ToolContext['config'], container: { artifacts: store },
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/animated PNG/i);
+    expect(result.data).toEqual({ baseline, actual, comparable: false, reason: result.error, threshold: 5 });
+    expect(store.stats().count).toBe(2);
+  });
+
+  it('does not mistake a text note for an animated PNG control chunk', async () => {
+    const { compare } = compareExports(Buffer.from(whiteStill, 'base64'), png(1, 1, [[255, 255, 255, 255]]));
+    expect(await compare()).toMatchObject({ comparable: true, differentPixels: 0, pixels: 1 });
+  });
+
+  // Tiny tRNS PNGs: the keyed pixel retains its color samples even though alpha is zero.
+  // Compare straight channels (like RGBA and indexed input), not composited appearance.
+  const keyedAmber = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAABnRSTlMA9QCwAEEq91eqAAAAD0lEQVR4nGP4usHx////ABAzBOSH5dMyAAAAAElFTkSuQmCC', 'base64');
+  const keyedTeal = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAABnRSTlMAGgC8AJxxC1CpAAAAD0lEQVR4nGOQ2jPn////AAy5BHAzAxmPAAAAAElFTkSuQmCC', 'base64');
+
+  it('compares tRNS truecolor and equivalent RGBA equally and retains the actual color in the opaque overlay', async () => {
+    const explicit = png(2, 1, [[245, 176, 65, 0], [255, 255, 255, 255]]);
+    const { compare, store } = compareExports(explicit, keyedAmber);
+    const result = await compare(0, true);
+    expect(result).toMatchObject({ pixels: 2, differentPixels: 0, meanChannelDelta: 0 });
+    const preview = PNG.sync.read(store.read(result.diffArtifact!.id).data);
+    expect([...preview.data]).toEqual([245, 176, 65, 255, 255, 255, 255, 255]);
+  });
+
+  it('counts a hidden RGB revision in tRNS exports with the same threshold as explicit RGBA', async () => {
+    const { compare } = compareExports(keyedAmber, keyedTeal);
+    const explicit = compareExports(
+      png(2, 1, [[245, 176, 65, 0], [255, 255, 255, 255]]),
+      png(2, 1, [[26, 188, 156, 0], [255, 255, 255, 255]]),
+    );
+    for (const run of [explicit.compare, compare]) {
+      expect(await run(218)).toMatchObject({ pixels: 2, differentPixels: 1, meanChannelDelta: 322 / 8 });
+      expect(await run(219)).toMatchObject({ pixels: 2, differentPixels: 0, meanChannelDelta: 322 / 8 });
+    }
+  });
+
+  it.each([
+    [1, 255, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABAQAAAADcWUInAAAAAnRSTlMAAQGU/a4AAAAKSURBVHicY2gAAACCAIF3zXK2AAAAAElFTkSuQmCC'],
+    [2, 170, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABAgAAAACb+Tj3AAAAAnRSTlMAApidrBQAAAAKSURBVHicY2gAAACCAIF3zXK2AAAAAElFTkSuQmCC'],
+    [4, 170, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABBAAAAAAUuc1XAAAAAnRSTlMACpZGJCYAAAAKSURBVHicY1gAAACiAKHcjbHMAAAAAElFTkSuQmCC'],
+    [8, 170, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAAnRSTlMAqkCQh84AAAALSURBVHicY1jFAAABVwCrHhwlnQAAAABJRU5ErkJggg=='],
+    [16, 170, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABEAAAAACB2fwVAAAAAnRSTlOqqhR4060AAAANSURBVHicY1i1ioEBAASrAVXVQIfEAAAAAElFTkSuQmCC'],
+  ] as const)('matches tRNS %i-bit grayscale with explicit RGBA, including opaque black', async (_depth, gray, encoded) => {
+    const { compare } = compareExports(Buffer.from(encoded, 'base64'), png(2, 1, [[gray, gray, gray, 0], [0, 0, 0, 255]]));
+    expect(await compare()).toMatchObject({ pixels: 2, differentPixels: 0, meanChannelDelta: 0 });
+  });
+
+  it('preserves a one-sample tRNS change at 16 bits', async () => {
+    const original = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABEAIAAADA54+dAAAABnRSTlMu4HUx2sDiL5QkAAAAD0lEQVR4nGPQe1BqeOsAAApWA0/OAH/1AAAAAElFTkSuQmCC', 'base64');
+    const revised = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABEAIAAADA54+dAAAABnRSTlMu4HUy2sDgaSp9AAAAD0lEQVR4nGPQe1BqdOsAAApZA1Af+yByAAAAAElFTkSuQmCC', 'base64');
+    const { compare } = compareExports(original, revised);
+    expect(await compare()).toMatchObject({ differentPixels: 1, meanChannelDelta: 1 / (4 * 257) });
+    expect(await compare(1)).toMatchObject({ differentPixels: 0, meanChannelDelta: 1 / (4 * 257) });
+  });
+
+  it('leaves indexed tRNS transparent, semitransparent and opaque palette entries untouched', async () => {
+    const indexed = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAMAAAAsPuSGAAAACVBMVEX1sEEavJwiOE5WVh9pAAAAA3RSTlMAf/9/005qAAAADElEQVR4nGNgYGQCAAAIAAQ24LCmAAAAAElFTkSuQmCC', 'base64');
+    const explicit = png(3, 1, [[245, 176, 65, 0], [26, 188, 156, 127], [34, 56, 78, 255]]);
+    expect(await compareExports(indexed, explicit).compare()).toMatchObject({ pixels: 3, differentPixels: 0, meanChannelDelta: 0 });
+  });
 
   function rgba16(channels: number[]): Buffer {
     const image = new PNG({ width: 1, height: 1 });

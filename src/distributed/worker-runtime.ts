@@ -108,6 +108,7 @@ async function downloadArtifact(
     throw new Error(`Input artifact download failed: HTTP ${response.status} ${bytes.toString('utf8').slice(0, 500)}`);
   }
   const bytes = await readBounded(response);
+  if (`art_${sha256(bytes)}` !== artifactId) throw new Error('Input artifact integrity mismatch.');
   writeFileSync(destination, bytes, { mode: 0o600 });
 }
 
@@ -244,6 +245,8 @@ export async function runRemoteWorkerOnce(options: RemoteWorkerRuntimeOptions): 
     const artifact = uploaded.artifact as { id?: unknown } | undefined;
     if (!artifact || typeof artifact.id !== 'string') throw new Error('Coordinator did not return an output artifact id.');
 
+    const resultDigest = sha256(resultBytes);
+    if (artifact.id !== 'art_' + resultDigest) throw new Error('Output artifact integrity mismatch.');
     const evidence: DistributedWorkerEvidence = {
       schemaVersion: 1,
       jobId: lease.job.id,
@@ -252,7 +255,7 @@ export async function runRemoteWorkerOnce(options: RemoteWorkerRuntimeOptions): 
       workerId: leaseInfo.workerId,
       tool: lease.job.tool,
       argsDigest: lease.job.argsDigest,
-      resultDigest: sha256(resultBytes),
+      resultDigest,
       resultOk: result.ok,
       ...(result.error ? { resultSummary: options.container.policy.secret.redact(result.error).slice(0, 2_000) } : {}),
       inputArtifacts: lease.job.inputArtifacts,

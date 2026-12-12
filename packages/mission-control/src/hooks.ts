@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './api';
+import { startPolling } from './polling';
 
 /** Poll a governed dashboard endpoint; tracks first-load for skeleton states. */
 export function useApi<T>(path: string, refreshMs = 5000, sensitive = false) {
@@ -8,29 +9,19 @@ export function useApi<T>(path: string, refreshMs = 5000, sensitive = false) {
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
   const reload = useCallback(() => setTick((t) => t + 1), []);
-  useEffect(() => {
-    let alive = true;
-    const load = () => {
-      api<T>(path, sensitive ? { sensitive: true } : undefined)
-        .then((d) => {
-          if (!alive) return;
-          setData(d);
-          setError(null);
-          setLoading(false);
-        })
-        .catch((e: unknown) => {
-          if (!alive) return;
-          setError(e instanceof Error ? e.message : String(e));
-          setLoading(false);
-        });
-    };
-    load();
-    const timer = setInterval(load, refreshMs);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [path, tick, refreshMs, sensitive]);
+  useEffect(() => startPolling(
+    () => api<T>(path, sensitive ? { sensitive: true } : undefined),
+    refreshMs,
+    (d) => {
+      setData(d);
+      setError(null);
+      setLoading(false);
+    },
+    (e) => {
+      setError(e instanceof Error ? e.message : String(e));
+      setLoading(false);
+    },
+  ), [path, tick, refreshMs, sensitive]);
   return { data, error, loading, reload };
 }
 

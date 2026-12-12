@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import type { Server } from 'node:http';
+import { Server } from 'node:http';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -61,6 +61,53 @@ describe('dashboard admin authorization plane', () => {
       }
       await closeServer(harness.server);
       rmSync(harness.root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['/processes', '/mission-control'])('distinguishes requested and observed supervisor exit in %s', async (url) => {
+    const root = mkdtempSync(join(tmpdir(), 'folderforge-dashboard-processes-'));
+    // Exercise the real dashboard request listener without binding a port.
+    const listen = vi.spyOn(Server.prototype, 'listen').mockReturnThis();
+    try {
+      const container = new Container(defaultConfig(root));
+      const server = startDashboard(container, buildRegistry(container), { host: '127.0.0.1', port: 0 });
+      const get = () => new Promise<unknown>((resolve, reject) => {
+        server.emit('request', { method: 'GET', url, headers: {} }, {
+          writeHead(status: number) {
+            if (status !== 200) reject(new Error(`GET ${url}: ${status}`));
+          },
+          end(body: string) { resolve(JSON.parse(body)); },
+        });
+      });
+
+      const base = { pid: 42, cwd: 'fixture', command: 'preview', startedAt: 100, exitCode: null };
+      const rows = [
+        { ...base, sessionId: 'pending', status: 'killed' as const },
+        { ...base, sessionId: 'finished', status: 'exited' as const, exitCode: 0 },
+        { ...base, sessionId: 'active', status: 'running' as const },
+      ];
+      vi.spyOn(container.processes, 'list').mockReturnValue(rows);
+      const observed = new Set(['finished']);
+      vi.spyOn(container.processes, 'hasObservedExit').mockImplementation(id => observed.has(id));
+      for (const terminalObserved of [false, true]) {
+        if (terminalObserved) observed.add('pending');
+        const processes = [
+          { ...rows[0], terminalObserved },
+          { ...rows[1], terminalObserved: true },
+          { ...rows[2], terminalObserved: false },
+        ];
+        const body = await get();
+        if (url === '/processes') expect(body).toEqual({ processes });
+        else expect(body).toMatchObject({
+          // The mission snapshot still applies its existing redaction to keys ending in "code".
+          processes: processes.map(row => ({ ...row, exitCode: '[REDACTED]' })),
+          summary: { managedProcesses: 3, activeProcesses: 1 },
+        });
+      }
+      for (const row of rows) expect(row).not.toHaveProperty('terminalObserved');
+    } finally {
+      listen.mockRestore();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

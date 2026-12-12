@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { credentialPrincipalId, withExecutionContext } from '../../src/core/principal.js';
 import type { ToolPrincipal } from '../../src/core/types.js';
@@ -121,13 +122,26 @@ describe('UA-019 legacy MCP SDK owner-authorized subset fixture', () => {
       expect(result.isError).not.toBe(true);
       expect(JSON.stringify(result)).toContain('SDK fixture data');
     }
-    for (const result of [
-      await nested('file_read', { path: 'README.md' }),
-      await call('search_text', { query: 'SDK fixture', glob: 'README.md' }),
-    ]) {
+    const nestedRead = await nested('file_read', { path: 'README.md' });
+    expect(nestedRead.isError).not.toBe(true);
+    expect(JSON.stringify(nestedRead)).toContain('SDK fixture');
+
+    const searchArgs = { query: 'SDK fixture', glob: 'README.md' };
+    const expectSearchMatch = (raw: unknown, line: number, text: string) => {
+      const result = CallToolResultSchema.parse(raw);
       expect(result.isError).not.toBe(true);
-      expect(JSON.stringify(result)).toContain('SDK fixture');
-    }
+      const first = result.content[0];
+      if (first?.type !== 'text') throw new Error('Expected a text search receipt');
+      expect(JSON.parse(first.text).data).toEqual({
+        count: 1, matches: [{ file: 'README.md', line, text }],
+      });
+    };
+    expectSearchMatch(await call('search_text', searchArgs), 1, 'SDK fixture data');
+    const updated = await call('file_write', { path: 'README.md', content: 'Title\nSDK fixture revised' });
+    expect(updated.isError).not.toBe(true);
+    // The same session and query must receive the new line through the adaptive route.
+    expectSearchMatch(await nested('search_text', searchArgs), 2, 'SDK fixture revised');
+
     const git = await call('git_status');
     expect(git.isError).not.toBe(true);
     expect(git.structuredContent).toMatchObject({ branch: 'main' });

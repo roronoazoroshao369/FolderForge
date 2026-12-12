@@ -1,5 +1,7 @@
 # FolderForge — Universal Agent Task Ledger (UA-001…UA-022)
 
+> **Current checkpoint, 2026-12-12 ICT:** `main@40057a3` includes #320 after #331. The December 11 #319 handoff is historical. Runs 48908423168 (8 jobs) and 48908455609 (7 jobs) did not receive runners or execute steps. See the current checkpoints below and [#327](https://github.com/roronoazoroshao/FolderForge/issues/327) for deferred real acceptance. No gate promoted.
+
 **Decision baseline:** [Goal Map](../docs/strategy/UNIVERSAL_AGENT_GOALMAP_2026-11-15.md) → [Roadmap](../docs/strategy/UNIVERSAL_AGENT_ROADMAP_2026-11-15.md) → [Spec](../docs/superpowers/specs/2026-11-15-universal-agent-work-environment-design.md) → [Plan](../docs/superpowers/plans/2026-11-15-universal-agent-work-environment-implementation.md) → this ledger → [Current context](../docs/continuation/CURRENT_CONTEXT.md).
 **Revision:** 2026-12-11 Asia/Ho_Chi_Minh. **Planning baseline:** `main@b29a9522bae6c882208af416d2f365c943de5562` (#319). UA-001 source baseline merged by #205. Operational C0 remains HOLD and UA-002…UA-022 remain open.
 
@@ -268,3 +270,234 @@ Each task is DONE only when its [execution card in the plan](../docs/superpowers
 ## DX-002 #219 reconciliation — 2026-12-08
 
 The original closed-unmerged [PR #219](https://github.com/roronoazoroshao/FolderForge/pull/219) head `27cc414db8a4c1507610b3153c9c52a80ea8ced4` is deliberately preserved as the second parent in this reconciliation. Its older docs and code are superseded by the current source: #276 integrated allowlisted bounded exit diagnostics and tunnel-only non-consuming log access while preserving the ordinary Fleet stream cursor. This candidate adds upstream-compatible selected-key validation before spawn, staged private key publication with synchronous persistence-failure compensation, and explicit separate local/tunnel log sources. The historical 2026-11-24 tests (89/89) are not current CI evidence. Independent review and focused regressions (156/156 plus real Chromium log-source tests) passed; integrated full suite and exact final-head CI remain required. No cross-file crash-atomicity, real tunnel credential, deployment, C0 promotion or external-client acceptance claim. The old branch is eligible for removal only after its commit is reachable from verified merged main; legitimate managed isolation disposal is separately required.
+
+
+## 2026-12-12 private code checkpoint on `main@40057a3`
+
+Started with owner tracked checkout clean and a clean private `8a36d85`. During verification, GitHub merged #331 and #320 outside this batch; `main` advanced to `40057a3569a43e229a7e23018ad11fb40c8b61a1`, remote only `main`. The exact main Actions run 48908455609 reported seven failures before runner/step execution; no pass and no native acceptance. Prior issue #332 was closed, not evidence CI is restored.
+
+| Slice | Dependency | Verification | State |
+| --- | --- | --- | --- |
+| UA-008-TAIL-CLOSE | Observed supervisor exit and per-call waiter cleanup | `dd5e709a` keeps reading late stdout/stderr until stdio close; waits are still bounded by caller timeout/abort. 29 focused tests and disposable Node handler smoke. | SOURCE TESTED, no managed preview. |
+| UA-008-MCP-STATUS | Existing privileged catalog and process list semantics | `e593ca80` reflects observed exit and emits one change without granting endpoint readiness. 12 scoped tests and disposable Node catalog smoke; existing limits and redaction intact. | SOURCE TESTED; #310 source producer still missing. |
+| UA-016-INPUT-MANIFEST | Existing declared artifacts and job deduplication | `38478178` rejects duplicate job keys with a different normalized artifact set, retains equivalent reordered sets and checks grants unchanged. 17 scoped tests. | SOURCE TESTED; explicit producer/consumer acknowledgement remains missing (#309). |
+| UA-021-BUILD-CONTRACT | Current pinned workflow and Dockerfile | `b26f4082` guards image SHA and controlled pre-engine error label 105. Four local contract/preflight checks, no APT/Docker/Godot. | TEST-ONLY; #296 not qualified. |
+
+Old private `893ae7a` had 362 selected passes and is retained. The merged #320 test covers the previous private package-compatibility guard, so it was not replayed; the new main ledger and workflow were retained byte-for-byte in code checkpoint `88ec7bd02e3c069ed877286d7c049f681198a2a0`. Independent raw audit: exactly 50 old reviewed deltas carried forward after excluding the historical ledger and superseded test. On exact `88ec7bd0`, full canonical build (adapter, SPA, CLI), 352 selected unit/metadata + 4 offline contract/preflight + 23 offline game + 4 offline Golden A + 1 in-memory MCP = **384/384 selected**; lint, docs:check (153 Markdown) and diff-check passed. Full suite, native/real acceptance and hosted CI on this candidate not run. This candidate remains local; no new remote writes, merge, or branch deletion by this batch. Formal progress: **0/22 UA, 0/8 goals**.
+
+
+## 2026-12-12 08:05 ICT · six independent code-review fixes
+
+Local code `48b37e844208436d07883d12e21d0a421fcc9487`, parent batch `3a34e64`, remote basis `40057a3`. Independent raw audit matches all 12 reviewed changes, no workflow/permissions/dependencies changed.
+
+| Slice | Local verification | State |
+| --- | --- | --- |
+| UA-008 UTF-8 output | `44e68ff7`: independent stdout/stderr decoding and safe incomplete-suffix drain; unit regressions and disposable Node smoke. | SOURCE TESTED; not endpoint readiness. |
+| UA-017 final metrics | `50a0c7b2`: wait for pipe close and withhold partial metrics when a post-exit pipe remains open past deadline; real synthetic subprocess tests. Does not guarantee termination of a direct child ignoring SIGTERM. | SOURCE TESTED; no real-user benchmark. |
+| UA-021 main scene | `6b6029fd`: actual metadata registry uses the full effective Godot setting key, with root/nested last assignment winning. | SOURCE TESTED; no native engine run. |
+| UA-013 tunnel status | `3b30916d`: explicitly last known state on failed refresh, preserve fresh state and avoid acting on stale data. | SOURCE TESTED; no live tunnel run. |
+| UA-016 output identity | `0161716d`: reference worker confirms artifact ID from canonical stored result bytes before signing; synthetic worker fixtures. | SOURCE TESTED; not producer/consumer acknowledgement. |
+| UA-009/G3 step evidence | `98f9b340`: 100,000 UTF-8 byte limit on normalized content array and separate bounded error text, not a whole-flow byte cap. | SOURCE TESTED; no real browser/client acceptance. |
+
+Exact code: 371 unit/metadata + 4 offline preflight + 23 offline Godot metadata/game + 4 offline Golden + 1 in-memory SDK = **403/403 selected**; canonical build (adapter, SPA, CLI), lint, docs:check (153 Markdown), diff check passed. The full suite, native browser/Godot, real-user workflow and hosted CI were not run on this candidate. Current repo policy still requires seven exact-SHA jobs and legitimate PR review; manual CI was not triggered. No remote writes, merge, or branch deletion in this batch. Formal progress remains 0/22 UA and 0/8 goals.
+
+
+## 2026-12-12 08:11 ICT · isolated Git main live smoke and code follow-up
+
+**Exact remote main `40057a3` only:** offline lockfile install and canonical build passed. A fresh standalone offline tarball install was blocked by the uncached `object-inspect@1.14.0` tarball; instead the freshly packed FolderForge 3.2.4 was executed with the clean lockfile-installed dependency tree. Official old/new SDKs each started the actual CLI over stdio, discovered 53/27 read-only tools respectively, called `file_read`, returned exact UTF-8 from disposable fixtures, preserved fixture bytes and closed both processes. Main source stdio + metadata suites 7/7. Separate native Godot 4.7.2 headless loaded and instantiated a local fixture scene and exited 0. Not run: graphical preview, external ChatGPT client, real grants/managed gameplay, native screen/input/export, full UA or hosted CI. This is not G1 or G7 acceptance. No global install or owner checkout change.
+
+**Private candidate `3cc467a0913dfb08d121c711c46ae7bfeb38a573`:** independently reviewed `a93ca9dd` (reject changed explicitly supplied replay/capability constraints on duplicate jobs, retain omitted/canonical retries) and `89055fc4` (bound shutdown of the direct benchmark child if it ignores SIGTERM; no descendant signaling). Exact four-path raw union verified. Build, 377 selected unit/metadata + 4 offline preflight + 23 offline game + 4 offline Golden + 1 in-memory SDK = **409/409 selected**; lint, docs:check (153 Markdown) and diff-check passed. These additions are local only, not on main and not live qualification. 0/22 UA and 0/8 goals accepted; #309/#310 contracts, #327 acceptance evidence, and main's seven existing unstarted CI jobs remain outstanding. No manually triggered CI, push, merge, or branch deletion.
+
+
+## 2026-12-12 08:34 ICT · source progress and issue status reconciliation
+
+GitHub #296, #297, #309, #310 and #327 have state `closed`, reason `completed`, since 07:49 ICT. These tracking closures do not establish delivered code or formal acceptance. #309 and #310 have no completion comment or linked closure commit; exact main and existing source still lack an explicit producer-to-consumer artifact acknowledgement and a run-bound app endpoint observation. The #297 partial user-visible read is not a full same-session acceptance receipt. The separate disposable Godot and local MCP runs remain limited evidence.
+
+Two independently audited local source slices on `7095d862baf0587cdb615c1bffe7f211b3802c4b`: `d5fc9e1b` caps benchmark notes at the schema's 2,000 Unicode code points without cutting valid pairs; `e4a9ee8a` adds `terminalObserved` to existing Dashboard process snapshots without changing status, auth, controls, or exposing an app endpoint. Exact six-file raw union verified. Full canonical build and **416/416 selected** (382 unit/metadata, 2 in-memory Dashboard, 4 offline preflight, 23 offline game, 4 offline Golden, 1 in-memory SDK); lint, architecture, docs:check (153) and diff-check passed. Filtered 7 Dashboard, 59 game, 1 Golden, 12 SDK; no hosted CI, native/real acceptance or full suite for this candidate. No new PR, merge, branch cleanup or remote change. 0/22 UA and 0/8 goals formally accepted.
+
+
+## 2026-12-12 08:46 ICT · six goal owners, local reviewed source
+
+Base `0264e21`; reviewed code `3373c18801b63e4d865db0bf79eaeeb9c42dd864` on private work based on GitHub `main@40057a3`. Six Astra 6.3 Ultra Dot owners with independent cross-review. Raw union: 14 paths, no unrelated or workflow changes.
+
+| Goal | Local ready slice and verified evidence | Remaining acceptance |
+| --- | --- | --- |
+| G2 / UA-014 | `9b49575b` reports distinct active capsule principal IDs separately from legacy bindings; synthetic 10 bindings to 1 remains 1 distinct, no auth changes. | Independent identities, real OS isolation and ten qualified slots. |
+| G3 | `85d5c130` retries failed resource notifications without setting the fingerprint prematurely or replacing a re-subscription. | Actual client correlation and same-run visual evidence. |
+| G5 / UA-009 | `0bafb4bb` strictly accepts canonical Playwright accessibility frames and rejects inconsistent/ambiguous reports. Review HOLD fixed. | Actual browser/client failure→repair→rerun acceptance. |
+| G6 / UA-022 | `378466b3` retains both sides of a crossing SVG replacement in the bounded preview. | Actual client revision feedback and delivery, native rendering. |
+| G7 | `e9d5c8a2` reads only root Godot format version, correctly handles a single leading BOM; raw preserved. Six native headless comparisons on inputs without BOM, plus dedicated BOM registry fixtures. | Managed runtime/playtest, screenshot, export and stop. |
+| G8 / UA-017 | `b96b070f` labels pooled results not comparable when task repetition counts differ; rows preserved for descriptive reading. Real CLI synthetic witness. | Comparable measured real-user workload. |
+
+Exact code: 460 unit/metadata/creative + 2 offline Dashboard + 4 offline preflight + 23 offline game + 4 offline Golden + 1 in-memory SDK = **494/494 selected**. One native creative case plus 7 Dashboard, 59 game, 1 Golden and 12 SDK cases not executed. Canonical build (adapter, 1842-module SPA, CLI), lint, architecture check (166 files, 413 edges, 0 cycles/violations), docs check (153 Markdown) and diff check passed. No full suite, live-client/native qualification or hosted CI for this candidate. No PR, remote writes, merge or branch deletion. G1/G4 not assigned in this batch; formal 0/8 goals and 0/22 UA accepted.
+
+
+## 2026-12-12 09:16 ICT · six independent goal slices, local only
+
+Base `f090c7d2`; exact assembled code `b5a9d041ac61d819464d7eb1b142c9eb8a0fc438`. Independent raw Git audit matched all 13 changed paths/blobs/modes from six separate reviewed owners. This source batch is based on `main@40057a3` and does not include CI routing PR #333.
+
+| Goal | Reviewed source slice | Still not accepted |
+| --- | --- | --- |
+| G1 | `76e03548`: match lifecycle timeline evidence to the current verification status; 33 unit checks and 2 disposable compiled receipt round trips. | Real authorized ChatGPT session and correlated discovery/action output. |
+| G2 | `99e7100e`: Overview distinguishes capsule bindings from distinct principals and stale/unknown data, no auth or control changes. | Independent OS-isolated principals, ten real slots, and revoke/capacity proof. |
+| G4 | `b4dcac26`: reject known closed stdin; success follows local stream acknowledgement, post-dispatch uncertainty never auto-retries. | Child consumption and actual external authorized action logs. |
+| G6 | `fd7c9b57`: reject reused PNG diff evidence with inconsistent MIME/geometry; correct bytes and metadata still reusable. | Authorized client preview, revision and correct delivery. |
+| G7 | `dfccfb58`: read TSCN header tokens across whitespace/comments; four disposable headless Godot/adapter comparators matched. | Managed runtime input, viewport image, export and stop. |
+| G8 | `acb424a6`: separate default evidence directories for distinct named result outputs; two synthetic CLI bundles verified 80/80 digests. | Actual comparable real-user workload; not synthetic. |
+
+Exact code passed **538/538 selected** (504 unit/metadata/creative, 2 offline Dashboard, 4 offline preflight, 23 game, 4 offline Golden, 1 in-memory SDK), canonical build (adapter, 1,842-module SPA, CLI), lint, architecture (0 cycles, 0 violations), docs check (153 Markdown), and diff check. Filtered: 1 native creative, 7 Dashboard, 59 game, 1 Golden, 12 SDK. Full suite, real-client/native qualification and hosted CI for this candidate not run. PR #333 current accessory Owner consent check 48917042958 had no runner and no steps; six shared self-hosted checks have not started. No remote writes, merge, branch deletion or CI dispatch in this batch. Formal 0/8 goals, 0/22 UA; G3/G5 not assigned in this batch.
+
+
+## 2026-12-12 09:35 ICT · five goal follow-ups, separate Windows CI diagnosis
+
+Private base `136cc615`, exact code `9bdf8a3b913a429c42015fc938a609ccfa57bbcf` on `main@40057a3`. Independent functional review passed each local slice; raw review matched 11 source/test paths from five disjoint owners. Separate Windows CI diagnosis did not touch product files.
+
+| Goal | Local slice | Boundary |
+| --- | --- | --- |
+| G1 | `0813a69e`: initial connect and later recheck use the same failure-stage mapping; offline CLI with real receipt I/O. | No live ChatGPT session. |
+| G3 | `3caf2bf6`: superseded initial MCP subscriptions cannot reinstall themselves after unsubscribe or replace a newer baseline. | Manager ordering only; no wire-level or real-client proof. |
+| G6 | `4b43f446`: animated PNG returns not comparable from the static preview comparator; true static images with literal chunk-like text stay comparable. | No comparison across animated frames or client delivery. |
+| G7 | `2c5cfb53`: recognize valid `.tscn` tags when the token is followed immediately by a comment; four native headless comparisons. | No managed visual/input/export/stop receipt. |
+| G8 | `c7af50aa`: missing harness timing shows n/a, not a measured 0 ms; valid measured zero preserved, all attempts retained. | Synthetic CLI only, not actual user workload. |
+
+Exact code passed **554/554 selected** (514 units/metadata/creative, 6 selected CLI, 2 offline Dashboard, 4 preflight, 23 offline game, 4 offline Golden and 1 in-memory SDK), build, lint, architecture (0 cycles/violations), docs check (153), and diff check. Filtered 1 native creative, 17 CLI, 7 Dashboard, 59 game, 1 Golden, 12 SDK; full suite, live/native acceptance and hosted CI on this product revision not run.
+
+Separate PR #333 old dispatch `48919198959` at `3cfabf3`: Windows Native Golden A and Node 22 got a runner but Windows PowerShell rejected generated PS1 files before npm. PR head `7b9bf2d` now uses explicit Git Bash defaults, without changing the host execution policy or test steps; 24/24 local CI-contract checks passed. No fresh dispatch on the new head in this batch. Product changes are unpushed and unmerged. Formal 0/8 goals, 0/22 UA.
+
+
+## 2026-12-12 09:48 ICT · four scoped local goals, Windows CI paused separately
+
+Private base `db989c59`; exact code `0c9b807f69d62deb71507018984f44d18f15a7f5`. Four independently reviewed local owners; raw audit matches 11/11 changed paths. G1 `58bef4ef`: doctor keeps normal status persistence separate and uses the saved same-tenant predefined mode when not explicitly overridden, offline receipt fixture. G3 `b1accef2`: workspace/status uses an agent-only denominator; no admin-only churn or per-session grant claim. G7 `c2791a90`: quoted Godot keys / comments before string values; six real disposable Godot headless cases, no managed viewport, input, export or stop. G8 `6edc0b26`: disclose unequal timeout budgets, withhold misleading aggregate latency, and mark legacy unknown. Synthetic CLI only, not a real-user benchmark.
+
+Exact code passed **570/570 selected** (522 unit/metadata/creative, 14 CLI, 2 offline Dashboard, 4 preflight, 23 offline game, 4 offline Golden, 1 in-memory SDK), canonical build, lint, architecture (0 cycles/violations), docs check 153 and diff check. Filtered 1 native creative, 16 CLI, 7 Dashboard, 59 game, 1 Golden, 12 SDK. Not run: full suite, real-client/native acceptance, hosted CI on this source candidate. No product PR, merge or branch cleanup. Formal 0/8 and 0/22.
+
+Separate CI PR #333 head `f613b166` temporarily schedules Linux Node 22/24 and strict visual only (Windows NOT_RUN); local workflow contract 23/23, independent review, not hosted verification. Old run `48919198959` at `3cfabf3` still held Linux jobs at time of source checkpoint; Node 24 had passed. No new dispatch while those jobs were active; an old result is not evidence on the new PR head.
+
+
+## 2026-12-12 10:01 ICT · five local goal slices, separate Linux CI investigation
+
+Private product source `2baa34741eb4ca762d20bb634501b4a1478cac31` on `c1e9ea3b` ledger checkpoint, `main@40057a3`. Independent raw audit matched all 15 product files; no CI or dependency changes in this source batch.
+
+- G1 `40e00a81`: secure/predefined connection hints no longer offer DCR polling or quick-mode repair; manual guidance uses the existing safe action model. No auth or traffic changes.
+- G3 `6e517b31` (after `c8ff1130` and `84ee1508`): bounded Git rename pairs and verified pinned physical worktree root; generic error on Git diagnostics, no raw paths or authority changes. Do not use the earlier rename-only commit independently.
+- G6 `38fd62b3`: contextual edits fail closed on invalid UTF-8 from the same held bytes, avoiding silent damage to unrelated SVG text; intentional overwrite unchanged.
+- G7 `84d8b206`: update effective selected Godot scene rather than a shadowed/foreign setting; ten local headless cases verified, not managed playtest evidence.
+- G8 `2ad498e3`: reject `success`/`securityPass` contradictions against matching SHA-verified inspectable runner records before comparison; opaque or out-of-budget records have bounded trust, no real-user claim.
+
+Exact aggregate: **186/186 selected**, 23 CLI cases filtered, 10 test files; canonical build (adapter, 1,842-module SPA, CLI), lint, architecture, docs (153), diff-check clean. Not the full suite, native/browser, live acceptance or hosted CI for product code. No product PR or merge. Formal 0/8 goals and 0/22 UA. Separate #333 diagnostic exact `0f883c3e` was reviewed and dispatched once in Linux-only run `48922324596`; old visual mismatch affects text but underlying cause is unproved. No baseline, threshold, host changes or Windows rerun.
+
+
+## 2026-12-12 10:34 ICT · eight reviewed local slices and full default suites
+
+Private integration at `3705a5abe39ded32a634ac57f456145093acc3df`, base `930055ce`, ancestor `main@40057a3`. Eight independently reviewed local slices; all 21 file modes and blobs match their reviewed sources. No change to GitHub Actions workflows or dependencies.
+
+| Goal | Scope and evidence | Acceptance still required |
+| --- | --- | --- |
+| G1 / UA-006 | `8c9c9054` + `66e1870b`: doctor timestamps the latest matching OAuth tool attempt in the bounded audit tail, not the check time; ignores incomplete or rollover dates. | A matching attempt does not prove a successful action or result visible in an authenticated client. |
+| G2 / UA-013 | `89842f1a`: Mission Control ignores older poll responses after a newer result or error settles. | Dashboard ordering is not independent principal, OS isolation or ten-slot capacity evidence. |
+| G3 / UA-007 | `edf935d7`: byte-bounded workflow previews keep the stored browser screenshot artifact ID for manual retrieval; truncated data cannot feed downstream steps. In-memory SDK with synthetic capture. | Same-run visible client evidence and state. |
+| G4 / UA-008 | `0d7e2d3c`: an already-cancelled process tail no longer consumes buffered output meant for a later reader. | Authorized live action, audit and cancellation still need a complete run. |
+| G5 / UA-009 | `30544e59`: accessibility checks distinguish select/textarea values from their labels, including nested controls. | Live external-client failure, repair and retest. |
+| G6 / UA-022 | `04828004`: stronger local GIMP test only. Reopen named layers, check editable XCF and PNG bytes through artifact storage, compare 256 of 1,024 changed pixels. | Real client feedback and delivery. |
+| G7 / UA-021 | `9ba461a3`: quote project names and feature strings; share main-scene syntax checks and path normalization with the setter. Five disposable Godot 4.7.2 headless launches verified the expected project title and actual initial scene. | Managed input, viewport, export and stop. |
+| G8 / UA-017 | `9e1974ab`: claimed token counts, including zero, must match the recorded metrics on inspectable, matching, complete v1 runner evidence. Omitted tokens remain optional. | Real-user workloads under comparable conditions; opaque, partial and over-budget records are not semantically certified. |
+
+Local default `npm test -- --maxWorkers=2`, Node 22.22.1, pretest build included, no test-name filters:
+
+- Six-slice predecessor `095063588df55be3b09579ced23668243563ae4a`: 2,926 passed / 61 skipped / 0 failed. This is not the result on the eight-slice revision.
+- Eight-slice revision `3705a5ab`: 2,932 passed / 61 skipped / 0 failed across 282 files (275 passed, 7 skipped). Default skips include strict screenshot baselines, native browser, container runtime, managed Godot SDK and other platform/opt-in checks. No skipped test counts as a pass.
+- Same eight-slice revision: adapter and CLI build, 1,843-module Mission Control build, main and adapter `tsc --noEmit`, lint, architecture (166 files, 413 edges, no violations or cycles), docs (153 Markdown files), and diff check passed. Separate checks, not added to suite totals: Mission Control polling + process streaming 13/13; `FF_NATIVE_GIMP_GOLDEN=1` editable-layer 4/4 (three offline, one native).
+
+Formal status **0/8 goals accepted, 0/22 UA closed**. Source and fixture evidence only. Gating live-client and managed receipts remain outstanding. Product candidate remains local; no GitHub PR, hosted CI, merge or branch cleanup for this batch. Separate runner-routing PR #333 is not product verification.
+
+## 2026-12-12 · G7 / UA-021 packaged Godot inspection (local only)
+
+Fresh offline build of `3705a5abe39ded32a634ac57f456145093acc3df` (795 tracked blobs checked before and after packing). FolderForge 3.2.4 tarball: 1,396,458 bytes, SHA-256 `2b37975e2fbb4f25be4994da701e70b9b9b5435f7d2f39805229957242f54e24`. The extracted CLI used copies of existing lockfile-matched dependencies; this was not a clean install or publication.
+
+- Official MCP SDK 1.32.2 over stdio discovered 231 tools, including 149 game tools. **5/5 reads passed** on one disposable project: `game_get_project_info`, `game_read_project_settings`, `game_read_scene`, `game_get_uid`, `game_list_projects`.
+- **1/1 headless launch** with Godot 4.7.2 independently confirmed the quoted Unicode title, effective scene, root and child reported by MCP. Fixture inputs remained unchanged.
+- Separate negative check: `game_create_project` (CRITICAL) was correctly denied in `safe` mode. No target directory or file was created. This is not a successful project creation receipt.
+
+Export templates were unavailable. No export, managed SDK playtest, input, viewport capture, managed stop or external-client acceptance was run. No change to goal or task acceptance, CI or merge status.
+
+## 2026-12-12 · Local integration and packaged workflow checks
+
+Clean isolated base `e4f52046`, descended from `main@40057a3`. Final code `27128d5ba1ddc48ad6db5a0e7a52f83b7cae56c9`, tree `6ca28b7baa0f8933191370e68424639760f066b7`: 14 reviewed paths, all 803 tracked files checked. Existing lockfile-matched dependencies, not a fresh install.
+
+Local Node 22.22.1, `npm test -- --maxWorkers=2`, including pretest builds:
+
+- Intermediate `41144879`: 2,950 passed, 62 skipped, 0 failed. This is not the final revision.
+- Final `27128d5b`: 2,958 passed, 62 skipped, 0 failed (279 files passed, 7 skipped). Build included the adapter, 1,843-module SPA and CLI. Actual Vite regression 1/1 and asset-copy tests 7/7 are included. Visual default 22/33; all 11 strict snapshots skipped, not passed. Typecheck, lint, architecture (166 files, 413 edges, zero violations or cycles), docs (153) and diff checks passed.
+
+The final offline 3.2.4 tarball was 1,300,077 bytes, SHA-256 `26c9ffea358f5c76a29bdf23526f80c47e4946f25629f31897ae01210b52e70e`. All 398 files matched the separate local suite checkout’s outputs and sources. The following checks are not additional default-suite passes. Dependencies follow the UA table above.
+
+| Goal / task | Evidence and boundary |
+| --- | --- |
+| G1 / UA-006 | Disposable `readonly` stdio smoke: 53 tools listed, Unicode read and missing worktree status verified. Onboarding initialized, diagnosed and wrote temporary Cursor configuration; no live customer session. |
+| G2 / UA-003 | `36c59540`: distinct Observe principals and roots sharing one registry. Six successful reads in total, plus two denials after revoking A. B saw changed text through its existing legacy session and a stateless modern call. Sequential, not OS isolation or concurrent slots. |
+| G3 support / UA-013 | In the isolated Git archive, a repeat build during npm 9.2.0 pack scanned prior Vite output. `8b650106` removed stale entry names; `c88ced18` + `88f99e56` excluded generated output from Tailwind. Both final builds produced the same JS/CSS pair. No cross-host pixel claim or change to CI thresholds. |
+| G4 / UA-008 | SDK 1.32.2 → packaged CLI over `safe` stdio: cancelling a 12 s tail rejected the client request; the server logged completion at 125 ms. Child remained live until release, exited 0; final 14 characters read once, then empty. A pre-aborted SDK call never reached the server. Not managed cancellation proof. |
+| G5 / UA-009 | `b18fb81e` + `1a12cb58`: composited translucent text on solid sRGB backgrounds, excluded text clipping and conflicting fill. Synthetic DOM, not external repair or WCAG certification. |
+| G6 / UA-022 | GIMP 3.2.2 reopened both XCFs. Default `vibe` omitted artifact tools. A separate `safe` artifact-group stdio session completed four puts, four gets and one comparison: 1,024 RGBA pixels verified per PNG, 256 changed. XCF digests and local bytes matched; `inline: false`, not source delivery. No client feedback. |
+| G7 / UA-021 | `6dfad5b2`: standalone harness 1/1 (network-isolated native children), Blender 4.3.2 → Godot 4.7.2 headless, eight positions matched at 24 fps. Revised peak 2 vs 1.911111 in default and 30 fps controls. Not same-host Vitest native execution, managed input, viewport or export. |
+| G8 / UA-017 | After `7cb2985f`, final package: 43/43 required package entries, 10 explicit test assets, 16/16 fixture files matched Git. Extracted CLI staged 40/40 inputs (155 file hashes); raw evidence verified. All rows deliberately `success: false`, `securityPass: false`; zero workload evaluations. |
+
+**READY:** local candidate for integration review. **BLOCKED:** authorized client, isolation, managed and workload receipts; required product review and CI remain outstanding. **DONE:** 0/8 goals accepted, 0/22 UA closed. No product PR, hosted CI, merge or branch cleanup for this batch.
+
+## 2026-12-12 · Four reviewed fixes and packaged checks (local only)
+
+Clean isolated base `6ba4704cae767829ffea1418a65edbbc44b6204d` → code `2cf431ab0d22f842c5da8459a737afc936236b3a`, tree `41fe7e430d880ae78018e59c3f6407ba4bc4a738`. All eight changed paths match the reviewed blobs and modes. Existing lockfile-matched dependencies (283 root, 92 SPA); no install or workflow changes.
+
+Linux x64, Node 22.22.1, npm 9.2.0, `npm test -- --maxWorkers=2` on `2cf431ab`: **2,982 passed, 62 skipped, 0 failed** (280 files passed, 7 skipped). Includes the Godot adapter, 1,843-module SPA and CLI pretest builds. The visual suite ran 22/33; 11 strict snapshots were skipped, not passed. The G59 runner regression (1/1) is included. Typecheck, lint, architecture (166 files, 413 edges, no violations or cycles), docs (153) and diff checks passed.
+
+Full-suite log SHA-256 `09ae71e82be3fa8b6f78186473ded731ae45c8948c55fa3dea1ae65a30c085f4`; standalone G59 report SHA-256 `540a2c65e26c1a1fd8b0685bc332c591d57e21ff3c4c5fe6336a0dd167fae359`.
+
+The following are scoped checks, **not additional suite passes**. Dependencies refer to the UA ledger above.
+
+| Goal / task | Evidence and remaining limit |
+| --- | --- |
+| G1 / UA-019 (P0, UA-003; UA-006 for C3) | G59 `c9b2b9e7`: six zero-exit synthetic runs previously all counted as passes. Requiring a matching, complete assertion report gave 1 PASS, 3 SKIP, 2 UNAVAILABLE and runner exit 1. Actual `2cf431ab` G59 run: 6/6 local cases, 72 overlapping tests passed (SDK 1.32.2 and 2.4.0), six separate checks deferred `NOT_RUN`; verdict `NOT_CERTIFIED`. No external-client certification. |
+| G4 / UA-008 (UA-006/007) | **Precursor `27128d5b`, not this final SHA:** official SDK 1.32.2 → packaged 3.2.4 over local `safe` stdio. The owned child acknowledged SIGTERM while `process_list` still showed `killed`, `terminalObserved: false`. After cleanup: observed exit 0, final marker once, then empty. Distinct start/stop operations matched call/result pairs and session events; 27-record unsigned audit chain verified. No managed grant or descendant-exit proof. |
+| G5 / UA-009 (UA-007/008) | `9f85a37a`: four synthetic regressions red → green. Use explicit button, submit and reset captions or image alt, not values of ordinary data inputs. Native browser NOT RUN: WebKit sandbox prerequisite false; stopped before creating a WebView. No external repair loop. |
+| G6 / UA-022 (UA-011) | `c032afae`: preserve raw colors under PNG grayscale/RGB keyed transparency. Independent comparison matrix 29/80 → 80/80. On the final package, `safe` stdio SDK: 9 puts and 8 comparisons. Equivalent encodings: 0 differences; three hidden-RGB revisions: 256/768 pixels each. Native GIMP: 4,608/4,608 pixel samples across six PNGs matched within 1e-4. No visible-change, client feedback or delivery claim. |
+| G7 / UA-021 (UA-012) | `4afab1ed`: export preset names, platforms and paths remain strings. Godot 4.7.2 `ConfigFile` checks 8/16 → 16/16; independent 71/71. No export or managed playtest. |
+| G8 / UA-017 (UA-010/012/016) | Unchanged v1 seeds at `6ba4704c`: `ts-fix-failing-test` discovered 0 tests (`node --test`, exit 0). `python-bounded-refactor` has no duplicated calculation; unittest discovered 0 (exit 5), pytest unavailable. No protocol or seed changes; zero measurements. |
+
+Offline 3.2.4 tarball at `2cf431ab`: 1,300,737 bytes, SHA-256 `367060b4b55b11d596127fe6c6d7633941b34e9664b80f4baf9424a3f2aad0e6`. All 398 regular files matched the separate verification checkout. Not a clean install or publication.
+
+**READY:** reviewed local candidate for integration. **BLOCKED:** outstanding external-client, isolation, managed and workload evidence; required remote review and CI. **DONE:** 0/8 goals accepted, 0/22 UA closed. No remote push, product CI, merge or branch cleanup for this batch.
+
+## 2026-12-12 · Connection windows, Golden A and test discovery (local only)
+
+Base `6db159e5dc1b0f1c7606b4c7f2bb7cb3cea5da3a` (clean worktree at start); code `9095e5442092fa6ae1123e016870a5047ed5f070`, tree `3e7d5fd53e83dcdde7af003ed5f3d14cb6332308`. Six reviewed paths only. Linux x64, Node 22.22.1 with 283 + 92 existing lock-matched dependencies; no clean install. `npm test -- --maxWorkers=2` including adapter, SPA and CLI pretest builds: **3,009 passed, 62 skipped, 0 failed** (281 files passed, 7 skipped). Default SPA: 23 behavior tests, 11 strict images skipped; Golden A: 10 oracle tests, native case skipped. Typecheck, lint, architecture (166 files, 413 runtime edges, no cycles or violations), docs (153) and diff check passed. Suite log SHA-256 `845eab3ce8dbb42fe248bac7f9568b2d6d9934307a6d7ca8d99d1bf3a66bbf3c`.
+
+| Task (dependencies in UA ledger) | Verified scope and limits |
+| --- | --- |
+| G1 / UA-006 (P0, UA-003) | `2633ccba` (includes `cd1308f6`): exclude incomplete, normalized invalid or missing runtime/session bounds when attributing a recent audit attempt. Independent persisted receipt read/refresh/rewrite matrix 26/60 → 60/60; independent compatibility review 252/252 after rejecting the earlier revision’s fallback to `updatedAt` on legacy receipts without a creation boundary. No claim of handshake, client identity or client-visible success. |
+| G5 / UA-009, UA-010 (UA-007/008; UA-010 follows UA-009) | `47f0ff0d`: one complete matching DOM attempt required alongside existing network, log and API assertions. Six stale/missing/ambiguous cases previously passed the oracle. Independent pinned serializer probes: 32 accepted, 416 negatives rejected. Native browser NOT RUN: required child Chromium 1252 missing. |
+| G8 / UA-017 (UA-010/012/016) | `9cc0dbdb`: recognized complete npm+Node zero-test TAP transcripts receive an advisory without changing command status. Independent 15/15 local registry controls. The frozen benchmark seeds and scoring are unchanged; no measured user workload. |
+| G7 / UA-021 (UA-012) | **Base only**: Godot 4.7.2, adapter-generated Linux(Release) preset. A synthetic tile scene with a temporary input probe exported a 7,224-byte data pack (SHA-256 `87e12d6be6e202412ba9e030701bf4ff7d57e6e074afffc5bc66766ea173d8dd`). After removing the source, headless pack-only play moved (1,1) → (5,1) and held on release. Not a standalone executable, Blender handoff, managed session or visual acceptance. |
+
+UA-013 (UA-006/009): product test fixture `6db159e5` restores the empty Audit screenshot contract with a dedicated dashboard. A separate real loopback read verifies 0 → 2 canonical event rows and order. **Prior combined rehearsal** `4c629b35` (tree, not a commit; includes `dc26488e`) used Ubuntu 26.04/Chromium 1248, **not canonical CI**. 23/23 behaviors and 10/11 images; Audit layout restored to 1280×900, but the revised title/hint differ by 3,617 pixels (0.314% > 0.2%). **FAIL**. No baseline or tolerance changes. The revised wording reflects an in-memory recent list polled every 8s. Require approved copy and canonical Ubuntu 24.04/Chromium 1255 review; do not regenerate on the fallback host.
+
+**Integration rehearsal only:** Git tree `c2f568b5adf93cfcadff413371c3d880673b41c9` applies the same six paths to `4c629b35`, retaining the reviewed `checkSnapshot` version of the Audit hunk. 807/807 raw files matched; 21/21 CI/package contract tests and docs (153) passed. No GitHub event or fresh strict visual run on this tree. Offline 3.2.4 tar, 1,294,311 bytes, SHA-256 `04a5cb99a2f6a3f0b0c80b0c9494a7616f7bf4c16668909e285a1135e57f5a6c`: 398/398 files matched the build, 43 required entries, ten permitted test assets. With existing dependencies, SDK 1.32.2 → extracted safe-mode stdio handled 9/9 `project_verify` calls as expected. Dry-run created no runs, the unaltered packaged TS seed found zero tests and warned, a disposable signed-difference mutation failed (17 vs −3), and restoring the implementation passed one real test. Three reports replayed identically after a fresh server start. Neither a clean install nor a benchmark score.
+
+**READY:** reviewed slices available for product PR preparation. **BLOCKED:** canonical Audit image, exact independent PR review and required CI, and the external-client, managed and workload receipts. **DONE:** 0/8 goals accepted and 0/22 UA closed. No publication or product merge.
+
+## 2026-12-12 · Non-Git discovery and benchmark preflight (local only)
+
+Base `9b497fc135f8600cf40d776691f377fcda0c728c` (clean; 805 files) → code `c1dd7857bfcfcbfdaa8f73cb542e6b0ca6c8b3e7`, tree `170de53ad6507d2258722ab64e25bd3d64905a5f`. Four independently reviewed paths; 806 tracked files checked byte-for-byte. Linux x64, Node 22.22.1/npm 9.2.0, existing dependency metadata matched both locks (283 + 92; not a clean install).
+
+- **UA-006/019 (P0, UA-003; UA-006 required for C3).** `7d545ba6`: a valid package without the optional scripts field lost its manager hint. Four failing registry cases → 14/14; independent 1,350-case comparison found only 45 manager hints changed, no new commands. In three disposable non-Git roots with Unicode names, SDK 1.32.2 over read-only stdio compared npm, Yarn and pnpm, missing scripts vs an empty scripts object. Manager agreement across project analysis, workspace health, command discovery and verification planning went from 12/24 to 24/24. A missing test script remained unavailable; no scripts ran. This does not establish installation or client login.
+- **UA-017 (UA-010/012/016).** `3ccf5724`: malformed minimum run counts produced empty or partial benchmark bundles. Require a safe integer 1–100 before creating output or starting a child. Existing default five and valid diagnostic overrides remain. Independent checks: 24 malformed inputs rejected and four controls verified 18 synthetic visits. Frozen v1, scoring and seeds unchanged.
+- **Packaged replay on the code SHA.** `npm pack --offline`: 398 files, 1,301,722 bytes, SHA-256 `b50009d85ebb9275609bdbcb58f83af60785dc741c53a7a62770a9f91b66662e`. Extracted CLI confirmed 24/24 manager fields. Zero minimum with and without an override failed before output or spawn. Frozen staging: 40/40 records, 155 file hashes, zero measured workloads (all verdicts false intentionally).
+
+**Separate evidence (not the code SHA):** isolated `main@40057a35` build and SDK: 23 scoped tools, health, SVG, Unicode read unchanged after denied write, 13-record audit chain. The connector's checkout was 49 commits behind at `b29a952`; both builds identify as 3.2.4. Neither version nor workspace HEAD pins the running service. No pull or restart.
+
+**Exact local checks.** `npm test -- --maxWorkers=2` incl adapter, 1,843-module SPA and CLI builds: **3,034 passed, 62 skipped, 0 failed** (282 files passed, 7 skipped). Manager discovery 14/14, benchmark runner 34/34; 23 SPA behaviors, 11 strict images skipped; 10 Golden A oracles, native case skipped. Suite SHA-256 `788b99e9012b48f01be7b77e3e44e3759ff9da69b7c470121730b270f652ae73`. Typecheck, lint, architecture (166 files, 413 edges, zero cycles or violations), docs (153) and diff checks passed. No CI or replacement for the prior strict Audit failure.
+
+**UA-012 (UA-011), precursor `9095e544`.** Blender 4.3.2 recreated and reopened FF Block / FF Paint, exported and freshly imported GLBs. One local artifact-only SDK session: 14 calls. Independently viewed both 32×32 CPU renders against the returned image-block hashes. Red → green, visible width 10 → 18 pixels, 149/1,024 pixels changed at threshold zero. Editable and GLB bytes were verified locally, not delivered inline.
+
+**Independent Dot feedback (synthetic, same recipe, separate offline session).** After viewing the wide green render, a reviewer requested a tall blue block at the same center and geometry area. Blender reopened the unchanged green source (`f63b946a`), revised a separate copy, preserved the named object, material, UVs and linear animation, then reopened and rendered it and freshly imported the exported GLB. Independently viewed PNGs showed centered 18×10 → 10×18 bounds, center RGB (64,232,64) → (64,64,232), 218/1,024 pixels changed. SHA-256: editable `8b965a3cb4e64e0b179c3fa0f550fcd17ffd7ff1b4e0ca07cec6a4353ab955b6`, GLB `b0fddb9b6bfc2bb753a162be080f3f6f111378d37e3b75a1e19fa88d0ab89c41`, PNG `f5f0f9fcd48a30324d44eaa43d08e57f9f64a4250fea298e4dcd3abbefba095b`. This was not a customer session, viewport capture or client delivery.
+
+**READY:** reviewed local code. **BLOCKED:** independent remote review, applicable CI, canonical Audit screenshot review, actual client, isolated-host, native Golden A, managed playtest and comparable user workload evidence. No sandbox change, public deployment, PR merge or branch deletion. **DONE:** 0/8 goals formally accepted; 0/22 UA tasks closed.

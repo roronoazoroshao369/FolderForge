@@ -4,12 +4,12 @@ import {
   chmodSync,
   closeSync,
   existsSync,
+  fstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
   rmSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -36,6 +36,7 @@ import {
 } from "./auth0-management.js";
 import {
   CHATGPT_LIFECYCLE_STAGES,
+  PREDEFINED_CLIENT_GUIDANCE,
   classifyChatGptError,
   deriveChatGptLifecycle,
   redactSensitiveText,
@@ -1430,6 +1431,11 @@ export function readConnectionReceipt(path: string): ChatGptConnectionReceipt {
     updatedAt: now,
   };
   secretSafeReceipt(value);
+  // A synthesized session may use updatedAt for display, but that is not an
+  // observation boundary. Do not carry old runtime evidence across migration.
+  if (!raw.lifecycle && (raw.createdAt === undefined || raw.createdAt === null)) {
+    delete value.runtimeEvidence;
+  }
   // Both supported receipt versions could persist handshake PASS from a shared
   // audit tool-call attempt. Never adopt it (or a cached traffic snapshot) as
   // live evidence on read; status refresh must re-observe the current runtime.
@@ -2044,6 +2050,18 @@ function hasCurrentRuntimeEvidence(receipt: ChatGptConnectionReceipt): boolean {
   );
 }
 
+function auditEvidenceTime(value: unknown): number {
+  if (typeof value !== "string") return NaN;
+  // The writer uses UTC milliseconds. Accept complete second-precision and
+  // offset timestamps too, but never a defaulted timezone or a rolled date.
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?(?:Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!match) return NaN;
+  const wallClock = `${match[1]}.${(match[2] ?? "").padEnd(3, "0")}Z`;
+  const wallTime = Date.parse(wallClock);
+  if (!Number.isFinite(wallTime) || new Date(wallTime).toISOString() !== wallClock) return NaN;
+  return Date.parse(value);
+}
+
 function authenticatedChatGptActivity(
   receipt: ChatGptConnectionReceipt,
   clientId: string,
@@ -2067,17 +2085,25 @@ function authenticatedChatGptActivity(
   const v2 = auditPath === auditV2Path;
   if (!existsSync(auditPath)) return undefined;
   try {
-    const size = statSync(auditPath).size;
-    const bytesToRead = Math.min(size, 512 * 1024);
-    const buffer = Buffer.alloc(bytesToRead);
     const fd = openSync(auditPath, "r");
+    let lines: string[];
     try {
-      readSync(fd, buffer, 0, bytesToRead, Math.max(0, size - bytesToRead));
+      const size = fstatSync(fd).size;
+      const bytesToRead = Math.min(size, 512 * 1024);
+      const start = size - bytesToRead;
+      // Look behind the window by one byte to distinguish a whole first record from a fragment.
+      const lookbehind = start > 0 ? 1 : 0;
+      const buffer = Buffer.alloc(bytesToRead + lookbehind);
+      if (readSync(fd, buffer, 0, buffer.length, start - lookbehind) !== buffer.length) return undefined;
+      lines = buffer.toString("utf8", lookbehind).split("\n");
+      if (lookbehind && buffer[0] !== 0x0a) lines.shift();
     } finally {
       closeSync(fd);
     }
-    const lines = buffer.toString("utf8").split("\n");
-    for (const line of lines.slice(size > bytesToRead ? 1 : 0)) {
+    // Append order can differ from event time across concurrent writers.
+    const now = Date.now();
+    let latest = since;
+    for (const line of lines) {
       if (!line.trim()) continue;
       try {
         const parsed = JSON.parse(line) as {
@@ -2095,20 +2121,20 @@ function authenticatedChatGptActivity(
         if (
           event?.type === "tool_call" &&
           event.detail?.authMode === "oauth" &&
-          event.detail.oauthClientId === clientId &&
-          Date.parse(event.ts ?? "") > since &&
-          Date.parse(event.ts ?? "") <= Date.now()
+          event.detail.oauthClientId === clientId
         ) {
-          return event.ts;
+          const time = auditEvidenceTime(event.ts);
+          if (time > latest && time <= now) latest = time;
         }
       } catch {
         // Ignore a truncated first line or unrelated malformed historical entry.
       }
     }
+    // Never copy raw text or session identifiers from the audit to diagnostics.
+    return latest > since ? new Date(latest).toISOString() : undefined;
   } catch {
     return undefined;
   }
-  return undefined;
 }
 
 export function refreshChatGptLifecycle(
@@ -2131,24 +2157,27 @@ export function refreshChatGptLifecycle(
     clientId &&
     hasCurrentRuntimeEvidence(receipt)
   ) {
+    // Both window boundaries must be as precise as the event being attributed.
+    // A partial current session cannot inherit an older receipt's creation time.
     const since = Math.max(
-      Date.parse(evidence.startedAt),
-      Date.parse(receipt.lifecycle?.sessionStartedAt ?? receipt.createdAt),
+      auditEvidenceTime(evidence.startedAt),
+      auditEvidenceTime(receipt.lifecycle ? receipt.lifecycle.sessionStartedAt : receipt.createdAt),
     );
-    // Re-observe the bounded audit; do not trust a cached pass in the receipt.
-    observedAt = authenticatedChatGptActivity(receipt, clientId, since);
+    if (Number.isFinite(since)) {
+      observedAt = authenticatedChatGptActivity(receipt, clientId, since);
+    }
   }
   if (evidence && clientId && observedAt) {
-    setLifecycleDiagnostic(
-      receipt,
-      diagnostic(
+    setLifecycleDiagnostic(receipt, {
+      ...diagnostic(
         "mcp.authenticated_activity",
         "CONNECTED",
         "pass",
-        "A matching OAuth-client MCP tool-call attempt was recorded in the project audit after the current recorded runtime began. This is not a verified token-validation or MCP initialize receipt, and does not prove executor identity, policy permission, successful execution, or a client-visible result.",
+        `Latest matching OAuth-client MCP tool-call attempt in the project audit tail after the current recorded runtime began: ${observedAt}. This is not a verified token-validation or MCP initialize receipt, and does not prove executor identity, policy permission, successful execution, or a client-visible result.`,
         false,
       ),
-    );
+      attemptedAt: observedAt,
+    });
   } else {
     if (!serverAlive || !hasCurrentRuntimeEvidence(receipt)) {
       delete receipt.runtimeEvidence;
@@ -2156,6 +2185,7 @@ export function refreshChatGptLifecycle(
   }
   const snapshot = deriveChatGptLifecycle({
     receiptExists: true,
+    registration: receipt.registration,
     serverAlive,
     tunnelRequired: receipt.connectivity.kind === "cloudflared-quick",
     tunnelAlive,
@@ -2249,6 +2279,37 @@ function recordLifecycleFailure(
       code,
     ),
   ];
+}
+
+/** Keep the failed check and its timeline evidence together on both connect and recheck. */
+function recordDcrFailure(
+  receipt: ChatGptConnectionReceipt,
+  error: unknown,
+  repairAction: "repair_auth0" | "run_chatgpt_repair",
+): void {
+  const code =
+    error instanceof ChatGptAuth0Error
+      ? error.code
+      : classifyChatGptError(error instanceof Error ? error.message : String(error));
+  let stage: ChatGptDiagnostic["stage"];
+  switch (code) {
+    case "CALLBACK_MISMATCH":
+      receipt.checks.chatgptClient = "fail";
+      stage = "CHATGPT_CLIENT_DETECTED";
+      break;
+    case "NO_CONNECTIONS_ENABLED":
+      receipt.checks.loginConnections = "fail";
+      stage = "LOGIN_CONNECTIONS_READY";
+      break;
+    case "CLIENT_NOT_AUTHORIZED":
+      receipt.checks.userGrant = "fail";
+      stage = "USER_GRANT_READY";
+      break;
+    default:
+      receipt.checks.authorize = "fail";
+      stage = "AUTHORIZE_READY";
+  }
+  recordLifecycleFailure(receipt, error, "auth0.lifecycle", stage, repairAction);
 }
 
 async function connect(
@@ -2750,26 +2811,7 @@ async function connect(
               );
             }
           } catch (error) {
-            const code =
-              error instanceof ChatGptAuth0Error
-                ? error.code
-                : classifyChatGptError(
-                    error instanceof Error ? error.message : String(error),
-                  );
-            if (code === "NO_CONNECTIONS_ENABLED")
-              receipt.checks.loginConnections = "fail";
-            else if (code === "CLIENT_NOT_AUTHORIZED")
-              receipt.checks.userGrant = "fail";
-            else if (code === "CALLBACK_MISMATCH")
-              receipt.checks.chatgptClient = "fail";
-            else receipt.checks.authorize = "fail";
-            recordLifecycleFailure(
-              receipt,
-              error,
-              "auth0.lifecycle",
-              "AUTHORIZE_READY",
-              "repair_auth0",
-            );
+            recordDcrFailure(receipt, error, "repair_auth0");
             sink.line(
               `✗ ChatGPT OAuth lifecycle needs attention: ${error instanceof Error ? error.message : String(error)}`,
             );
@@ -2940,31 +2982,7 @@ async function verifyManagedDcrLifecycle(
         : "✓ ChatGPT client, login connection, user grant and authorize flow verified",
     );
   } catch (error) {
-    const code =
-      error instanceof ChatGptAuth0Error
-        ? error.code
-        : classifyChatGptError(
-            error instanceof Error ? error.message : String(error),
-          );
-    if (code === "CALLBACK_MISMATCH") receipt.checks.chatgptClient = "fail";
-    else if (code === "NO_CONNECTIONS_ENABLED")
-      receipt.checks.loginConnections = "fail";
-    else if (code === "CLIENT_NOT_AUTHORIZED")
-      receipt.checks.userGrant = "fail";
-    else receipt.checks.authorize = "fail";
-    recordLifecycleFailure(
-      receipt,
-      error,
-      "auth0.lifecycle",
-      code === "CALLBACK_MISMATCH"
-        ? "CHATGPT_CLIENT_DETECTED"
-        : code === "NO_CONNECTIONS_ENABLED"
-          ? "LOGIN_CONNECTIONS_READY"
-          : code === "CLIENT_NOT_AUTHORIZED"
-            ? "USER_GRANT_READY"
-            : "AUTHORIZE_READY",
-      repairMode ? "repair_auth0" : "run_chatgpt_repair",
-    );
+    recordDcrFailure(receipt, error, repairMode ? "repair_auth0" : "run_chatgpt_repair");
     sink.line(
       `✗ Auth0 lifecycle verification failed: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -3101,7 +3119,9 @@ async function status(
 
   receipt.updatedAt = new Date().toISOString();
   refreshChatGptLifecycle(receipt, serverAlive, tunnelAlive);
-  writeConnectionReceipt(paths.receipt, receipt);
+  // Doctor reports the current diagnosis but must not replace the saved receipt.
+  if (options.action === "doctor") secretSafeReceipt(receipt);
+  else writeConnectionReceipt(paths.receipt, receipt);
   return receipt;
 }
 
@@ -3113,14 +3133,17 @@ async function doctor(
   sink.line(`✓ Auth0 CLI detected (${auth0Version})`);
   const tenant = await activeAuth0Tenant(options.tenant);
   sink.line(`✓ Active Auth0 tenant detected (${tenant})`);
-  const discovery = await discoverAuth0(
-    tenant,
-    options.mode === "secure" ? "predefined" : "dcr",
-  );
+  const existing = existingReceipt(options.projectRoot);
+  const savedPredefined =
+    existing?.tenant === tenant &&
+    existing.mode === "secure" &&
+    existing.registration === "predefined";
+  const predefined =
+    options.mode === "secure" || (options.mode === undefined && savedPredefined);
+  const discovery = await discoverAuth0(tenant, predefined ? "predefined" : "dcr");
   sink.line("✓ Auth0 discovery, issuer and PKCE S256 verified");
   await verifyJwks(discovery);
   sink.line("✓ Auth0 JWKS verified");
-  const existing = existingReceipt(options.projectRoot);
   if (!existing) {
     sink.line("• No connection receipt exists yet");
     return undefined;
@@ -3622,7 +3645,12 @@ function finalHumanOutput(receipt: ChatGptConnectionReceipt): string[] {
     "Status:",
     statusLabels[receipt.status],
   ];
-  if (receipt.status === "waiting") {
+  if (
+    receipt.status === "action_required" ||
+    (receipt.status === "waiting" && receipt.registration === "predefined")
+  ) {
+    lines.push("", PREDEFINED_CLIENT_GUIDANCE);
+  } else if (receipt.status === "waiting") {
     lines.push(
       "",
       "ChatGPT:",
@@ -3636,6 +3664,10 @@ function finalHumanOutput(receipt: ChatGptConnectionReceipt): string[] {
       "",
       "Matching OAuth-client MCP tool-call attempts were observed; successful action and client-visible result are not verified.",
     );
+    const attemptedAt = receipt.lifecycleSnapshot?.diagnostics.find(
+      (item) => item.id === "mcp.authenticated_activity",
+    )?.attemptedAt;
+    if (attemptedAt) lines.push(`Latest matching attempt in the project audit tail: ${attemptedAt}`);
   } else if (receipt.status === "needs_attention") {
     const failed =
       receipt.lifecycleSnapshot?.diagnostics.filter(
@@ -3653,12 +3685,6 @@ function finalHumanOutput(receipt: ChatGptConnectionReceipt): string[] {
       "",
       "Repair:",
       "`folderforge chatgpt repair`",
-    );
-  } else if (receipt.status === "action_required") {
-    lines.push(
-      "",
-      "Predefined-client mode requires an OAuth client configured outside the DCR lifecycle.",
-      "Quick mode (`folderforge connect chatgpt --quick`) provides the one-command ChatGPT flow.",
     );
   }
   if (receipt.warnings.length > 0) {

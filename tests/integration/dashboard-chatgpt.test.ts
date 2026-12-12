@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
-import type { Server } from "node:http";
+import { Server } from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -161,6 +161,43 @@ describe("ChatGPT dashboard lifecycle", () => {
     for (const harness of harnesses.splice(0)) {
       await closeServer(harness.server);
       rmSync(harness.root, { recursive: true, force: true });
+    }
+  });
+
+  it("shows a manual predefined-client check rather than an automatic DCR wait", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ff-dashboard-predefined-"));
+    const listen = vi.spyOn(Server.prototype, "listen").mockReturnThis();
+    try {
+      const saved = createReadyReceipt(root);
+      saved.mode = "secure";
+      saved.registration = "predefined";
+      saved.status = "configured";
+      delete saved.clientId;
+      delete saved.lifecycle;
+      delete saved.runtimeEvidence;
+      Object.assign(saved.checks, {
+        dcr: "not_run", chatgptClient: "not_run", loginConnections: "not_run",
+        userGrant: "not_run", authorize: "pending",
+      });
+      writeConnectionReceipt(join(root, ".folderforge", "chatgpt-connection.json"), saved);
+      const container = new Container(defaultConfig(root));
+      const server = startDashboard(container, buildRegistry(container), { host: "127.0.0.1", port: 0 });
+      expect(server.listening).toBe(false);
+      const body = await new Promise<{ summary: string; actions: Array<{ id: string; mode: string }> }>((resolve, reject) => {
+        server.emit("request", { method: "GET", url: "/chatgpt/status", headers: {} }, {
+          writeHead(status: number) {
+            if (status !== 200) reject(new Error("Unexpected status " + status));
+          },
+          end(text: string) { resolve(JSON.parse(text)); },
+        });
+      });
+      expect.soft(body.summary).toContain("predefined OAuth client");
+      expect.soft(body.actions.map((item) => item.id)).not.toContain("wait_for_dcr_client");
+      expect(body.actions.find((item) => item.id === "review_predefined_client"))
+        .toMatchObject({ mode: "manual" });
+    } finally {
+      listen.mockRestore();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

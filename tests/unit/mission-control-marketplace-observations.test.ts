@@ -26,23 +26,68 @@ const item: MarketplaceEntryView = {
 const fresh = (data: unknown) => ({ data, loading: false, error: null });
 const failed = (data: unknown = null) => ({ data, loading: false, error: 'private test transport detail' });
 
-describe.skipIf(!installed && !required)('Plugins screen marketplace index evidence', () => {
-  let render: (snapshot: { data: unknown; loading: boolean; error: string | null }) => string;
+describe.skipIf(!installed && !required)('Plugins screen inventory and marketplace evidence', () => {
+  type Snapshot = { data: unknown; loading: boolean; error: string | null };
+  let render: (snapshot: Snapshot, inventory?: Snapshot) => string;
   beforeAll(async () => {
     if (!installed) throw new Error('Mission Control dependencies required in ci/compatibility for marketplace index observations.');
     const { createElement } = uiRequire('react');
     const { renderToStaticMarkup } = uiRequire('react-dom/server');
     const { PluginsScreen } = await import('../../packages/mission-control/src/screens/Plugins.js');
-    render = (snapshot) => {
+    render = (snapshot, inventory = fresh({ plugins: [] })) => {
       poll.mockImplementation((route: string) => {
         if (route === '/marketplace') return snapshot;
         expect(route).toBe('/plugins');
-        return fresh({ plugins: [] });
+        return inventory;
       });
       const html = renderToStaticMarkup(createElement(PluginsScreen));
       expect(run).not.toHaveBeenCalled();
       return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
     };
+  });
+
+  const index = fresh({ entries: [] });
+  it('does not report zero installed plugins during the first load', () => {
+    const text = render(index, { data: null, loading: true, error: null });
+    expect(text).toContain('Loading installed plugins');
+    expect(text).not.toMatch(/0 installed|No plugins installed/);
+  });
+
+  it('reports a missing inventory without inventing an empty list and preserves the polling error', () => {
+    expect(render(index, failed())).toContain('private test transport detail');
+    for (const snapshot of [failed(), fresh({}), fresh({ plugins: {} }), fresh({ plugins: [null] })]) {
+      const text = render(index, snapshot);
+      expect(text).toContain('Installed plugin list unavailable');
+      expect(text).not.toMatch(/0 installed|No plugins installed|\bEnable\b|\bDisable\b/);
+    }
+  });
+
+  it('reserves the current empty message for an actual empty inventory', () => {
+    const text = render(index, fresh({ plugins: [] }));
+    expect(text).toContain('0 installed');
+    expect(text).toContain('No plugins installed');
+    expect(text).not.toContain('Last known');
+  });
+
+  it('qualifies a retained empty inventory after refresh fails', () => {
+    const text = render(index, failed({ plugins: [] }));
+    expect(text).toContain('Last known: 0 installed');
+    expect(text).toContain('Last known plugin list was empty');
+    expect(text).not.toContain('No plugins installed');
+  });
+
+  it.each([false, true])('preserves installed rows and controls, qualifying stale=%s', (stale) => {
+    const plugins = [{ id: 'fixture-on', enabled: true, version: '1.2.0' }, { id: 'fixture-off', enabled: false }];
+    const text = render(index, stale ? failed({ plugins }) : fresh({ plugins }));
+    expect(text).toContain('fixture-on 1.2.0 enabled Disable');
+    expect(text).toContain('fixture-off — disabled Enable');
+    expect(text).toContain('2 installed');
+    if (stale) {
+      expect(text).toContain('Last known: 2 installed');
+      expect(text).toContain('Plugin states may have changed.');
+    } else {
+      expect(text).not.toMatch(/Last known|Plugin states may have changed/);
+    }
   });
 
   it('renders a real list response shape with the publisher display name, not a verification or availability claim', () => {

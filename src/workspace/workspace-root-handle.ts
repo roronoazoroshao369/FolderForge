@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import {
   closeSync, constants, fchmodSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statfsSync, statSync, writeFileSync, writeSync, unlinkSync,
   type BigIntStats,
@@ -34,7 +35,7 @@ export interface WorkspaceRootHandle {
   /** Read a lexical relative path through held directory identities. */
   readRelativeLeaf(path: string): Buffer;
   /** Prepare a single-link regular leaf for an identity-bound text edit or exclusive creation. */
-  prepareRelativeLeafEdit(path: string, allowCreation?: boolean): { before: string; commit(after: string, markStarted: () => void): void };
+  prepareRelativeLeafEdit(path: string, allowCreation?: boolean): { before: string; beforeIsUtf8: boolean; commit(after: string, markStarted: () => void): void };
   /** Pin a regular source, including its version, through the final authority check. */
   prepareRegularCopySource(path: string): WorkspaceRegularCopySource;
   /** Pin an existing destination or an absent leaf beneath existing held directories. */
@@ -365,6 +366,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
     let committed = false;
     return {
       before: '',
+      beforeIsUtf8: true,
       commit(after: string, markStarted: () => void): void {
         if (committed) throw new Error('WORKSPACE_ROOT_EDIT_ALREADY_COMMITTED');
         const { stat: rootStat } = verifyCurrent();
@@ -442,9 +444,13 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
     };
     const readFd = openSync(verifiedProcFd(fd, stat), constants.O_RDONLY | constants.O_NONBLOCK);
     let before: string;
+    let beforeIsUtf8: boolean;
     try {
       checkVersion(fstatSync(readFd, { bigint: true }));
-      before = readFileSync(readFd, 'utf8');
+      // Record validity from the same held read; a literal U+FFFD is valid text.
+      const bytes = readFileSync(readFd);
+      beforeIsUtf8 = isUtf8(bytes);
+      before = bytes.toString('utf8');
       checkVersion(fstatSync(readFd, { bigint: true }));
     } finally {
       closeSync(readFd);
@@ -453,6 +459,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
     let committed = false;
     return {
       before,
+      beforeIsUtf8,
       commit(after: string, markStarted: () => void): void {
         if (committed) throw new Error('WORKSPACE_ROOT_EDIT_ALREADY_COMMITTED');
         verifyCurrent();

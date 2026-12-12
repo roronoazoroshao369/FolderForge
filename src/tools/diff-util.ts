@@ -41,10 +41,22 @@ export function simpleDiff(before: string, after: string, label = 'file'): strin
     const firstEdit = lines.findIndex((line, index) => index >= 2 && !line.startsWith('  '));
     let end = limit;
     let preview: string[];
-    const splitsFirstReplacement = firstEdit === limit - 1 &&
-      lines[firstEdit]!.startsWith('- ') && lines[limit]!.startsWith('+ ');
-    if (firstEdit >= limit || splitsFirstReplacement) {
-      const start = firstEdit - 3; // retain context immediately before the edit
+    let start = firstEdit >= limit ? firstEdit - 3 : 2;
+    let firstAdd = firstEdit;
+    while (lines[firstAdd]?.startsWith('- ')) firstAdd++;
+    let editEnd = firstAdd;
+    while (lines[editEnd]?.startsWith('+ ')) editEnd++;
+    if (firstAdd > firstEdit && editEnd > firstAdd && editEnd > limit) {
+      const room = limit - 3; // two headers and the omitted-prefix marker
+      if (editEnd - firstEdit <= room) {
+        // Keep the entire replacement, dropping up to three context lines if needed.
+        start = Math.max(firstEdit - 3, editEnd - room);
+      } else if (firstAdd >= limit) {
+        // Too large to fit: show both sides of the transition, not just a deletion.
+        start = Math.max(firstEdit - 3, firstAdd - Math.floor(room / 2));
+      }
+    }
+    if (start > 2) {
       preview = [...lines.slice(0, 2), `... (${start - 2} earlier lines omitted)`];
       end = Math.min(lines.length, start + limit - preview.length);
       preview.push(...lines.slice(start, end));

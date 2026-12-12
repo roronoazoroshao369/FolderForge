@@ -29,6 +29,10 @@ interface ManagedIsolation {
 
 interface MissionControlSnapshot {
   isolations?: ManagedIsolation[];
+  summary?: {
+    authorizedSessions?: number; // Legacy name: counts active bindings, including sessionless ones.
+    distinctActiveCapsulePrincipalIdCount?: number;
+  };
 }
 
 type Freshness = 'loading' | 'unavailable' | 'current' | 'stale';
@@ -44,6 +48,10 @@ function countValue(count: number, state: Freshness) {
   return <span className="text-sm font-normal text-muted">{state === 'loading' ? 'Loading…' : 'Unavailable'}</span>;
 }
 
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
 export function OverviewScreen() {
   const mission = useApi<MissionControlSnapshot>('/mission-control');
   const discard = useAction();
@@ -53,6 +61,12 @@ export function OverviewScreen() {
   const fleet = useApi<{ instances: FleetInstance[] }>('/fleet');
   const tunnels = useApi<{ tunnels: TunnelRecord[] }>('/tunnels');
   const approvals = useApi<{ pending?: ApprovalRecord[] }>('/approvals');
+  const isolations = mission.data?.isolations;
+  const bindings = mission.data?.summary?.authorizedSessions;
+  const principalIds = mission.data?.summary?.distinctActiveCapsulePrincipalIdCount;
+  const observedBindings = isCount(bindings);
+  const observedIds = observedBindings && isCount(principalIds) &&
+    principalIds <= bindings && (bindings === 0 || principalIds > 0);
   const fleetList = fleet.data?.instances;
   const hasFleet = Array.isArray(fleetList);
   const instances = hasFleet ? fleetList : [];
@@ -117,12 +131,17 @@ export function OverviewScreen() {
       ) : null}
 
       <Card title="Managed task isolations" hint="local worktrees · not GitHub remote branches">
-        <ErrorNote message={mission.error ?? discard.error} />
-        {(mission.data?.isolations ?? []).length === 0 ? (
+        <ErrorNote message={discard.error} />
+        {mission.loading ? (
+          <p className="text-sm text-muted" role="status">Loading task isolations…</p>
+        ) : !Array.isArray(isolations) || (mission.error !== null && isolations.length === 0) ? (
+          <p className="text-sm text-muted" role="status">Task isolation status unavailable.</p>
+        ) : isolations.length === 0 ? (
           <p className="text-sm text-muted">No managed task isolations.</p>
         ) : (
           <div className="grid gap-3">
-            {(mission.data?.isolations ?? []).map((isolation) => {
+            {mission.error !== null && <p className="text-xs text-warn" role="status">Refresh failed. Showing last known worktrees.</p>}
+            {isolations.map((isolation) => {
               const healthy = isolation.observedHealth === 'present_consistent';
               const eligible = healthy && (isolation.state === 'active' || isolation.state === 'rolled_back');
               const healthLabel: Record<string, string> = {
@@ -142,7 +161,9 @@ export function OverviewScreen() {
                     </div>
                     <Code className="break-all">{isolation.branch}</Code>
                     <p className="text-xs text-muted break-all">Worktree: {isolation.worktreeRoot}</p>
-                    <p className={healthy ? 'text-xs text-muted' : 'text-xs text-warn'} role="status">Health: {healthLabel[isolation.observedHealth ?? ''] ?? 'Health unavailable'}</p>
+                    <p className={healthy && mission.error === null ? 'text-xs text-muted' : 'text-xs text-warn'} role="status">
+                      {mission.error === null ? 'Health' : 'Last known health'}: {healthLabel[isolation.observedHealth ?? ''] ?? 'Health unavailable'}
+                    </p>
                     {confirming ? (
                       <p className="text-xs text-danger">
                         Discard permanently removes this local worktree and local task branch,
@@ -227,6 +248,22 @@ export function OverviewScreen() {
           )}
         </Card>
       </div>
+
+      {observedIds && bindings === 0 && mission.error === null ? null : (
+        <Card title="Workspace Capsules">
+          <dl className="grid gap-3 text-sm sm:grid-cols-2">
+            <div>
+              <dt className="text-muted">Active capsule bindings</dt>
+              <dd>{countValue(bindings ?? 0, freshness(mission, observedBindings))}</dd>
+            </div>
+            <div>
+              <dt className="text-muted">Distinct principal IDs</dt>
+              <dd>{countValue(principalIds ?? 0, freshness(mission, observedIds))}</dd>
+            </div>
+          </dl>
+          <p className="mt-2 text-xs text-muted">These counts do not verify independent users or isolated run slots.</p>
+        </Card>
+      )}
     </div>
   );
 }

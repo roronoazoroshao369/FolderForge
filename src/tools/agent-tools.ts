@@ -240,6 +240,20 @@ function commandUnavailable(exitCode: number | null | undefined, stderr: string)
   );
 }
 
+// Advisory only: recognize one complete npm + Node TAP transcript. A line
+// containing '# tests 0' alone can be a nested suite or arbitrary project log.
+function reportsEmptyNodeTap(stdout: string): boolean {
+  if (stdout.length > 1024) return false;
+  const [header, script, ...report] = stdout.trim().split(/\r?\n/);
+  return (
+    /^> \S+ test$/.test(header ?? '') &&
+    (script === '> node --test' || script === '> node --test --test-reporter=tap') &&
+    /^# duration_ms \d+(?:\.\d+)?$/.test(report.pop() ?? '') &&
+    report.join('\n') ===
+      '\nTAP version 13\n1..0\n# tests 0\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0'
+  );
+}
+
 function verificationError(overall: string): string {
   if (overall === 'unavailable') {
     return 'Project verification is unavailable. Inspect the structured results for missing commands or executables.';
@@ -376,6 +390,11 @@ async function executeVerificationRun(
       if (unavailable) result.reason = 'The verification executable or command is unavailable.';
       else if (!success && treeTimeout.timedOut) {
         result.reason = `Verification timed out after ${timeout}ms.`;
+      } else if (
+        success && result.check === 'test' && command === 'npm run test' &&
+        !stderr && (sub.stdout ?? '').length <= maxOutput && reportsEmptyNodeTap(stdout)
+      ) {
+        result.reason = 'Node TAP reported 0 tests. A successful exit does not prove that tests ran.';
       }
     } catch (error) {
       const message = redact(

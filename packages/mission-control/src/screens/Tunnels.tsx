@@ -32,6 +32,8 @@ export function TunnelsScreen() {
   const [cfBusy, setCfBusy] = useState(false);
   const [cfError, setCfError] = useState<string | null>(null);
   const gpt = useApi<OpenAiTunnelStatus>('/openai-tunnel/status');
+  const staleSupervisor = gpt.error !== null && gpt.data?.configured === true;
+  const supervisorState = gpt.data?.running ? 'running' : 'not observed running';
   const [gptTunnelId, setGptTunnelId] = useState('');
   const [gptKeyEnv, setGptKeyEnv] = useState('CONTROL_PLANE_API_KEY');
   const [gptKey, setGptKey] = useState('');
@@ -150,7 +152,7 @@ export function TunnelsScreen() {
     const ok = await action.run('/openai-tunnel/stop');
     if (ok) {
       gpt.reload();
-      toast('success', 'ChatGPT tunnel supervisor stopped');
+      toast('success', 'ChatGPT tunnel supervisor stop requested; process exit unverified.');
     }
   };
 
@@ -242,6 +244,9 @@ export function TunnelsScreen() {
 
       {gpt.data && gpt.data.configured ? (
         <Card title="ChatGPT tunnel" hint="OpenAI Secure MCP Tunnel — no Cloudflare involved">
+          {staleSupervisor ? (
+            <p role="status" className="mt-0 text-sm text-muted">Refresh failed. Showing last known tunnel settings.</p>
+          ) : null}
           <div className="grid gap-2 text-sm">
             <div className="flex flex-wrap items-center gap-x-6 gap-y-1">
               <span className="text-muted">Tunnel</span>
@@ -257,7 +262,7 @@ export function TunnelsScreen() {
                 </>
               ) : null}
               <span className="text-muted">Supervisor</span>
-              <StatePill value={gpt.data.running ? 'running' : 'stopped'} />
+              <StatePill value={staleSupervisor ? `Last known: ${supervisorState}` : supervisorState} />
             </div>
             <p className="text-xs text-muted">
               Starts the OpenAI tunnel supervisor for this control-plane project (loopback MCP server +
@@ -266,11 +271,11 @@ export function TunnelsScreen() {
             </p>
             <div className="flex flex-wrap gap-1.5">
               {gpt.data.running ? (
-                <Button size="sm" variant="danger" disabled={action.busy} busy={action.busy} onClick={() => void stopGpt()}>
+                <Button size="sm" variant="danger" disabled={action.busy || staleSupervisor} busy={action.busy} onClick={() => void stopGpt()}>
                   Stop tunnel
                 </Button>
               ) : (
-                <Button size="sm" variant="primary" disabled={action.busy || !gpt.data.apiKeyPresent} busy={action.busy} onClick={() => void startGpt()}>
+                <Button size="sm" variant="primary" disabled={action.busy || staleSupervisor || !gpt.data.apiKeyPresent} busy={action.busy} onClick={() => void startGpt()}>
                   Start tunnel
                 </Button>
               )}

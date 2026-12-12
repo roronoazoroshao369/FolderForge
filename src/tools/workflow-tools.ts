@@ -216,7 +216,7 @@ async function executeWorkflow(
     }
     const result = await ctx.container.registry.callAgent(step.tool, args, taskControl);
     await assertCurrent();
-    const evidence = workflowEvidence(result, (text) => ctx.container.policy.secret.redact(text));
+    const evidence = workflowEvidence(result, (text) => ctx.container.policy.secret.redact(text), step.tool);
     step.evidence = evidence;
     step.completedAt = Date.now();
 

@@ -1,8 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
+  lstatSync,
   mkdirSync,
+  openSync,
+  readSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -74,6 +80,31 @@ function writeAtomic(path: string, data: Buffer | string): void {
   if (process.platform !== 'win32') chmodSync(path, 0o600);
 }
 
+// Compare only the candidate bytes already hashed by put, in bounded chunks.
+// A metadata hit alone does not prove the original object can be reopened.
+function matchesStoredObject(path: string, data: Buffer): boolean {
+  let fd: number | undefined;
+  try {
+    if (!lstatSync(path).isFile()) return false;
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size !== data.byteLength) return false;
+    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, data.byteLength));
+    let offset = 0;
+    while (offset < data.byteLength) {
+      const length = Math.min(chunk.length, data.byteLength - offset);
+      const count = readSync(fd, chunk, 0, length, offset);
+      if (!count || !chunk.subarray(0, count).equals(data.subarray(offset, offset + count))) return false;
+      offset += count;
+    }
+    return readSync(fd, chunk, 0, 1, offset) === 0;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 function imageDimensions(mimeType: string, data: Buffer): { width?: number; height?: number } {
   if (mimeType !== 'image/png') return {};
   try {
@@ -125,6 +156,36 @@ function strictScreenshotPngDimensions(data: Buffer): { width: number; height: n
     offset = end;
   }
   throw new Error('Invalid screenshot PNG chunk framing.');
+}
+
+// pngjs decodes only the default image. APNG declares its animation before
+// the first IDAT; inspect chunk names, not arbitrary text or compressed bytes.
+function hasAnimationControl(data: Buffer): boolean {
+  let offset = 8; // PNG signature already checked by the decoder
+  while (offset + 12 <= data.length) {
+    const type = data.toString('latin1', offset + 4, offset + 8);
+    if (type === 'acTL') return true;
+    if (type === 'IDAT' || type === 'IEND') break;
+    offset += 12 + data.readUInt32BE(offset);
+  }
+  return false;
+}
+
+// pngjs 7 zeroes all four channels on a grayscale or RGB tRNS match.
+// Its sync decoder retains the original key in transColor (absent from
+// @types/pngjs). Restore the raw samples for parity with RGBA and palette
+// input, where even fully transparent pixels keep their color channels.
+function restoreKeyedSamples(image: PNGWithMetadata & { transColor?: readonly number[] }): void {
+  const { colorType, data, transColor } = image;
+  if ((colorType !== 0 && colorType !== 2) || !transColor) return;
+  const [red, green = red, blue = red] = transColor;
+  if (red === undefined || green === undefined || blue === undefined) return;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] !== 0) continue;
+    data[i] = red;
+    data[i + 1] = green;
+    data[i + 2] = blue;
+  }
 }
 
 // PNG sample depths divide 65535 exactly. Compare in that domain to preserve
@@ -182,7 +243,9 @@ export class ArtifactStore implements ArtifactStorePort<ArtifactMetadata> {
         existing.width !== validatedDimensions.width || existing.height !== validatedDimensions.height)) {
         throw new Error('Existing artifact metadata does not describe the validated screenshot PNG.');
       }
-      if (validatedDimensions) this.read(id);
+      if (existing.bytes !== data.byteLength || !matchesStoredObject(this.objectPath(sha256), data)) {
+        throw new Error(`Artifact integrity mismatch: ${id}`);
+      }
       return existing;
     }
 
@@ -222,8 +285,10 @@ export class ArtifactStore implements ArtifactStorePort<ArtifactMetadata> {
     if (!existsSync(this.metadataDir)) return [];
     return readdirSync(this.metadataDir)
       .filter((name) => /^[a-f0-9]{64}\.json$/.test(name))
-      .map((name) => this.readMetadataFile(join(this.metadataDir, name)))
-      .filter((value): value is ArtifactMetadata => value !== null);
+      .flatMap((name) => {
+        const metadata = this.readMetadataFile(join(this.metadataDir, name));
+        return metadata && name === `${metadata.sha256}.json` ? [metadata] : [];
+      });
   }
 
   metadata(id: string): ArtifactMetadata {
@@ -284,6 +349,15 @@ export class ArtifactStore implements ArtifactStorePort<ArtifactMetadata> {
         reason: `Invalid PNG data: ${String(error)}`,
       };
     }
+    if (hasAnimationControl(baseline.data) || hasAnimationControl(actual.data)) {
+      return {
+        baseline: baseline.metadata,
+        actual: actual.metadata,
+        comparable: false,
+        threshold,
+        reason: 'Animated PNG comparison is unsupported. Export matching frames as static PNGs to compare them.',
+      };
+    }
     if (a.width !== b.width || a.height !== b.height) {
       return {
         baseline: baseline.metadata,
@@ -296,6 +370,8 @@ export class ArtifactStore implements ArtifactStorePort<ArtifactMetadata> {
       };
     }
 
+    restoreKeyedSamples(a);
+    restoreKeyedSamples(b);
     const aScale = sampleScale(a);
     const bScale = sampleScale(b);
     const thresholdUnits = threshold * UNITS_PER_BYTE;
@@ -330,10 +406,15 @@ export class ArtifactStore implements ArtifactStorePort<ArtifactMetadata> {
       threshold,
     };
     if (options.storeDiff) {
-      result.diffArtifact = this.put(PNG.sync.write(diff), 'image/png', {
+      const stored = this.put(PNG.sync.write(diff), 'image/png', {
         sourceTool: 'artifact_compare',
         label: `Diff ${baselineId} vs ${actualId}`,
       });
+      // Deduplication preserves the first writer's metadata, even for generic binary uploads.
+      if (stored.mimeType !== 'image/png' || stored.width !== diff.width || stored.height !== diff.height) {
+        throw new Error('Stored artifact metadata does not describe the generated PNG diff.');
+      }
+      result.diffArtifact = stored;
     }
     return result;
   }
