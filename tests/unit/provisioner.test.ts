@@ -1584,10 +1584,23 @@ describe('FleetManager', () => {
       'OpenAI tunnel supervisor exited unexpectedly: tunnel-client exited unexpectedly with code 1',
     );
 
+    // Explicit --port fails in findFreePort before the MCP child can emit EADDRINUSE.
+    start();
+    output = `private diagnostic\r\n✗ Port ${instance.port} is already in use\r\n`;
+    exitListeners.get('proc_stub_3')?.();
+    const busy = `Port ${instance.port} is already in use by a process this control plane does not manage. Free the port (or assign another) and start the tunnel again.`;
+    expect(fleet.get(instance.id).openAiTunnel?.lastError).toBe(busy);
+    expect(fleet.openAiTunnelLogs(instance.id)).toBe(busy);
+
+    start();
+    output = `✗ Port ${instance.port + 1} is already in use\n`;
+    exitListeners.get('proc_stub_4')?.();
+    expect(fleet.get(instance.id).openAiTunnel?.lastError).toBe('OpenAI tunnel supervisor exited unexpectedly.');
+
     // …and an empty buffer keeps the bare message.
     start();
     output = '';
-    exitListeners.get('proc_stub_3')?.();
+    exitListeners.get('proc_stub_5')?.();
     tunnel = fleet.get(instance.id).openAiTunnel;
     expect(tunnel?.lastError).toBe('OpenAI tunnel supervisor exited unexpectedly.');
   });

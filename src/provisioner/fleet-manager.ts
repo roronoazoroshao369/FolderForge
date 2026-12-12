@@ -293,7 +293,10 @@ export function publicFleetInstance(instance: FleetInstance): FleetInstance {
 
 function tunnelCrashMessage(output: string, port: number): string {
   const busy = `Port ${port} is already in use by a process this control plane does not manage. Free the port (or assign another) and start the tunnel again.`;
-  if (EADDRINUSE_RE.test(output) || output === busy) return busy;
+  // The supervisor checks an explicit --port before spawning the MCP server.
+  const portRefusal = `✗ Port ${port} is already in use`;
+  if (EADDRINUSE_RE.test(output) || output === busy ||
+      output.split('\n').some(line => line.trim() === portRefusal)) return busy;
   const reasons = [
     'control plane API key is malformed',
     'No runtime API key found. Export CONTROL_PLANE_API_KEY or use --api-key-file.',
