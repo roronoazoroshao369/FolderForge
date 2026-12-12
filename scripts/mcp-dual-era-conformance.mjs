@@ -1,18 +1,42 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, resolve } from 'node:path';
+import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const outputOption = process.argv.indexOf('--output');
-if (outputOption < 0 || !process.argv[outputOption + 1] || process.argv.length !== 4) {
+const root = realpathSync(dirname(dirname(fileURLToPath(import.meta.url))));
+const [, , flag, destination] = process.argv;
+if (flag !== '--output' || !destination?.trim() || destination.startsWith('--') || process.argv.length !== 4) {
   process.stderr.write('Usage: node scripts/mcp-dual-era-conformance.mjs --output <file>\n');
   process.exit(2);
 }
-const output = resolve(process.cwd(), process.argv[outputOption + 1]);
+const output = resolve(process.cwd(), destination);
+
+// A source archive nested in someone else's checkout must never inherit its
+// HEAD. A linked worktree is valid; compare canonical roots, not .git layouts.
+function checkout() {
+  const git = (...args) => execFileSync('git', ['--no-optional-locks', ...args], {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000,
+  });
+  try {
+    const top = git('rev-parse', '--show-toplevel').replace(/\r?\n$/, '');
+    if (relative(root, realpathSync(top)) !== '') return;
+    const workingTreeDirty = git('status', '--porcelain', '-z', '--untracked-files=normal').length !== 0;
+    const commit = git('rev-parse', '--verify', 'HEAD^{commit}').trim();
+    if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) return { commit, workingTreeDirty };
+  } catch {
+    // Avoid exporting Git stderr, which may include private paths.
+  }
+}
+
+const before = checkout();
+if (!before) {
+  process.stderr.write('G59 conformance requires its own Git checkout with a committed HEAD.\n');
+  process.exit(1);
+}
+
 const lock = JSON.parse(readFileSync(resolve(root, 'package-lock.json'), 'utf8'));
 const versions = {
   legacySdk: lock.packages['node_modules/@modelcontextprotocol/sdk'].version,
@@ -96,11 +120,18 @@ const deferred = [
   ['modern-outbound-child-client', 'NOT_RUN', 'child adapter remains legacy-only'],
   ['other-platform-client-validation', 'NOT_RUN', `Only local ${process.platform}/Node ${process.version} executed by this script`],
 ].map(([id, status, reason]) => ({ id, status, reason }));
+const after = checkout();
+if (!after || after.commit !== before.commit) {
+  process.stderr.write('G59 checkout changed or became unavailable during the run; no receipt written.\n');
+  process.exit(1);
+}
 const report = {
   format: 'folderforge.g59.conformance.v1',
   generatedAt: new Date().toISOString(),
   source: {
-    commit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
+    commit: before.commit,
+    // Endpoint observations, not continuous monitoring or runtime attestation.
+    workingTreeDirty: before.workingTreeDirty || after.workingTreeDirty,
     os: process.platform,
     architecture: process.arch,
     node: process.version,
