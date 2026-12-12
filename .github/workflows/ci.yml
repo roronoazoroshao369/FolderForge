@@ -51,6 +51,7 @@ jobs:
         run: node node_modules/playwright-core/cli.js install chromium
       - name: Run strict pixel diff and 390px viewport assertions
         env:
+          FF_VISUAL_FONT_DIAGNOSTICS: '1'
           FF_VISUAL_FAILURE_DIR: ${{ runner.temp }}/folderforge-visual-${{ github.run_id }}-${{ github.run_attempt }}
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-ci-chromium
         run: npx vitest run tests/visual/spa-visual.test.ts --reporter=verbose
