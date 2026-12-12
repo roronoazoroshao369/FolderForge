@@ -22,14 +22,13 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
+import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { execFileSync } from 'node:child_process';
 
 import { defaultConfig } from '../../src/runtime/config.js';
@@ -38,6 +37,7 @@ import { startDashboard } from '../../src/dashboard/server.js';
 import { buildRegistry } from '../../src/tools/index.js';
 import { FleetManager } from '../../src/provisioner/fleet-manager.js';
 import { stoppedFleetPorts } from '../fixtures/fleet-ports.js';
+import { resolveChromiumExecutable } from './lib/chromium-executable.js';
 import { diffPngs, MAX_DIFF_RATIO } from './lib/pixel-diff.js';
 import { reportSnapshotFailure } from './lib/sidebar-diagnostics.js';
 
@@ -61,44 +61,14 @@ const ROUTES: ReadonlyArray<{ name: string; path: string }> = [
 /** Responsive spot-checks (the two screens audited at 390px in #17). */
 const MOBILE_ROUTES: ReadonlySet<string> = new Set(['overview', 'fleet']);
 
-/** playwright-core's registry resolves the cached chromium build offline;
- * fall back to the newest cached chromium-* (e.g. when the packaged
- * playwright version and the cached revision drift apart).
- *
- * tests/setup.ts sandboxes $HOME to a temp dir (probe evidence 2026-09-09),
- * so playwright-core's default cache (~/.cache/ms-playwright) points into
- * the void inside vitest. Pin the REAL user cache — resolved from the OS
- * password entry via userInfo(), not $HOME — before any registry call. */
-function resolveChromiumExecutable(): string | undefined {
-  process.env.PLAYWRIGHT_BROWSERS_PATH ??= join(userInfo().homedir, '.cache', 'ms-playwright');
-  const cache = process.env.PLAYWRIGHT_BROWSERS_PATH;
-  try {
-    const p = chromium.executablePath();
-    if (existsSync(p)) return p;
-  } catch {
-    // Registry lookup failed — scan the cache directly.
-  }
-  if (!existsSync(cache)) return undefined;
-  const builds = readdirSync(cache)
-    .filter((d) => /^chromium(?:_headless_shell)?-\d+$/.test(d))
-    .sort((a, b) => Number(b.match(/\d+$/)![0]) - Number(a.match(/\d+$/)![0]));
-  for (const build of builds) {
-    for (const rel of [
-      'chrome-linux/chrome',
-      'chrome-linux64/chrome',
-      'chrome-linux/headless_shell',
-      'chrome-linux64/headless_shell',
-    ]) {
-      const p = join(cache, build, rel);
-      if (existsSync(p)) return p;
-    }
-  }
-  return undefined;
-}
-
-const CHROMIUM = resolveChromiumExecutable();
-if ((process.env.FF_VISUAL_REQUIRE_BROWSER === '1' || SNAPSHOTS) && !CHROMIUM) {
-  throw new Error('VISUAL_BROWSER_REQUIRED: Chromium unavailable. A visual release test must not skip.');
+// The test setup isolates HOME. Playwright reads its cache path on import,
+// so keep an explicit CI path or recover the local cache before loading it.
+const cache = process.env.PLAYWRIGHT_BROWSERS_PATH ??= join(userInfo().homedir, '.cache', 'ms-playwright');
+const { chromium } = await import('playwright-core');
+const requirePinned = process.env.FF_VISUAL_REQUIRE_BROWSER === '1' || SNAPSHOTS;
+const CHROMIUM = resolveChromiumExecutable(cache, () => chromium.executablePath(), requirePinned);
+if (requirePinned && !CHROMIUM) {
+  throw new Error('VISUAL_BROWSER_REQUIRED: Pinned Chromium unavailable. A visual release test must not skip.');
 }
 
 interface VisualHarness {
