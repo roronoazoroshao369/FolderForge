@@ -18,7 +18,7 @@ jobs:
   visual-pixels:
     name: Pinned Chromium visual baseline and responsive layout
     if: github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true
-    runs-on: [self-hosted, linux, x64, folderforge-ci-linux]
+    runs-on: [self-hosted, linux, x64, org-ci-linux]
     timeout-minutes: 20
     env:
       FF_VISUAL_REQUIRE_BROWSER: '1'
@@ -40,12 +40,18 @@ jobs:
           npm run build:adapter-godot
           npm run build:mission-control
           test -s packages/mission-control/dist/index.html
+      - name: Verify Ubuntu 24.04 visual baseline host
+        run: |
+          . /etc/os-release
+          test "$ID" = ubuntu
+          test "$VERSION_ID" = 24.04
       - name: Install lockfile Playwright Chromium without changing host packages
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-ci-chromium
         run: node node_modules/playwright-core/cli.js install chromium
       - name: Run strict pixel diff and 390px viewport assertions
         env:
+          FF_VISUAL_FAILURE_DIR: ${{ runner.temp }}/folderforge-visual-${{ github.run_id }}-${{ github.run_attempt }}
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-ci-chromium
         run: npx vitest run tests/visual/spa-visual.test.ts --reporter=verbose
       - name: Preserve visual failure artifacts
@@ -56,8 +62,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
           path: |
-            /tmp/ff-visual-*.actual.png
-            /tmp/ff-visual-*.diff.png
+            ${{ runner.temp }}/folderforge-visual-${{ github.run_id }}-${{ github.run_attempt }}/ff-visual-*.actual.png
+            ${{ runner.temp }}/folderforge-visual-${{ github.run_id }}-${{ github.run_attempt }}/ff-visual-*.diff.png
 
   # Real package-local browser/MCP SDK acceptance needs an otherwise idle
   # sandbox-capable runner with sufficient genuine screenshot decode memory.
@@ -65,7 +71,7 @@ jobs:
   native-golden:
     name: Native Golden A browser repair and screenshot integrity
     if: github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true
-    runs-on: [self-hosted, windows, x64, folderforge-ci-windows]
+    runs-on: [self-hosted, windows, x64, windows-latest]
     timeout-minutes: 20
     env:
       FF_NATIVE_BROWSER_GOLDEN: '1'
@@ -96,7 +102,7 @@ jobs:
   compatibility:
     name: ${{ matrix.os }} / Node ${{ matrix.node }}
     if: github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && fromJSON('["self-hosted","linux","x64","folderforge-ci-linux"]') || fromJSON('["self-hosted","windows","x64","folderforge-ci-windows"]') }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && fromJSON('["self-hosted","linux","x64","org-ci-linux"]') || fromJSON('["self-hosted","windows","x64","windows-latest"]') }}
     timeout-minutes: 35
     strategy:
       fail-fast: false

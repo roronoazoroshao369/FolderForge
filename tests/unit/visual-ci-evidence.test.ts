@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 
-interface Step { name?: string; if?: string; uses?: string; run?: string; with?: Record<string, string | number> }
+interface Step { name?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, string | number> }
 
 describe('visual CI failure evidence', () => {
   it('retains only visual diagnostic PNGs when the strict pixel gate fails', () => {
@@ -15,7 +15,14 @@ describe('visual CI failure evidence', () => {
     expect(upload).toBeDefined();
     expect(upload?.if).toBe('failure()');
     expect(upload?.uses).toMatch(/^actions\/upload-artifact@[a-f0-9]{40}$/);
-    expect(upload?.with?.path).toBe('/tmp/ff-visual-*.actual.png\n/tmp/ff-visual-*.diff.png\n');
+    const directory = "${{ runner.temp }}/folderforge-visual-${{ github.run_id }}-${{ github.run_attempt }}";
+    expect(steps[gate].env?.FF_VISUAL_FAILURE_DIR).toBe(directory);
+    expect(upload?.with?.path).toBe(directory + '/ff-visual-*.actual.png\n' + directory + '/ff-visual-*.diff.png\n');
+    const writer = readFileSync('tests/visual/spa-visual.test.ts', 'utf8');
+    expect(writer).toContain('process.env.FF_VISUAL_FAILURE_DIR');
+    expect(writer).not.toContain('/tmp/ff-visual-');
+    expect(steps.slice(0, gate).find(step => step.name === 'Verify Ubuntu 24.04 visual baseline host')?.run)
+      .toContain('test "$VERSION_ID" = 24.04');
     expect(upload?.with?.['if-no-files-found']).toBe('warn');
     expect(upload?.with?.['retention-days']).toBe(14);
   });

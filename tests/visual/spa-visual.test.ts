@@ -172,6 +172,14 @@ async function shoot(context: BrowserContext, url: string): Promise<Buffer> {
   }
 }
 
+let localFailureDir: string | undefined;
+function failurePath(name: string, viewportLabel: string, kind: 'actual' | 'diff'): string {
+  const directory = process.env.FF_VISUAL_FAILURE_DIR ??
+    (localFailureDir ??= mkdtempSync(join(tmpdir(), 'ff-visual-evidence-')));
+  mkdirSync(directory, { recursive: true });
+  return join(directory, `ff-visual-${name}.${viewportLabel}.${kind}.png`);
+}
+
 function compare(name: string, viewportLabel: string, actual: Buffer): void {
   const baselinePath = join(BASELINES, `${name}.${viewportLabel}.png`);
   if (UPDATE) {
@@ -188,21 +196,22 @@ function compare(name: string, viewportLabel: string, actual: Buffer): void {
   const result = diffPngs(readFileSync(baselinePath), actual);
   const pct = (result.ratio * 100).toFixed(3);
   if (!result.sameDimensions) {
-    writeFileSync(`/tmp/ff-visual-${name}.${viewportLabel}.actual.png`, actual);
+    const actualPath = failurePath(name, viewportLabel, 'actual');
+    writeFileSync(actualPath, actual);
     throw new Error(
       `Dimension mismatch for ${name}.${viewportLabel}: baseline is ${result.width}x${result.height} ` +
-        `(actual written to /tmp/ff-visual-${name}.${viewportLabel}.actual.png)`,
+        `(actual written to ${actualPath})`,
     );
   }
   if (result.ratio > MAX_DIFF_RATIO) {
-    writeFileSync(`/tmp/ff-visual-${name}.${viewportLabel}.actual.png`, actual);
-    if (result.diffPng) {
-      writeFileSync(`/tmp/ff-visual-${name}.${viewportLabel}.diff.png`, result.diffPng);
-    }
+    const actualPath = failurePath(name, viewportLabel, 'actual');
+    writeFileSync(actualPath, actual);
+    const diffPath = result.diffPng ? failurePath(name, viewportLabel, 'diff') : null;
+    if (diffPath && result.diffPng) writeFileSync(diffPath, result.diffPng);
     throw new Error(
       `Visual regression on ${name}.${viewportLabel}: ${result.diffPixels}/${result.totalPixels} px ` +
         `(${pct}%) exceeds ${MAX_DIFF_RATIO * 100}% — artifacts: ` +
-        `/tmp/ff-visual-${name}.${viewportLabel}.{actual,diff}.png`,
+        `${actualPath}${diffPath ? ` and ${diffPath}` : ''}`,
     );
   }
   console.log(`[visual] ${name}.${viewportLabel}: ${result.diffPixels}/${result.totalPixels} px (${pct}%)`);

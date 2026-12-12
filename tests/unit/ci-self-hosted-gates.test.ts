@@ -15,8 +15,8 @@ interface Workflow {
 }
 const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8')) as Workflow;
 const compat = ci.jobs.compatibility;
-const linux = ['self-hosted', 'linux', 'x64', 'folderforge-ci-linux'];
-const windows = ['self-hosted', 'windows', 'x64', 'folderforge-ci-windows'];
+const linux = ['self-hosted', 'linux', 'x64', 'org-ci-linux'];
+const windows = ['self-hosted', 'windows', 'x64', 'windows-latest'];
 const lanes = compat.strategy!.matrix.os.flatMap(os => compat.strategy!.matrix.node.map(node => ({ os, node })));
 
 function evalExpression(expression: string, lane?: Lane, repository = 'roronoazoroshao/FolderForge', isPrivate = true, event = 'push'): unknown {
