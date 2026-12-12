@@ -1,16 +1,13 @@
 import { spawn } from 'node:child_process';
 import { makeHttpSmokeApiKey } from './smoke-http-auth.mjs';
 import { createServer } from 'node:net';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defaultShell, quoteShellArg } from '../dist/core/shell.js';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const packageJson = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const project = mkdtempSync(join(tmpdir(), 'folderforge-http-smoke-'));
-const authValue = makeHttpSmokeApiKey();
 let child;
 let logs = '';
 
@@ -43,21 +40,93 @@ function parseRpcResponse(text, contentType) {
   return JSON.parse(text);
 }
 
-async function rpc(url, method, params, id) {
+async function rpc(url, key, method, params, id, session) {
   const response = await fetch(url, {
     method: 'POST',
     headers: {
       accept: 'application/json, text/event-stream',
       'content-type': 'application/json',
-      'x-api-key': authValue,
+      'x-api-key': key,
+      ...session?.headers,
     },
+    redirect: 'error',
     body: JSON.stringify({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) }),
   });
   const text = await response.text();
-  if (!response.ok) throw new Error(`HTTP ${response.status} for ${method}: ${text}`);
-  const message = parseRpcResponse(text, response.headers.get('content-type') ?? '');
-  if (message.error) throw new Error(`${method} returned JSON-RPC error: ${JSON.stringify(message.error)}`);
-  return message.result;
+  if (!response.ok) throw new Error('HTTP ' + response.status + ' for ' + method);
+  if (session) checkSession(response.headers, session, id !== undefined);
+  if (id === undefined) {
+    if (response.status !== 202 || text) throw new Error('Expected an accepted MCP notification.');
+    return;
+  }
+  let message;
+  try {
+    message = parseRpcResponse(text, response.headers.get('content-type') ?? '');
+  } catch {
+    throw new Error('Invalid MCP response for ' + method);
+  }
+  if (message?.jsonrpc !== '2.0' || message.id !== id || message.error || !message.result) {
+    throw new Error('Unmatched or unsuccessful MCP response for ' + method);
+  }
+  return { result: message.result, headers: response.headers };
+}
+
+function checkSession(headers, session, requireEcho) {
+  const echoed = headers.get('mcp-session-id');
+  if (headers.get('x-folderforge-instance-id') !== session.instance ||
+      ((requireEcho || echoed !== null) && echoed !== session.headers['mcp-session-id'])) {
+    throw new Error('MCP smoke session or instance changed.');
+  }
+}
+
+async function closeSession(url, key, session) {
+  const closed = await fetch(url, {
+    method: 'DELETE', headers: { 'x-api-key': key, ...session.headers }, redirect: 'error',
+  });
+  await closed.text();
+  if (!closed.ok) throw new Error('MCP smoke session did not close.');
+  checkSession(closed.headers, session, false);
+}
+
+// A stateless tools/list or file_read can succeed even when the retained
+// transport is broken. Exercise the initialized session before the other probes.
+export async function verifyReadSession(url, key, version) {
+  const protocolVersion = '2024-11-05';
+  const { result, headers } = await rpc(url, key, 'initialize', {
+    protocolVersion,
+    capabilities: {},
+    clientInfo: { name: 'folderforge-release-smoke', version: '1.0.0' },
+  }, 1);
+  const sessionId = headers.get('mcp-session-id');
+  const instance = headers.get('x-folderforge-instance-id');
+  if (!sessionId) throw new Error('MCP initialize did not identify a retained session.');
+  const session = {
+    instance,
+    headers: { 'mcp-session-id': sessionId, 'mcp-protocol-version': protocolVersion },
+  };
+  try {
+    if (!instance) throw new Error('MCP initialize did not identify the server instance.');
+    if (result.serverInfo?.version !== version || result.protocolVersion !== protocolVersion) {
+      throw new Error('Unexpected MCP server or protocol version.');
+    }
+    await rpc(url, key, 'notifications/initialized', undefined, undefined, session);
+    const { result: listed } = await rpc(url, key, 'tools/list', undefined, 2, session);
+    if (!Array.isArray(listed.tools) || !listed.tools.some(tool => tool.name === 'file_read')) {
+      throw new Error('MCP discovery did not advertise file_read.');
+    }
+    const { result: read } = await rpc(url, key, 'tools/call', {
+      name: 'file_read', arguments: { path: 'README.md' },
+    }, 4, session);
+    const block = read.content?.[0];
+    let contents;
+    if (!read.isError && block?.type === 'text') {
+      try { contents = JSON.parse(block.text)?.data?.content; } catch { /* No raw payload in diagnostics. */ }
+    }
+    if (contents !== 'folderforge release smoke\n') throw new Error('MCP file_read did not return the smoke fixture.');
+    return listed;
+  } finally {
+    await closeSession(url, key, session);
+  }
 }
 
 async function waitForHealth(url) {
@@ -88,7 +157,9 @@ async function stopChild() {
   if (!exited && child.exitCode === null) child.kill('SIGKILL');
 }
 
-try {
+async function runSmoke(project) {
+  const { defaultShell, quoteShellArg } = await import('../dist/core/shell.js');
+  const authValue = makeHttpSmokeApiKey();
   const port = await freePort();
   const configPath = join(project, 'folderforge-smoke.yaml');
   writeFileSync(join(project, 'README.md'), 'folderforge release smoke\n');
@@ -188,23 +259,7 @@ try {
     throw new Error(`Expected unauthenticated MCP request to return 401, got ${unauthorized.status}.`);
   }
 
-  const initialized = await rpc(
-    `${base}/mcp`,
-    'initialize',
-    {
-      protocolVersion: '2024-11-05',
-      capabilities: {},
-      clientInfo: { name: 'folderforge-release-smoke', version: '1.0.0' },
-    },
-    1
-  );
-  if (initialized?.serverInfo?.version !== packageJson.version) {
-    throw new Error(
-      `MCP version mismatch: expected ${packageJson.version}, got ${initialized?.serverInfo?.version}.`
-    );
-  }
-
-  const listed = await rpc(`${base}/mcp`, 'tools/list', undefined, 2);
+  const listed = await verifyReadSession(`${base}/mcp`, authValue, packageJson.version);
   if (!Array.isArray(listed?.tools) || listed.tools.length <= 50) {
     throw new Error(`Expected uncapped vibe-lite to advertise more than 50 tools, got ${listed?.tools?.length}.`);
   }
@@ -218,8 +273,9 @@ try {
     throw new Error('Explicitly enabled pkg_audit was not retained by vibe-lite.');
   }
 
-  const auditCall = await rpc(
+  const { result: auditCall } = await rpc(
     `${base}/mcp`,
+    authValue,
     'tools/call',
     { name: 'pkg_audit', arguments: {} },
     3
@@ -228,18 +284,9 @@ try {
     throw new Error(`pkg_audit smoke call failed: ${JSON.stringify(auditCall)}`);
   }
 
-  const called = await rpc(
+  const { result: failedShell } = await rpc(
     `${base}/mcp`,
-    'tools/call',
-    { name: 'file_read', arguments: { path: 'README.md' } },
-    4
-  );
-  if (called?.isError === true || !JSON.stringify(called).includes('folderforge release smoke')) {
-    throw new Error(`file_read smoke call failed: ${JSON.stringify(called)}`);
-  }
-
-  const failedShell = await rpc(
-    `${base}/mcp`,
+    authValue,
     'tools/call',
     {
       name: 'shell_exec',
@@ -290,16 +337,23 @@ try {
     JSON.stringify(
       {
         ok: true,
-        version: initialized.serverInfo.version,
+        version: packageJson.version,
         advertisedTools: listed.tools.length,
         auth: '401-without-key / success-with-key',
-        toolCalls: ['pkg_audit', 'file_read', 'shell_exec:error-evidence'],
+        toolCalls: ['file_read', 'pkg_audit', 'shell_exec:error-evidence'],
       },
       null,
       2
     )
   );
-} finally {
-  await stopChild();
-  rmSync(project, { recursive: true, force: true });
+}
+
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const project = mkdtempSync(join(tmpdir(), 'folderforge-http-smoke-'));
+  try {
+    await runSmoke(project);
+  } finally {
+    await stopChild();
+    rmSync(project, { recursive: true, force: true });
+  }
 }
