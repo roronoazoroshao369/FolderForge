@@ -192,6 +192,8 @@ export interface FleetManagerOptions {
   isAlive?: FleetPidAlive;
   /** Trusted constructor dependency for host evidence; never a request or environment option. */
   runtimeEpoch?: () => FleetRuntimeEpoch | undefined;
+  /** Runtime must attest effective control-state exclusions; absence refuses recovery. */
+  runtimeProofProtected?: (id: string) => boolean;
   onExit?: FleetExitSubscribe;
   /** Entrypoint of the built runtime; defaults to <dist>/main.js. */
   mainJs?: string;
@@ -529,7 +531,9 @@ export class FleetManager {
     const stateDir = resolve(projectRoot, '.folderforge');
     this.statePath = resolve(stateDir, 'fleet.json');
     this.fleetDir = resolve(stateDir, 'fleet');
-    this.runtimeProof = new FleetRuntimeProof(this.fleetDir, options.runtimeEpoch ?? linuxFleetRuntimeEpoch);
+    this.runtimeProof = new FleetRuntimeProof(this.fleetDir,
+      options.runtimeEpoch ?? (() => linuxFleetRuntimeEpoch(this.fleetDir)),
+      options.runtimeProofProtected ?? (() => false));
     this.mainJs = options.mainJs ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', 'main.js');
     this.portRange = options.portRange;
     this.spawnFn = options.spawn;

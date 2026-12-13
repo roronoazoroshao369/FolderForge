@@ -16,9 +16,19 @@ const recorded = 'FLEET_RUNTIME_BOOT_WITNESS_RECORDED';
  * container restart under the same kernel) cannot prove prior children died.
  * Never persist or return machine identifiers in plaintext.
  */
-export function linuxFleetRuntimeEpoch(): FleetRuntimeEpoch | undefined {
+// Known local disk filesystems: ext2/3/4, XFS, Btrfs. Unknown, shared,
+// network-backed or ephemeral mounts do not establish local boot history.
+export function isLocalFleetFilesystem(type: number): boolean {
+  return [0xef53, 0x58465342, 0x9123683e].includes(type >>> 0);
+}
+
+export function linuxFleetRuntimeEpoch(dir: string): FleetRuntimeEpoch | undefined {
   if (process.platform !== 'linux') return undefined;
   try {
+    const local = lstatSync(dir);
+    for (const path of [dir, dirname(dir), join(dirname(dir), 'fleet.json')]) {
+      if (!isLocalFleetFilesystem(statfsSync(path).type) || lstatSync(path).dev !== local.dev) return undefined;
+    }
     const source = '/proc/sys/kernel/random/boot_id';
     if (statfsSync(source).type !== 0x9fa0) return undefined; // procfs, not a substituted file
     for (const path of [source, '/etc/machine-id']) {
@@ -50,7 +60,11 @@ interface Witness {
  * The manager holds the shared Fleet writer lock for every mutation here.
  */
 export class FleetRuntimeProof {
-  constructor(private readonly dir: string, private readonly epoch: () => FleetRuntimeEpoch | undefined) {}
+  constructor(
+    private readonly dir: string,
+    private readonly epoch: () => FleetRuntimeEpoch | undefined,
+    private readonly protectedByPolicy: (id: string) => boolean,
+  ) {}
 
   private path(id: string): string {
     if (!/^flt_[0-9a-f]{8}$/.test(id)) throw refused();
@@ -105,6 +119,7 @@ export class FleetRuntimeProof {
   /** Caller also checks current raw inventory, active authorities and PIDs. */
   verified(record: FleetInstance): boolean {
     try {
+      if (this.protectedByPolicy(record.id) !== true) return false;
       const proof = this.read(record.id);
       if (!proof?.verifiedRecords) return false;
       const epoch = this.current();
@@ -115,6 +130,7 @@ export class FleetRuntimeProof {
 
   pending(record: FleetInstance): boolean {
     try {
+      if (this.protectedByPolicy(record.id) !== true) return false;
       const proof = this.read(record.id);
       return !!proof && proof.host === this.current().host &&
         proof.observedRecords.includes(this.binding(record));
@@ -127,6 +143,7 @@ export class FleetRuntimeProof {
   recover(snapshot: string, original: FleetInstance, cached: FleetInstance, next: FleetInstance): void {
     try {
       const { id } = original;
+      if (this.protectedByPolicy(id) !== true) throw refused();
       const proof = this.read(id);
       const epoch = this.current();
       const statePath = join(dirname(this.dir), 'fleet.json');
@@ -159,8 +176,9 @@ export class FleetRuntimeProof {
   /** Stage the only two outcomes of the guarded port journal. Neither a
    * rollback nor a roll-forward can authorize any other profile/generation. */
   preparePort(record: FleetInstance, yaml: string, port: number, updatedAt: string): void {
+    if (!this.verified(record)) throw refused();
     const proof = this.read(record.id);
-    if (!proof || !this.verified(record)) throw refused();
+    if (!proof) throw refused();
     const after = yaml.replace(/^ {4}port: [0-9]+$/m, '    port: ' + port);
     const records = [this.binding(record, yaml), this.binding({ ...record, port, updatedAt }, after)];
     writePrivateFleetFile(this.path(record.id), JSON.stringify({ ...proof, verifiedRecords: records }));
@@ -170,6 +188,7 @@ export class FleetRuntimeProof {
   invalidate(id: string): void {
     const path = this.path(id);
     if (!lstatSync(path, { throwIfNoEntry: false })) return;
+    if (this.protectedByPolicy(id) !== true) throw refused();
     this.read(id);
     unlinkSync(path);
     syncFleetDirectory(this.dir);
