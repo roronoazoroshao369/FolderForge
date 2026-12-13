@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { startDashboard } from '../../src/dashboard/server.js';
 import { FleetManager, type FleetInstance } from '../../src/provisioner/fleet-manager.js';
 import { defaultConfig } from '../../src/runtime/config.js';
@@ -83,6 +83,28 @@ describe('Dashboard signed Fleet port settings', () => {
     } finally { await h.close(); }
   });
 
+  it('skips a retained Cloudflare target for suggestions and explains why it cannot be saved', async () => {
+    const h = await dashboard();
+    try {
+      const [first] = await stoppedFleetPorts();
+      const { instance } = h.container.fleet.create({ projectPath: h.root, port: first });
+      const port = await h.container.fleet.availablePort();
+      // Only the local tunnel inventory is simulated. Never call a provider.
+      vi.spyOn(h.container.tunnels, 'list').mockReturnValue([{
+        id: 'q_fixture', kind: 'quick', state: 'stopped', targetPort: port,
+        targetUrl: 'http://127.0.0.1:' + port, createdBy: 'fixture',
+        createdAt: instance.createdAt, updatedAt: instance.updatedAt,
+      }]);
+      const suggested = await h.post('/port/check', {});
+      expect(suggested).toMatchObject({ status: 200, available: true });
+      expect(suggested.port).not.toBe(port);
+      expect(await h.post('/port/check', { port })).toMatchObject({ status: 200, available: false });
+      expect(await h.post('/' + instance.id + '/port', { port, expectedPort: first }))
+        .toMatchObject({ status: 409, message: expect.stringMatching(/cloudflare/i) });
+      expect(h.container.fleet.get(instance.id).port).toBe(first);
+    } finally { await h.close(); }
+  });
+
   it('rejects invalid input, missing preconditions, foreign origins, tokenless dashboards and write freezes', async () => {
     for (const signed of [true, false]) {
       const h = await dashboard(signed);
@@ -131,30 +153,47 @@ describe('Dashboard signed Fleet port settings', () => {
     } finally { await h.close(); }
   });
 
-  it('preserves private tunnel settings and API-key bytes; refuses an ambiguous generated config', async () => {
+  it('preserves API-key bytes through a port edit and refuses an ambiguous generated config', async () => {
     const h = await dashboard();
     try {
       const [first, second] = await stoppedFleetPorts();
       const { instance, apiKey } = h.container.fleet.create({ projectPath: h.root, port: first, authMode: 'api-key' });
-      const tunnel = { state: 'stopped', tunnelId: 'tunnel_' + 'a'.repeat(32), apiKeyEnv: 'TEST_ENV', oauth: false,
-        apiKey: 'synthetic-private', apiKeyFile: join(h.root, 'synthetic-private-file'), updatedAt: instance.updatedAt };
-      const state = JSON.parse(readFileSync(h.state, 'utf8'));
-      state.instances[0].openAiTunnel = tunnel;
-      writeFileSync(h.state, JSON.stringify(state));
-      const reload = await h.post('/reload', {});
-      expect(JSON.stringify(reload)).not.toContain('synthetic-private');
       const route = '/' + instance.id + '/port';
       const before = readFileSync(h.yaml(instance.id), 'utf8');
       const saved = await h.post(route, { port: second, expectedPort: first });
-      expect(saved).toMatchObject({ status: 200, data: { openAiTunnel: { tunnelId: tunnel.tunnelId } } });
-      expect(JSON.stringify(saved)).not.toContain('synthetic-private');
+      expect(saved).toMatchObject({ status: 200, data: { port: second } });
       expect(JSON.stringify(saved)).not.toContain(apiKey);
-      expect(JSON.parse(readFileSync(h.state, 'utf8')).instances[0].openAiTunnel).toEqual(tunnel);
       const after = before.replace('    port: ' + first, '    port: ' + second);
       expect(readFileSync(h.yaml(instance.id), 'utf8')).toBe(after);
       writeFileSync(h.yaml(instance.id), after + '\n    port: ' + first);
       expect((await h.post(route, { port: first, expectedPort: second })).status).toBe(409);
       expect(new FleetManager(h.root).get(instance.id).port).toBe(second);
+    } finally { await h.close(); }
+  });
+
+  it('retains prior OpenAI tunnel settings without treating stopped/failed as proof children exited', async () => {
+    const h = await dashboard();
+    try {
+      const [first, second] = await stoppedFleetPorts();
+      const { instance } = h.container.fleet.create({ projectPath: h.root, port: first });
+      const keyFile = join(h.root, 'synthetic-private-file');
+      writeFileSync(keyFile, 'synthetic-private', { mode: 0o600 });
+      const beforeYaml = readFileSync(h.yaml(instance.id), 'utf8');
+      for (const state of ['stopped', 'failed']) {
+        const tunnel = { state, tunnelId: 'tunnel_' + 'a'.repeat(32), apiKeyEnv: 'TEST_ENV', oauth: false,
+          apiKey: 'synthetic-private', apiKeyFile: keyFile, updatedAt: instance.updatedAt };
+        const before = JSON.stringify({ schemaVersion: 1, instances: [{ ...instance, openAiTunnel: tunnel }] });
+        writeFileSync(h.state, before);
+        const reload = await h.post('/reload', {});
+        expect(reload).toMatchObject({ status: 200, instances: [{ openAiTunnel: { tunnelId: tunnel.tunnelId } }] });
+        expect(JSON.stringify(reload)).not.toContain('synthetic-private');
+        const edit = await h.post('/' + instance.id + '/port', { port: second, expectedPort: first });
+        expect(edit).toMatchObject({ status: 409, error: 'FLEET_TUNNEL_TEARDOWN_UNVERIFIED' });
+        expect(JSON.stringify(edit)).not.toContain('synthetic-private');
+        expect(readFileSync(h.state, 'utf8')).toBe(before);
+        expect(readFileSync(h.yaml(instance.id), 'utf8')).toBe(beforeYaml);
+        expect(readFileSync(keyFile, 'utf8')).toBe('synthetic-private');
+      }
     } finally { await h.close(); }
   });
 
@@ -178,7 +217,7 @@ describe('Dashboard signed Fleet port settings', () => {
         writeFileSync(h.state, durable);
         const reloaded = new FleetManager(h.root);
         await expect(reloaded.updatePort(instance.id, second, first, () => true))
-          .rejects.toThrow(/FLEET_(AUTHORITY_STALE|PORT_NOT_QUIESCENT)/);
+          .rejects.toThrow(/FLEET_(AUTHORITY_STALE|PORT_NOT_QUIESCENT|TUNNEL_TEARDOWN_UNVERIFIED)/);
         expect(readFileSync(h.state, 'utf8')).toBe(durable);
         expect(readFileSync(h.yaml(instance.id), 'utf8')).toBe(before);
       }

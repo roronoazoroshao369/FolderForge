@@ -1782,12 +1782,12 @@ export class FleetManager {
         id, this.persistedInventorySnapshot, expectedPort, port, new Date(this.now()).toISOString(),
         (record, yaml) => {
           if (JSON.stringify(record) !== JSON.stringify(cached)) throw new Error('FLEET_AUTHORITY_STALE');
-          const tunnel = record.openAiTunnel;
-          const uncertain = /UNVERIFIED|UNCERTAIN|STOP_PENDING|RECOVERY_REQUIRED/;
+          // A legacy supervisor's stopped/failed status does not attest the
+          // exit of its children. Do not move that endpoint or erase evidence.
+          if (record.openAiTunnel !== undefined) throw new Error('FLEET_TUNNEL_TEARDOWN_UNVERIFIED');
           if (record.state !== 'stopped' || record.pid !== undefined || record.sessionId !== undefined ||
-              record.leaseId !== undefined || this.managedAuthorities.has(id) || uncertain.test(record.lastError ?? '') ||
-              (tunnel !== undefined && (!tunnel || !['stopped', 'failed'].includes(tunnel.state) ||
-                tunnelMayBeExecuting(tunnel) || tunnel.leaseId !== undefined || uncertain.test(tunnel.lastError ?? '')))) {
+              record.leaseId !== undefined || this.managedAuthorities.has(id) ||
+              /UNVERIFIED|UNCERTAIN|STOP_PENDING|RECOVERY_REQUIRED/.test(record.lastError ?? '')) {
             throw new Error('FLEET_PORT_NOT_QUIESCENT');
           }
           // Reject customized YAML instead of rewriting or logging credentials.
@@ -2252,11 +2252,11 @@ export class FleetManager {
     return !this.portAssigned(port, exceptId);
   }
 
-  async availablePort(): Promise<number> {
+  async availablePort(excluded: (port: number) => boolean = () => false): Promise<number> {
     const busy = new Set<number>();
     for (;;) {
       const port = this.allocatePort(busy);
-      if (await this.checkPortAvailability(port)) return port;
+      if (!excluded(port) && await this.checkPortAvailability(port) && !excluded(port)) return port;
       busy.add(port);
     }
   }

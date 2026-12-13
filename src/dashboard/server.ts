@@ -143,6 +143,10 @@ function fleetPortError(error: unknown): { error: string; message: string } {
     case 'FLEET_PROFILE_STALE_WRITER':
     case 'FLEET_AUTHORITY_STALE':
       return { error: code, message: 'Fleet inventory changed or is busy. Reload and review before saving again.' };
+    case 'FLEET_TUNNEL_TEARDOWN_UNVERIFIED':
+      return { error: code, message: 'Cannot verify that all prior OpenAI tunnel processes have stopped. Port and tunnel settings were retained.' };
+    case 'FLEET_CLOUDFLARE_EXPOSURE_UNVERIFIED':
+      return { error: code, message: 'A Cloudflare tunnel still references the old or new port. Verify teardown before editing.' };
     case 'FLEET_PORT_NOT_QUIESCENT':
     case 'FLEET_RELOAD_ACTIVE_OR_UNCERTAIN':
     case 'FLEET_RELOAD_LOCAL_STATE_CHANGED':
@@ -1623,9 +1627,10 @@ async function handle(
           return sendJson(res, 400, { error: 'INVALID_FLEET_PORT', message: 'Use an integer port from 1024 to 65535.' });
         }
         if (body.id !== undefined) container.fleet.getCurrentForAuthorization(body.id);
-        const port = body.port ?? await container.fleet.availablePort();
-        const available = !container.tunnels.list().some(tunnel => tunnel.targetPort === port) &&
-          await container.fleet.checkPortAvailability(port, body.id);
+        const exposed = (candidate: number) => container.tunnels.list().some(tunnel => tunnel.targetPort === candidate);
+        const port = body.port ?? await container.fleet.availablePort(exposed);
+        const available = (body.port === undefined || await container.fleet.checkPortAvailability(port, body.id)) &&
+          !exposed(port);
         return sendJson(res, 200, { ok: true, port, available,
           ...(!available ? { message: fleetPortError(new Error('FLEET_PORT_BUSY')).message } : {}) });
       }
@@ -1648,8 +1653,10 @@ async function handle(
         // Recheck authority after asynchronous bind, inside the Fleet writer lock.
         assertWritable();
         if (!signedOwner()) return false;
-        if (container.tunnels.list().some(tunnel => tunnel.targetPort === expectedPort || tunnel.targetPort === port) ||
-            container.processes.list().some(session => session.command.includes(id + '.yaml') &&
+        if (container.tunnels.list().some(tunnel => tunnel.targetPort === expectedPort || tunnel.targetPort === port)) {
+          throw new Error('FLEET_CLOUDFLARE_EXPOSURE_UNVERIFIED');
+        }
+        if (container.processes.list().some(session => session.command.includes(id + '.yaml') &&
               (session.status === 'running' || (session.pid !== undefined && defaultPidAlive(session.pid))))) {
           throw new Error('FLEET_PORT_NOT_QUIESCENT');
         }
