@@ -873,6 +873,7 @@ export function FleetScreen() {
                     <div className="rounded-lg border border-[#26476b] bg-[#0d1b2c]/60 px-2.5 py-2 text-xs">
                       <span className="text-muted">OpenAI tunnel: </span><Code>{instance.openAiTunnel.tunnelId}</Code>
                       <span className="ml-2 text-muted">mode: {instance.openAiTunnel.oauth ? 'OAuth' : 'static token'}</span>
+                      <p className="mb-0 mt-1 text-muted">Supervisor state: {secureTunnelSupervisorLabel(instance)}.</p>
                     </div>
                   ) : null}
 
@@ -1104,7 +1105,7 @@ export function FleetScreen() {
         <OpenAiTunnelModal
           instance={instances.find(instance => instance.id === openAiFor.id) ?? openAiFor}
           onClose={() => setOpenAiFor(null)}
-          onStarted={() => { setOpenAiFor(null); fleet.reload(); }}
+          onStartRequested={() => { setOpenAiFor(null); fleet.reload(); }}
         />
       ) : null}
       {logsFor ? <LogsModal instance={instances.find(instance => instance.id === logsFor.id) ?? logsFor} onClose={() => setLogsFor(null)} /> : null}
@@ -1450,7 +1451,7 @@ function TunnelModal(props: {
   );
 }
 
-function OpenAiTunnelModal(props: { instance: FleetInstance; onClose: () => void; onStarted: () => void }) {
+function OpenAiTunnelModal(props: { instance: FleetInstance; onClose: () => void; onStartRequested: () => void }) {
   const [tunnelId, setTunnelId] = useState(props.instance.openAiTunnel?.tunnelId ?? '');
   const [apiKeyEnv, setApiKeyEnv] = useState(props.instance.openAiTunnel?.apiKeyEnv ?? 'CONTROL_PLANE_API_KEY');
   const [apiKey, setApiKey] = useState('');
@@ -1478,7 +1479,7 @@ function OpenAiTunnelModal(props: { instance: FleetInstance; onClose: () => void
         setError(result.error ?? 'OpenAI tunnel failed to start.');
         return;
       }
-      props.onStarted();
+      props.onStartRequested();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -1506,6 +1507,7 @@ function OpenAiTunnelModal(props: { instance: FleetInstance; onClose: () => void
       <div className="grid gap-3">
         <Banner tone="info">
           This reuses <Code>folderforge connect chatgpt --openai-tunnel</Code>. Stop the normal local instance first; the supervisor launches its own loopback MCP child.
+          Starting it does not confirm tunnel readiness or a ChatGPT connection.
         </Banner>
         <Field label="OpenAI tunnel ID"><Input value={tunnelId} onChange={(event) => setTunnelId(event.target.value)} placeholder="tunnel_0123456789abcdef0123456789abcdef" /></Field>
         <Field label="Runtime API-key environment variable"><Input value={apiKeyEnv} onChange={(event) => setApiKeyEnv(event.target.value)} placeholder="CONTROL_PLANE_API_KEY" /></Field>
@@ -1583,9 +1585,10 @@ function secureTunnelSupervisorLabel(instance: FleetInstance): string {
   switch (state) {
     case 'stopped':
     case 'starting':
-    case 'running':
     case 'failed':
       return state;
+    case 'running':
+      return 'Supervisor spawned; tunnel readiness not verified';
     default:
       return 'unknown';
   }
