@@ -57,6 +57,11 @@ import { logger } from '../core/logger.js';
 
 const RESTART_STOP_UNVERIFIED = 'FLEET_PROFILE_STOP_UNVERIFIED_AFTER_RESTART';
 const TUNNEL_STOP_UNVERIFIED = 'OPENAI_TUNNEL_STOP_UNVERIFIED';
+const TUNNEL_CHILD_EXIT_UNVERIFIED = 'OpenAI tunnel child exit could not be verified.';
+const TUNNEL_CHILD_EXIT_RETAINED = 'OpenAI tunnel supervisor exited unexpectedly: ' + TUNNEL_CHILD_EXIT_UNVERIFIED;
+function reportsUnverifiedTunnelChildExit(output: string): boolean {
+  return output.slice(-65_536).split('\n').some(line => line.trim() === '✗ ' + TUNNEL_CHILD_EXIT_UNVERIFIED);
+}
 
 export type FleetInstanceState = 'stopped' | 'starting' | 'running' | 'stopping' | 'failed';
 export type FleetAuthMode = 'none' | 'token' | 'api-key' | 'oauth';
@@ -223,7 +228,8 @@ function normalizeRestartState(state: FleetInstanceState): FleetInstanceState {
 
 /** A supervisor's recorded STOPPING state or refusal marker is not termination proof. */
 function tunnelStopUnverified(tunnel: FleetOpenAiTunnel | undefined): boolean {
-  return tunnel?.state === 'stopping' || tunnel?.lastError === TUNNEL_STOP_UNVERIFIED;
+  return tunnel?.state === 'stopping' ||
+    tunnel?.lastError === TUNNEL_STOP_UNVERIFIED || tunnel?.lastError === TUNNEL_CHILD_EXIT_RETAINED;
 }
 
 function tunnelMayBeExecuting(tunnel: FleetOpenAiTunnel | undefined): boolean {
@@ -294,6 +300,7 @@ export function publicFleetInstance(instance: FleetInstance): FleetInstance {
 }
 
 function tunnelCrashMessage(output: string, port: number): string {
+  if (output === TUNNEL_CHILD_EXIT_RETAINED || reportsUnverifiedTunnelChildExit(output)) return TUNNEL_CHILD_EXIT_RETAINED;
   const busy = `Port ${port} is already in use by a process this control plane does not manage. Free the port (or assign another) and start the tunnel again.`;
   // The supervisor checks an explicit --port before spawning the MCP server.
   const portRefusal = `✗ Port ${port} is already in use`;
@@ -322,7 +329,6 @@ function tunnelCrashMessage(output: string, port: number): string {
     'control plane API key is malformed',
     'No runtime API key found. Export CONTROL_PLANE_API_KEY or use --api-key-file.',
     'tunnel-client exited before readiness',
-    'OpenAI tunnel child exit could not be verified.',
   ];
   const reason = reasons.find(message => output.includes(message)) ??
     (/tunnel-client exited unexpectedly with code 1\b/.test(output)
@@ -1503,6 +1509,10 @@ export class FleetManager {
     if (!tunnel || (tunnel.state === 'stopped' && !tunnelMayBeExecuting(tunnel))) {
       return cloneInstance(record);
     }
+    if (tunnel.lastError === TUNNEL_CHILD_EXIT_RETAINED) {
+      // The supervisor PID alone cannot certify its children terminated.
+      throw new Error(TUNNEL_CHILD_EXIT_RETAINED);
+    }
     if (tunnelMayBeExecuting(tunnel)) {
       // Persist the fence before the signal, so a crash cannot turn the old
       // supervisor into a falsely stopped or reusable record.
@@ -1599,6 +1609,7 @@ export class FleetManager {
     const record = this.mutable(id);
     const tunnel = record.openAiTunnel;
     if (!tunnel) return '';
+    if (tunnel.lastError === TUNNEL_CHILD_EXIT_RETAINED) return TUNNEL_CHILD_EXIT_RETAINED;
     if (!tunnel.sessionId) {
       if (tunnel.state !== 'failed' || !tunnel.lastError) return '';
       const diagnosis = tunnelCrashMessage(tunnel.lastError, record.port);
@@ -1965,6 +1976,26 @@ export class FleetManager {
     // Lease fencing: an exit callback from a previous start generation must
     // never touch the state of the current one.
     if (leaseId !== undefined && tunnel.leaseId !== leaseId) return;
+    const output = this.readExitOutput(sessionId);
+    if ((tunnel.state === 'running' || tunnel.state === 'stopping') && reportsUnverifiedTunnelChildExit(output)) {
+      const retain = () => {
+        tunnel.state = 'stopping';
+        tunnel.lastError = TUNNEL_CHILD_EXIT_RETAINED;
+        tunnel.updatedAt = new Date(this.now()).toISOString();
+        this.touch(record);
+        this.persist();
+      };
+      try {
+        if (this.profileTransaction.mutationLockHeld) retain();
+        else this.withDeletionInventoryLock(retain);
+      } catch {
+        // Keep uncertainty in memory, even if another writer prevents persistence.
+        tunnel.state = 'stopping';
+        tunnel.lastError = TUNNEL_CHILD_EXIT_RETAINED;
+        logger.warn({ id }, 'OpenAI tunnel child exit uncertainty could not persist');
+      }
+      return;
+    }
     if (tunnel.state === 'stopping') {
       // ProcessManager.stop signals asynchronously. The matching exit event
       // can settle only the recorded supervisor PID, not its descendants.
@@ -1983,7 +2014,7 @@ export class FleetManager {
     if (tunnel.state !== 'running') return;
     tunnel.state = 'failed';
     // Never copy arbitrary child output into fleet.json or public status.
-    tunnel.lastError = tunnelCrashMessage(this.readExitOutput(sessionId), record.port);
+    tunnel.lastError = tunnelCrashMessage(output, record.port);
     delete tunnel.sessionId;
     delete tunnel.pid;
     delete tunnel.leaseId;
@@ -2490,7 +2521,12 @@ export class FleetManager {
             'Control plane restarted while OpenAI tunnel supervisor state was active.';
         }
         const tunnel = normalized.openAiTunnel;
-        if (tunnelStopUnverified(instance.openAiTunnel) ||
+        if (instance.openAiTunnel.lastError === TUNNEL_CHILD_EXIT_RETAINED) {
+          // The stored diagnostic means the supervisor could not prove child exit.
+          // Do not replace that evidence with supervisor PID absence on restart.
+          tunnel.state = 'stopping';
+          tunnel.lastError = TUNNEL_CHILD_EXIT_RETAINED;
+        } else if (tunnelStopUnverified(instance.openAiTunnel) ||
             ((tunnelWasActive || instance.openAiTunnel.sessionId !== undefined) &&
               tunnel.pid === undefined)) {
           if (tunnel.pid !== undefined && !this.isAliveFn(tunnel.pid)) {
