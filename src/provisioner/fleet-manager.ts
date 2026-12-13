@@ -1363,6 +1363,33 @@ export class FleetManager {
     return this.withFleetProfileLock(id, () => this.startOpenAiTunnelUnlocked(id, input));
   }
 
+  /** Network-facing start checks the assigned loopback port before creating a
+   * tunnel intent. Once the probe socket is released, another process can still
+   * win the bind; the existing supervisor/termination fences handle that case. */
+  async startOpenAiTunnelWithAvailablePort(
+    id: string,
+    input: Parameters<FleetManager['startOpenAiTunnel']>[1],
+    revalidateScope: (projectPath: string) => void,
+  ): Promise<FleetInstance> {
+    const observed = this.withFleetProfileLock(id, () => {
+      const record = this.mutable(id);
+      revalidateScope(record.projectPath);
+      return { port: record.port, projectPath: record.projectPath, inventory: this.persistedInventorySnapshot };
+    });
+    if (!await this.checkPortAvailability(observed.port, id)) {
+      throw new Error(`FLEET_PORT_BUSY: MCP port ${observed.port} is in use. Choose another MCP port before starting the tunnel. No listener was stopped.`);
+    }
+    return this.withFleetProfileLock(id, () => {
+      const record = this.mutable(id);
+      if (this.persistedInventorySnapshot !== observed.inventory ||
+          record.port !== observed.port || record.projectPath !== observed.projectPath) {
+        throw new Error('FLEET_INVENTORY_STALE_WRITER');
+      }
+      revalidateScope(observed.projectPath);
+      return this.startOpenAiTunnelUnlocked(id, input);
+    });
+  }
+
   private startOpenAiTunnelUnlocked(
     id: string,
     input: { tunnelId: string; apiKeyEnv?: string; oauth?: boolean; apiKey?: string },
