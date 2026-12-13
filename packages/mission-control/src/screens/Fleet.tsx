@@ -16,6 +16,7 @@ import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { openAiTunnelUiState, openAiTunnelStopToast } from '../fleet-openai-tunnel';
 import { FolderPicker } from '../FolderPicker';
+import { FleetCreatePort, FleetPortEditor, useFleetPortDraft } from '../FleetPorts';
 import {
   Banner,
   Button,
@@ -102,6 +103,9 @@ export function FleetScreen() {
   const cf = useApi<CloudflareStatus>('/cloudflare/status');
 
   const [path, setPath] = useState('');
+  const [portMode, setPortMode] = useState<'automatic' | 'custom'>('automatic');
+  const createPort = useFleetPortDraft();
+  const [portEditId, setPortEditId] = useState<string | null>(null);
   const [preset, setPreset] = useState('full');
   const [policy, setPolicy] = useState('danger');
   const [executionProfile, setExecutionProfile] = useState('inherit');
@@ -137,6 +141,15 @@ export function FleetScreen() {
   const [logsFor, setLogsFor] = useState<FleetInstance | null>(null);
   const [connectId, setConnectId] = useState<string | null>(null);
 
+  const createPortBlocked = portMode === 'custom' &&
+    (!signedDashboardOwner || createPort.port === null || createPort.unavailable || createPort.busy);
+  const createPortBody = portMode === 'custom' && createPort.port !== null ? { port: createPort.port } : {};
+  const updatePortMode = (mode: 'automatic' | 'custom') => {
+    setPortMode(mode);
+    createPort.setValue('');
+    setFormError(null);
+  };
+
   const tunnelByPort = useMemo(() => {
     const map = new Map<number, TunnelRecord>();
     for (const tunnel of tunnels.data?.tunnels ?? []) {
@@ -148,6 +161,7 @@ export function FleetScreen() {
   }, [tunnels.data]);
 
   const provision = async () => {
+    if (createPortBlocked) return;
     setFormError(null);
     // The default Full/Danger/token profile is an explicit owner action:
     // reuse the signed Dashboard quickstart so the exact Fleet grant is issued
@@ -163,6 +177,7 @@ export function FleetScreen() {
     try {
       const body: Record<string, unknown> = {
         projectPath: path.trim(),
+        ...createPortBody,
         toolsPreset: preset,
         policyMode: policy,
         ...(executionProfile === 'inherit' ? {} : { terminalExecution: executionProfile }),
@@ -195,6 +210,7 @@ export function FleetScreen() {
       }
       setPath('');
       setApiKey('');
+      updatePortMode('automatic');
       fleet.reload();
       toast('success', `Provisioned ${result.data.id}`);
     } catch (error) {
@@ -231,6 +247,7 @@ export function FleetScreen() {
   };
 
   const quickStart = async () => {
+    if (createPortBlocked) return;
     if (ownerSessionVerified !== true) {
       setFormError('Open the signed Dashboard link printed by control start. If the running Dashboard has no token, use control auth token from its project after saving work.');
       return;
@@ -251,7 +268,7 @@ export function FleetScreen() {
         method: 'POST',
         sensitive: true,
         headers,
-        body: { projectPath },
+        body: { projectPath, ...createPortBody },
       });
       if (!created.ok || !created.data?.id) {
         throw new Error(created.error ?? 'Fleet quickstart failed');
@@ -260,6 +277,7 @@ export function FleetScreen() {
         id: created.data.id, kind: 'token', value: created.data.token, reason: 'created',
       });
       setPath('');
+      updatePortMode('automatic');
       fleet.reload();
       if (created.data.activation.status === 'failed') {
         toast('error', 'Fleet configured with full AI access, but startup failed: ' +
@@ -415,6 +433,28 @@ export function FleetScreen() {
   };
 
   const instances = fleet.data?.instances ?? [];
+  const portEditorInstance = instances.find(instance => instance.id === portEditId);
+  useEffect(() => {
+    if (portEditId && !portEditorInstance && fleet.data && fleet.error === null) setPortEditId(null);
+  }, [portEditId, portEditorInstance, fleet.data, fleet.error]);
+
+  const portEditBlockedReason = (instance: FleetInstance): string | null => {
+    if (!signedDashboardOwner) return 'Open the signed Dashboard link to edit the MCP port.';
+    if (!fleet.data || fleet.error !== null || !tunnels.data || tunnels.error !== null) {
+      return 'Current Fleet or tunnel state is unavailable. Reload before editing the MCP port.';
+    }
+    if (instance.state !== 'stopped' || instance.pid !== undefined || instance.leaseId !== undefined) {
+      return 'Stop the Fleet and end its runtime lease before editing the MCP port.';
+    }
+    const tunnel = instance.openAiTunnel;
+    if (openAiTunnelUiState(instance).blocksStart ||
+      (tunnel && tunnel.state !== 'stopped' && tunnel.state !== 'failed') ||
+      tunnels.data.tunnels.some(item => item.targetPort === instance.port &&
+        (item.providerCleanup === 'pending' || (item.state !== 'stopped' && item.state !== 'failed')))) {
+      return 'Stop or recover the active tunnel before editing the MCP port.';
+    }
+    return null;
+  };
 
   // Start on the server's already-allowed folder. New users should not need
   // to know a Unix path or open Browse just to create their first AI Fleet.
@@ -540,7 +580,7 @@ export function FleetScreen() {
               ) : null}
             </div>
             <Button variant="primary" busy={quickStartBusy}
-              disabled={!path.trim() || quickStartBusy || ownerSessionVerified === null}
+              disabled={!path.trim() || quickStartBusy || ownerSessionVerified === null || createPortBlocked}
               onClick={() => void quickStart()}>
               <ShieldCheck size={14} aria-hidden />
               {ownerSessionVerified === false
@@ -550,6 +590,10 @@ export function FleetScreen() {
                   : 'Create & Start AI Fleet'}
             </Button>
           </div>
+          {signedDashboardOwner || portMode === 'custom' ? (
+            <FleetCreatePort mode={portMode} draft={createPort} onModeChange={updatePortMode}
+              disabled={quickStartBusy || action.busy} canCheck={signedDashboardOwner} />
+          ) : null}
           {ownerSessionVerified === false ? (
             <p className="mt-2 text-xs text-muted">
               Open the signed Dashboard link provided by the VPS owner.
@@ -638,7 +682,7 @@ export function FleetScreen() {
             Other selections use manual provisioning; owner access can be enabled on the Fleet afterward.
           </p>
           <div className="mt-3">
-            <Button variant="subtle" disabled={!path.trim() || oauthMissing || action.busy || quickStartBusy}
+            <Button variant="subtle" disabled={!path.trim() || oauthMissing || action.busy || quickStartBusy || createPortBlocked}
               busy={action.busy || quickStartBusy} onClick={() => void provision()}>
               Provision manually
             </Button>
@@ -682,6 +726,7 @@ export function FleetScreen() {
               const openAi = openAiTunnelUiState(instance);
               const stopBusy = openAiStopBusy === instance.id;
               const needsOwnerVerification = ownerSessionVerified === false;
+              const portBlocked = portEditBlockedReason(instance);
               return (
                 <div key={instance.id} className="grid gap-3 rounded-[14px] border border-border bg-gradient-to-b from-panel-2 to-panel p-4">
                   <div className="flex min-w-0 items-start justify-between gap-3">
@@ -730,6 +775,18 @@ export function FleetScreen() {
 
                   <div className="grid grid-cols-[110px_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-xs">
                     <span className="text-muted">Endpoint</span><Code>http://127.0.0.1:{instance.port}/mcp</Code>
+                    {signedDashboardOwner ? (
+                      <>
+                        <span className="self-center text-muted">MCP port</span>
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <Code>{instance.port}</Code>
+                          <Button size="sm" variant="ghost" disabled={portBlocked !== null}
+                            title={portBlocked ?? 'Edit the loopback MCP port'}
+                            onClick={() => setPortEditId(instance.id)}>Edit MCP port</Button>
+                          {portBlocked ? <span className="basis-full text-muted">{portBlocked}</span> : null}
+                        </div>
+                      </>
+                    ) : null}
                     <span className="text-muted">Authentication</span><Code>{authLabel(instance.authMode)}</Code>
                     <span className="text-muted">Tool preset</span><Code>{instance.toolsPreset}</Code>
                     <span className="text-muted">Policy mode</span><Code>{instance.policyMode}</Code>
@@ -918,6 +975,18 @@ export function FleetScreen() {
         </Modal>
       ) : null}
 
+      {portEditorInstance ? (
+        <FleetPortEditor key={portEditorInstance.id} id={portEditorInstance.id} current={portEditorInstance}
+          blockedReason={portEditBlockedReason(portEditorInstance)}
+          onClose={() => setPortEditId(null)}
+          onReload={() => { fleet.reload(); tunnels.reload(); }}
+          onSaved={saved => {
+            setPortEditId(null);
+            fleet.reload();
+            tunnels.reload();
+            toast('success', `MCP port saved: ${saved.port}`);
+          }} />
+      ) : null}
       {configFor ? (
         <ConfigModal
           instance={instances.find(instance => instance.id === configFor.id) ?? configFor}
