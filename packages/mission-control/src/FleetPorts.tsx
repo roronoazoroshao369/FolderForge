@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { Button, ErrorNote, Field, Input, Modal, Select } from './ui';
 import { openAiTunnelUiState } from './fleet-openai-tunnel';
+import { fleetRuntimeRecoveryVerified } from './fleet-runtime-recovery';
 import type { FleetInstance, TunnelRecord } from './types';
 
 export function fleetPortEditBlockReason(instance: FleetInstance, observation: {
@@ -14,13 +15,16 @@ export function fleetPortEditBlockReason(instance: FleetInstance, observation: {
   if (!observation.fleetObserved || !Array.isArray(observation.tunnels)) {
     return 'Current Fleet or tunnel state is unavailable. Reload before editing the MCP port.';
   }
-  if (instance.state !== 'stopped' || instance.pid !== undefined || instance.leaseId !== undefined) {
+  if (instance.state === 'failed') {
+    return 'Fleet failed. Recover Fleet runtime to check whether the port can be edited.';
+  }
+  if (instance.state !== 'stopped' || instance.pid !== undefined || instance.leaseId !== undefined || instance.sessionId !== undefined) {
     return 'Stop the Fleet and end its runtime lease before editing the MCP port.';
   }
   if (openAiTunnelUiState(instance).blocksStart) {
     return 'Stop the active or unverified OpenAI tunnel before editing the MCP port.';
   }
-  if (instance.openAiTunnel) {
+  if (instance.openAiTunnel && !fleetRuntimeRecoveryVerified(instance)) {
     return 'Cannot verify that all prior OpenAI tunnel processes have stopped. Port and tunnel settings are retained.';
   }
   if (observation.tunnels.some((item: TunnelRecord) => item.targetPort === instance.port)) {

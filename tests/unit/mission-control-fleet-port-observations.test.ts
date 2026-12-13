@@ -25,11 +25,21 @@ describe.skipIf(!installed && !required)('Fleet port editor safety hints', () =>
     expect(reason(quiet, { ...observation, signedDashboardOwner: false })).toMatch(/signed Dashboard/);
     expect(reason(quiet, { ...observation, tunnels: undefined })).toMatch(/unavailable/);
     expect(reason({ ...quiet, leaseId: 'test-lease' }, observation)).toMatch(/runtime lease/);
+    expect(reason({ ...quiet, state: 'failed' }, observation)).toMatch(/Recover Fleet runtime/);
   });
 
   it.each(['stopped', 'failed'])('does not treat historical OpenAI %s metadata as teardown proof', state => {
     const instance = { ...quiet, openAiTunnel: { state, tunnelId: 'tunnel_fixture', apiKeyEnv: 'TEST_NAME', oauth: true } };
     expect(reason(instance, observation)).toEqual(expect.stringMatching(/prior OpenAI tunnel processes have stopped/));
+  });
+
+  it('only unlocks historical tunnel editing when the server verified this stopped runtime', () => {
+    const tunnel = { state: 'stopped', tunnelId: 'tunnel_fixture', apiKeyEnv: 'TEST_NAME', oauth: true };
+    const verified = { ...quiet, openAiTunnel: tunnel, runtimeRecovered: true } satisfies FleetInstance;
+    expect(reason(verified, observation)).toBeNull();
+    expect(reason({ ...verified, sessionId: 'proc_current' }, observation)).toMatch(/runtime lease/);
+    expect(reason({ ...verified, openAiTunnel: { ...tunnel, state: 'running' } }, observation)).toMatch(/active or unverified/);
+    expect(reason(verified, { ...observation, tunnels: [cloudflare] })).toMatch(/Cloudflare tunnel record/);
   });
 
   it('does not claim eligibility while a Cloudflare record retains the current port', () => {
