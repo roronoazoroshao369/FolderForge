@@ -139,6 +139,8 @@ describe.skipIf(!executablePath)('Fleet MCP port browser behavior', () => {
       const instance = container.fleet.list()[0]!;
       expect(instance.port).toBe(selected);
       expect(instance.state).toBe('stopped');
+      await page.getByRole('dialog', { name: `New bearer token for ${instance.id}` })
+        .getByRole('button', { name: 'Done', exact: true }).click();
 
       const edit = page.getByRole('button', { name: 'Edit MCP port' });
       await edit.click();
