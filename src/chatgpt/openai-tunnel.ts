@@ -48,6 +48,8 @@ import {
   type ChatGptConnectionReceipt,
 } from "./cli.js";
 
+import { terminateOwnedTunnelChild } from "./tunnel-child.js";
+
 const RELEASE_API =
   "https://api.github.com/repos/openai/tunnel-client/releases/latest";
 const TUNNELS_URL = "https://platform.openai.com/settings/organization/tunnels";
@@ -1719,16 +1721,6 @@ function startLoggedProcess(
   }
 }
 
-async function terminateChild(child: ChildProcess | undefined): Promise<void> {
-  if (!child || child.exitCode !== null || child.killed) return;
-  child.kill("SIGTERM");
-  await Promise.race([
-    new Promise<void>((resolveExit) => child.once("exit", () => resolveExit())),
-    new Promise<void>((resolveTimeout) => setTimeout(resolveTimeout, 3_000)),
-  ]);
-  if (child.exitCode === null) child.kill("SIGKILL");
-}
-
 function waitForExit(
   child: ChildProcess,
 ): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
@@ -2145,8 +2137,8 @@ export async function executeOpenAiTunnelCli(
       process.removeListener("SIGINT", signalHandler);
       process.removeListener("SIGTERM", signalHandler);
     }
-    await terminateChild(tunnel);
-    await terminateChild(server);
+    await terminateOwnedTunnelChild(tunnel);
+    await terminateOwnedTunnelChild(server);
     try {
       unlinkSync(paths.healthUrl);
     } catch {
