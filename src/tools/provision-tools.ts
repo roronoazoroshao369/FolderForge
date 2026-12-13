@@ -143,12 +143,12 @@ export function provisionTools(): ToolDefinition[] {
         additionalProperties: false,
       },
       handler: async (args, ctx) =>
-        guard(() => {
+        guardAsync(async () => {
           const projectPath = resolveFolder(String(args.projectPath), ctx);
           const created = ctx.container.fleet.create({
             projectPath,
             name: args.name !== undefined ? String(args.name) : undefined,
-            port: args.port !== undefined ? Number(args.port) : undefined,
+            port: args.port !== undefined ? Number(args.port) : await ctx.container.fleet.availablePort(),
             toolsPreset: args.toolsPreset !== undefined ? String(args.toolsPreset) : undefined,
             policyMode: args.policyMode !== undefined ? String(args.policyMode) : undefined,
             terminalExecution: args.terminalExecution as FleetTerminalExecution | undefined,

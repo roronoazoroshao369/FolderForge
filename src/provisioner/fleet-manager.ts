@@ -1,3 +1,4 @@
+import { createServer } from 'node:net';
 /**
  * Per-folder MCP fleet provisioner (ADR-0012).
  *
@@ -2080,7 +2081,27 @@ export class FleetManager {
     return record;
   }
 
-  private allocatePort(): number {
+  async availablePort(): Promise<number> {
+    const busy = new Set<number>();
+    for (;;) {
+      const port = this.allocatePort(busy);
+      const free = await new Promise<boolean>((resolve, reject) => {
+        const probe = createServer();
+        probe.once('error', (error: NodeJS.ErrnoException) => {
+          if (error.code === 'EADDRINUSE') resolve(false);
+          else reject(error);
+        });
+        probe.listen({ host: '127.0.0.1', port, exclusive: true }, () => {
+          probe.close(error => error ? reject(error) : resolve(true));
+        });
+      });
+      // Advisory only. create() checks inventory again and startup still owns the final bind.
+      if (free && !this.instances.some(instance => instance.port === port)) return port;
+      busy.add(port);
+    }
+  }
+
+  private allocatePort(busy = new Set<number>()): number {
     const used = new Set(this.instances.map((instance) => instance.port));
     // Preserve the familiar automatic starting port, then use the remaining
     // unprivileged TCP port space rather than imposing an instance-count cap.
@@ -2089,7 +2110,7 @@ export class FleetManager {
       : [{ start: DEFAULT_PORT_START, end: 65535 }, { start: 1024, end: DEFAULT_PORT_START - 1 }];
     for (const range of ranges) {
       for (let port = range.start; port <= range.end; port += 1) {
-        if (!used.has(port)) return port;
+        if (!used.has(port) && !busy.has(port)) return port;
       }
     }
     throw new Error('No unassigned fleet port in the configured allocation range.');

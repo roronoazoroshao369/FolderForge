@@ -1,3 +1,4 @@
+import { createServer } from 'node:net';
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,6 +26,25 @@ function stubSpawner(calls: string[]) {
 }
 
 describe('FleetManager', () => {
+  it('skips a port held by another control plane during automatic provisioning', async () => {
+    const { root } = fixture();
+    const other = createServer();
+    await new Promise<void>((resolve, reject) => {
+      other.once('error', reject);
+      other.listen(0, '127.0.0.1', resolve);
+    });
+    try {
+      const address = other.address();
+      if (!address || typeof address === 'string') throw new Error('Missing TCP address');
+      const portRange = { start: address.port, end: address.port };
+      const fleet = new FleetManager(root, { portRange });
+      await expect(fleet.availablePort()).rejects.toThrow('No unassigned fleet port');
+      await new Promise<void>(resolve => other.close(() => resolve()));
+      expect(await fleet.availablePort()).toBe(address.port);
+    } finally {
+      if (other.listening) other.close();
+    }
+  });
   it('creates an instance, returns the token once, and persists only its hash', () => {
     const { root, project } = fixture();
     const fleet = new FleetManager(root);
