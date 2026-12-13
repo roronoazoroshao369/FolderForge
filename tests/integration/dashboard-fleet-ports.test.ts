@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -102,6 +102,13 @@ describe('Dashboard signed Fleet port settings', () => {
       expect(await h.post('/' + instance.id + '/port', { port, expectedPort: first }))
         .toMatchObject({ status: 409, message: expect.stringMatching(/cloudflare/i) });
       expect(h.container.fleet.get(instance.id).port).toBe(first);
+      const projectPath = join(h.root, 'new-project');
+      mkdirSync(projectPath);
+      expect(await h.post('', { projectPath, port })).toMatchObject({ status: 409, error: 'FLEET_PORT_BUSY' });
+      expect(h.container.fleet.list()).toHaveLength(1);
+      const auto = await h.post('', { projectPath });
+      expect(auto).toMatchObject({ status: 201, data: { port: expect.any(Number) } });
+      expect(auto.data!.port).not.toBe(port);
     } finally { await h.close(); }
   });
 

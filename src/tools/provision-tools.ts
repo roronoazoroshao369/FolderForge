@@ -157,7 +157,8 @@ export function provisionTools(): ToolDefinition[] {
             apiKey: args.apiKey !== undefined ? String(args.apiKey) : undefined,
             oauth: oauthFromArgs(args.oauth),
             actor: actorOf(ctx),
-          }, () => { resolveFolder(projectPath, ctx); });
+          }, () => { resolveFolder(projectPath, ctx); }, (candidate: number) =>
+            ctx.container.tunnels.list().some((tunnel: TunnelRecord) => tunnel.targetPort === candidate));
           ctx.container.audit.record({
             type: 'provision_event',
             summary: `create ${created.instance.id} (${created.instance.projectPath}:${created.instance.port}, auth=${created.instance.authMode}, preset=${created.instance.toolsPreset}, policy=${created.instance.policyMode})`,

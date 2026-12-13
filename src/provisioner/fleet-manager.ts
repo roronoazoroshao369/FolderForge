@@ -2236,12 +2236,24 @@ export class FleetManager {
   async createWithAvailablePort(
     input: Parameters<FleetManager['createUnlocked']>[0],
     revalidateScope: () => void,
+    isTunnelTarget: (port: number) => boolean,
   ): Promise<ReturnType<FleetManager['createUnlocked']>> {
     this.assertEnabled();
     const busy = new Set<number>();
     for (;;) {
       const port = input.port ?? this.allocatePort(busy);
       if (input.port !== undefined) this.assertPort(port);
+      // A stopped/failed mapping is not proof that external exposure ended.
+      // Consult the current host inventory again after asynchronous bind.
+      const excluded = () => {
+        if (!isTunnelTarget(port)) return false;
+        if (input.port !== undefined) {
+          throw new Error(`Port ${port} is already referenced by a Cloudflare tunnel. Choose a different port.`);
+        }
+        busy.add(port);
+        return true;
+      };
+      if (excluded()) continue;
       const reservation = await this.reserveLoopbackPort(port);
       if (!reservation) {
         if (input.port !== undefined) {
@@ -2259,6 +2271,7 @@ export class FleetManager {
           continue;
         }
         revalidateScope();
+        if (excluded()) continue;
         return this.create({ ...input, port });
       } finally {
         await this.releaseLoopbackPort(reservation);
