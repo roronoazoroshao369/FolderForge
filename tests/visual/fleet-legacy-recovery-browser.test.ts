@@ -29,7 +29,15 @@ async function withDashboard<T>(
   const config = defaultConfig(root);
   config.policy.defaultMode = 'dev';
   const container = new Container(config);
-  if (fixtureEpoch) Object.assign(container, { fleet: new FleetManager(root, { runtimeEpoch: () => fixtureEpoch }) });
+  if (fixtureEpoch) {
+    Object.assign(container, {
+      fleet: new FleetManager(root, {
+        runtimeEpoch: () => fixtureEpoch,
+        // Only the isolated simulator supplies this explicit trust input.
+        runtimeProofProtected: () => true,
+      }),
+    });
+  }
   const dashboardCredential = 'local-synthetic-legacy-fleet';
   const server = startDashboard(container, buildRegistry(container), {
     host: '127.0.0.1', port: 0, token: dashboardCredential, requireAuth: true,
