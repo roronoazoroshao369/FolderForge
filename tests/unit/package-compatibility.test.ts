@@ -62,6 +62,22 @@ describe('package and CI compatibility contract', () => {
     expect(smoke).not.toContain('commandInvocation');
   });
 
+  it('keeps the PNG artifact decoder in production-only installs', () => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+      dependencies: Record<string, string>;
+      devDependencies: Record<string, string>;
+    };
+    const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')) as {
+      packages: Record<string, { dev?: boolean; devDependencies?: Record<string, string> }>;
+    };
+    // The artifact store imports pngjs at startup, before any MCP transport runs.
+    expect(pkg.dependencies.pngjs).toBeTruthy();
+    expect(pkg.devDependencies.pngjs).toBeUndefined();
+    expect(lock.packages[''].devDependencies?.pngjs).toBeUndefined();
+    expect(lock.packages['node_modules/pngjs']).toBeDefined();
+    expect(lock.packages['node_modules/pngjs'].dev).not.toBe(true);
+  });
+
   it('pins patched runtime dependencies in both manifest and lockfile', () => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
       dependencies?: Record<string, string>;
