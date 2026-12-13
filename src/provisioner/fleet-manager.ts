@@ -1,4 +1,3 @@
-import { createServer } from 'node:net';
 /**
  * Per-folder MCP fleet provisioner (ADR-0012).
  *
@@ -25,6 +24,7 @@ import { createServer } from 'node:net';
  */
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createServer, type Server } from 'node:net';
 import {
   closeSync,
   fchmodSync,
@@ -2081,24 +2081,79 @@ export class FleetManager {
     return record;
   }
 
+  /**
+   * Network-facing creation owns a temporary loopback reservation until the
+   * synchronous inventory commit finishes. Stopped records reserve an
+   * inventory port, not a permanent OS socket: startup must still bind it.
+   */
+  async createWithAvailablePort(
+    input: Parameters<FleetManager['createUnlocked']>[0],
+    revalidateScope: () => void,
+  ): Promise<ReturnType<FleetManager['createUnlocked']>> {
+    this.assertEnabled();
+    const busy = new Set<number>();
+    for (;;) {
+      const port = input.port ?? this.allocatePort(busy);
+      if (input.port !== undefined) this.assertPort(port);
+      const reservation = await this.reserveLoopbackPort(port);
+      if (!reservation) {
+        if (input.port !== undefined) {
+          throw new Error(`Port ${port} is already in use by another loopback listener. Choose a different port.`);
+        }
+        busy.add(port);
+        continue;
+      }
+      try {
+        // Another request may have committed while this probe awaited the
+        // kernel. Re-read the local inventory, then apply the durable writer
+        // guard in create(); never retry a stale/uncertain inventory mutation.
+        if (input.port === undefined && this.portAssigned(port)) {
+          busy.add(port);
+          continue;
+        }
+        revalidateScope();
+        return this.create({ ...input, port });
+      } finally {
+        await this.releaseLoopbackPort(reservation);
+      }
+    }
+  }
+
+  /** An advisory point-in-time probe, not a lease or a startup guarantee. */
+  async checkPortAvailability(port: number, exceptId?: string): Promise<boolean> {
+    this.assertEnabled();
+    this.validatePortNumber(port);
+    this.assertInventoryBeforePersist();
+    if (this.portAssigned(port, exceptId)) return false;
+    const reservation = await this.reserveLoopbackPort(port);
+    if (!reservation) return false;
+    await this.releaseLoopbackPort(reservation);
+    this.assertInventoryBeforePersist();
+    return !this.portAssigned(port, exceptId);
+  }
+
   async availablePort(): Promise<number> {
     const busy = new Set<number>();
     for (;;) {
       const port = this.allocatePort(busy);
-      const free = await new Promise<boolean>((resolve, reject) => {
-        const probe = createServer();
-        probe.once('error', (error: NodeJS.ErrnoException) => {
-          if (error.code === 'EADDRINUSE') resolve(false);
-          else reject(error);
-        });
-        probe.listen({ host: '127.0.0.1', port, exclusive: true }, () => {
-          probe.close(error => error ? reject(error) : resolve(true));
-        });
-      });
-      // Advisory only. create() checks inventory again and startup still owns the final bind.
-      if (free && !this.instances.some(instance => instance.port === port)) return port;
+      if (await this.checkPortAvailability(port)) return port;
       busy.add(port);
     }
+  }
+
+  private reserveLoopbackPort(port: number): Promise<Server | undefined> {
+    return new Promise((resolvePort, reject) => {
+      const probe = createServer(socket => socket.destroy());
+      probe.once('error', (error: NodeJS.ErrnoException) => {
+        if (error.code === 'EADDRINUSE') resolvePort(undefined);
+        else reject(error);
+      });
+      probe.listen({ host: '127.0.0.1', port, exclusive: true }, () => resolvePort(probe));
+    });
+  }
+
+  private releaseLoopbackPort(reservation: Server): Promise<void> {
+    return new Promise(resolveClose => reservation.close(() => resolveClose()));
   }
 
   private allocatePort(busy = new Set<number>()): number {
@@ -2116,13 +2171,19 @@ export class FleetManager {
     throw new Error('No unassigned fleet port in the configured allocation range.');
   }
 
-  private assertPort(port: number): void {
+  private validatePortNumber(port: number): void {
     if (!Number.isInteger(port) || port < 1024 || port > 65535) {
       throw new Error(`Invalid port: ${port} (expected an integer in 1024-65535).`);
     }
-    if (this.instances.some((instance) => instance.port === port)) {
-      throw new Error(`Port ${port} is already assigned to another fleet instance.`);
-    }
+  }
+
+  private portAssigned(port: number, exceptId?: string): boolean {
+    return this.instances.some(instance => instance.port === port && instance.id !== exceptId);
+  }
+
+  private assertPort(port: number): void {
+    this.validatePortNumber(port);
+    if (this.portAssigned(port)) throw new Error(`Port ${port} is already assigned to another fleet instance.`);
   }
 
   private assertSpawnReady(managed = false): void {

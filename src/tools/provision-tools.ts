@@ -145,10 +145,10 @@ export function provisionTools(): ToolDefinition[] {
       handler: async (args, ctx) =>
         guardAsync(async () => {
           const projectPath = resolveFolder(String(args.projectPath), ctx);
-          const created = ctx.container.fleet.create({
+          const created = await ctx.container.fleet.createWithAvailablePort({
             projectPath,
             name: args.name !== undefined ? String(args.name) : undefined,
-            port: args.port !== undefined ? Number(args.port) : await ctx.container.fleet.availablePort(),
+            port: args.port !== undefined ? Number(args.port) : undefined,
             toolsPreset: args.toolsPreset !== undefined ? String(args.toolsPreset) : undefined,
             policyMode: args.policyMode !== undefined ? String(args.policyMode) : undefined,
             terminalExecution: args.terminalExecution as FleetTerminalExecution | undefined,
@@ -157,7 +157,7 @@ export function provisionTools(): ToolDefinition[] {
             apiKey: args.apiKey !== undefined ? String(args.apiKey) : undefined,
             oauth: oauthFromArgs(args.oauth),
             actor: actorOf(ctx),
-          });
+          }, () => { resolveFolder(projectPath, ctx); });
           ctx.container.audit.record({
             type: 'provision_event',
             summary: `create ${created.instance.id} (${created.instance.projectPath}:${created.instance.port}, auth=${created.instance.authMode}, preset=${created.instance.toolsPreset}, policy=${created.instance.policyMode})`,
