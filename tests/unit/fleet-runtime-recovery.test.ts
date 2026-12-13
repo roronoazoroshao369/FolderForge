@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { withLegacyFleetRuntime } from '../fixtures/fleet-legacy-runtime.js';
 import { stoppedFleetPorts } from '../fixtures/fleet-ports.js';
@@ -139,6 +140,7 @@ describe('persisted legacy Fleet recovery', () => {
       let observedBeforeSpawn: boolean | undefined;
       const options = {
         runtimeEpoch: () => ({ host: 'a'.repeat(64), boot }), isAlive: () => false,
+        mainJs: fileURLToPath(import.meta.url),
         spawn: () => {
           observedBeforeSpawn = existsSync(proof);
           return { sessionId: 'session-fixture', pid: undefined };
