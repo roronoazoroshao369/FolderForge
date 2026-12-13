@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, renameSync, symlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { withLegacyFleetRuntime } from '../fixtures/fleet-legacy-runtime.js';
 import { stoppedFleetPorts } from '../fixtures/fleet-ports.js';
@@ -126,5 +127,92 @@ describe('persisted legacy Fleet recovery', () => {
       expect(readFileSync(fixture.inventoryPath, 'utf8')).toBe(previous);
       await fixture.assertForeignAlive();
     }, { runtime: { pid: 100_003, leaseId: 'lse_123456789abc' } });
+  });
+
+  it.each(['normal', 'tunnel'] as const)('invalidates verified recovery before a new %s launch', async kind => {
+    await withLegacyFleetRuntime(async fixture => {
+      let boot = 'b'.repeat(64);
+      let observedBeforeSpawn: boolean | undefined;
+      const options = {
+        runtimeEpoch: () => ({ host: 'a'.repeat(64), boot }), isAlive: () => false,
+        spawn: () => {
+          observedBeforeSpawn = existsSync(proof);
+          return { sessionId: 'session-fixture', pid: undefined };
+        },
+      };
+      const old = new FleetManager(fixture.root, options) as FleetManager & {
+        recoverRuntime(id: string, expectedPort: number): ReturnType<FleetManager['get']>;
+        hasVerifiedRuntimeRecovery(id: string): boolean;
+      };
+      const proof = join(dirname(fixture.configPath), fixture.id + '.runtime-proof.json');
+      expect(() => old.recoverRuntime(fixture.id, fixture.port)).toThrow('FLEET_RUNTIME_BOOT_WITNESS_RECORDED');
+      boot = 'c'.repeat(64);
+      const next = new FleetManager(fixture.root, options) as typeof old;
+      next.recoverRuntime(fixture.id, fixture.port);
+      expect(next.hasVerifiedRuntimeRecovery(fixture.id)).toBe(true);
+
+      const [port] = await stoppedFleetPorts();
+      await next.updatePort(fixture.id, port, fixture.port, () => true);
+      const tunnel = fixture.instance.openAiTunnel!;
+      if (kind === 'normal') next.start(fixture.id);
+      else next.startOpenAiTunnel(fixture.id, { tunnelId: tunnel.tunnelId, apiKeyEnv: tunnel.apiKeyEnv });
+      expect(observedBeforeSpawn).toBe(false);
+      expect(next.hasVerifiedRuntimeRecovery(fixture.id)).toBe(false);
+      const reread = new FleetManager(fixture.root, options) as typeof old;
+      expect(reread.hasVerifiedRuntimeRecovery(fixture.id)).toBe(false);
+      await fixture.assertForeignAlive();
+    });
+  });
+
+  it.skipIf(process.platform === 'win32').each(['permissive', 'symlink'])('rejects an unsafe witness file: %s', async kind => {
+    await withLegacyFleetRuntime(async fixture => {
+      let boot = 'b'.repeat(64);
+      const options = { runtimeEpoch: () => ({ host: 'a'.repeat(64), boot }), isAlive: () => false };
+      const old = new FleetManager(fixture.root, options) as FleetManager & {
+        recoverRuntime(id: string, expectedPort: number): ReturnType<FleetManager['get']>;
+        hasVerifiedRuntimeRecovery(id: string): boolean;
+      };
+      const proof = join(dirname(fixture.configPath), fixture.id + '.runtime-proof.json');
+      const previous = readFileSync(fixture.inventoryPath, 'utf8');
+      expect(() => old.recoverRuntime(fixture.id, fixture.port)).toThrow('FLEET_RUNTIME_BOOT_WITNESS_RECORDED');
+      const witness = readFileSync(proof, 'utf8');
+      if (kind === 'permissive') chmodSync(proof, 0o644);
+      else {
+        const localTarget = join(fixture.root, 'moved-proof-fixture');
+        renameSync(proof, localTarget);
+        symlinkSync(localTarget, proof);
+      }
+      boot = 'c'.repeat(64);
+      const next = new FleetManager(fixture.root, options) as typeof old;
+      expect(() => next.recoverRuntime(fixture.id, fixture.port)).toThrow('FLEET_RUNTIME_TEARDOWN_UNVERIFIED');
+      expect(next.hasVerifiedRuntimeRecovery(fixture.id)).toBe(false);
+      expect(readFileSync(fixture.inventoryPath, 'utf8')).toBe(previous);
+      expect(readFileSync(proof, 'utf8')).toBe(witness);
+      await fixture.assertForeignAlive();
+    });
+  });
+
+  it('does not silently fold a concurrent manager edit into a witnessed recovery', async () => {
+    await withLegacyFleetRuntime(async fixture => {
+      let boot = 'b'.repeat(64);
+      const options = { runtimeEpoch: () => ({ host: 'a'.repeat(64), boot }), isAlive: () => false };
+      const old = new FleetManager(fixture.root, options) as FleetManager & {
+        recoverRuntime(id: string, expectedPort: number): ReturnType<FleetManager['get']>;
+        hasVerifiedRuntimeRecovery(id: string): boolean;
+      };
+      const proof = join(dirname(fixture.configPath), fixture.id + '.runtime-proof.json');
+      expect(() => old.recoverRuntime(fixture.id, fixture.port)).toThrow('FLEET_RUNTIME_BOOT_WITNESS_RECORDED');
+      const witness = readFileSync(proof, 'utf8');
+      const peer = new FleetManager(fixture.root, options) as typeof old;
+      const booted = new FleetManager(fixture.root, options) as typeof old;
+      peer.setAutoRestart(fixture.id, true);
+      const current = readFileSync(fixture.inventoryPath, 'utf8');
+      boot = 'c'.repeat(64);
+      expect(() => booted.recoverRuntime(fixture.id, fixture.port)).toThrow(/STALE_WRITER|FLEET_AUTHORITY_STALE/);
+      expect(booted.hasVerifiedRuntimeRecovery(fixture.id)).toBe(false);
+      expect(readFileSync(fixture.inventoryPath, 'utf8')).toBe(current);
+      expect(readFileSync(proof, 'utf8')).toBe(witness);
+      await fixture.assertForeignAlive();
+    });
   });
 });
