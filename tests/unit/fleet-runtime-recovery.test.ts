@@ -32,7 +32,7 @@ describe('persisted legacy Fleet recovery', () => {
     await withLegacyFleetRuntime(async fixture => {
       const host = 'a'.repeat(64);
       let boot = 'b'.repeat(64);
-      const options = { runtimeEpoch: () => ({ host, boot }), isAlive: () => false };
+      const options = { runtimeProofProtected: () => true, runtimeEpoch: () => ({ host, boot }), isAlive: () => false };
       const legacy = new FleetManager(fixture.root, options) as FleetManager & {
         recoverRuntime(id: string, expectedPort: number): ReturnType<FleetManager['get']>;
         hasVerifiedRuntimeRecovery(id: string): boolean;
@@ -89,7 +89,7 @@ describe('persisted legacy Fleet recovery', () => {
     await withLegacyFleetRuntime(async fixture => {
       let host = 'a'.repeat(64);
       let boot = 'b'.repeat(64);
-      const options = { runtimeEpoch: () => ({ host, boot }), isAlive: () => false };
+      const options = { runtimeProofProtected: () => true, runtimeEpoch: () => ({ host, boot }), isAlive: () => false };
       const old = new FleetManager(fixture.root, options) as FleetManager & {
         recoverRuntime(id: string, expectedPort: number): ReturnType<FleetManager['get']>;
         hasVerifiedRuntimeRecovery(id: string): boolean;
@@ -110,6 +110,7 @@ describe('persisted legacy Fleet recovery', () => {
     await withLegacyFleetRuntime(async fixture => {
       let boot = 'b'.repeat(64);
       const options = {
+        runtimeProofProtected: () => true,
         runtimeEpoch: () => ({ host: 'a'.repeat(64), boot }),
         isAlive: (pid: number) => pid === 100_003,
         cmdlineOf: () => undefined,
@@ -139,6 +140,7 @@ describe('persisted legacy Fleet recovery', () => {
       let boot = 'b'.repeat(64);
       let observedBeforeSpawn: boolean | undefined;
       const options = {
+        runtimeProofProtected: () => true,
         runtimeEpoch: () => ({ host: 'a'.repeat(64), boot }), isAlive: () => false,
         mainJs: fileURLToPath(import.meta.url),
         spawn: () => {
@@ -174,7 +176,7 @@ describe('persisted legacy Fleet recovery', () => {
   it.skipIf(process.platform === 'win32').each(['permissive', 'symlink'])('rejects an unsafe witness file: %s', async kind => {
     await withLegacyFleetRuntime(async fixture => {
       let boot = 'b'.repeat(64);
-      const options = { runtimeEpoch: () => ({ host: 'a'.repeat(64), boot }), isAlive: () => false };
+      const options = { runtimeProofProtected: () => true, runtimeEpoch: () => ({ host: 'a'.repeat(64), boot }), isAlive: () => false };
       const old = new FleetManager(fixture.root, options) as FleetManager & {
         recoverRuntime(id: string, expectedPort: number): ReturnType<FleetManager['get']>;
         hasVerifiedRuntimeRecovery(id: string): boolean;
@@ -202,7 +204,7 @@ describe('persisted legacy Fleet recovery', () => {
   it('does not silently fold a concurrent manager edit into a witnessed recovery', async () => {
     await withLegacyFleetRuntime(async fixture => {
       let boot = 'b'.repeat(64);
-      const options = { runtimeEpoch: () => ({ host: 'a'.repeat(64), boot }), isAlive: () => false };
+      const options = { runtimeProofProtected: () => true, runtimeEpoch: () => ({ host: 'a'.repeat(64), boot }), isAlive: () => false };
       const old = new FleetManager(fixture.root, options) as FleetManager & {
         recoverRuntime(id: string, expectedPort: number): ReturnType<FleetManager['get']>;
         hasVerifiedRuntimeRecovery(id: string): boolean;
@@ -231,6 +233,7 @@ describe('persisted legacy Fleet recovery', () => {
       state.instances[0]!.runtimeRecovered = true;
       writeFileSync(fixture.inventoryPath, JSON.stringify(state, null, 2), { mode: 0o600 });
       const fleet = new FleetManager(fixture.root, {
+        runtimeProofProtected: () => true,
         runtimeEpoch: () => ({ host: 'a'.repeat(64), boot: 'c'.repeat(64) }),
         isAlive: () => false,
       } as ConstructorParameters<typeof FleetManager>[1]) as FleetManager & {
@@ -241,6 +244,54 @@ describe('persisted legacy Fleet recovery', () => {
       const [nextPort] = await stoppedFleetPorts();
       await expect(fleet.updatePort(fixture.id, nextPort, fixture.port, () => true)).rejects.toThrow();
       expect(fleet.get(fixture.id)).toMatchObject({ state: 'failed', port: fixture.port, openAiTunnel: { state: 'stopped' } });
+      await fixture.assertForeignAlive();
+    });
+  });
+
+  it('does not create a boot witness without the protected-runtime decision', async () => {
+    await withLegacyFleetRuntime(async fixture => {
+      const options = {
+        runtimeEpoch: () => ({ host: 'a'.repeat(64), boot: 'b'.repeat(64) }),
+        isAlive: () => false,
+      };
+      const fleet = new FleetManager(fixture.root, options);
+      const state = readFileSync(fixture.inventoryPath, 'utf8');
+      const proof = join(dirname(fixture.configPath), fixture.id + '.runtime-proof.json');
+      expect(() => fleet.recoverRuntime(fixture.id, fixture.port)).toThrow('FLEET_RUNTIME_TEARDOWN_UNVERIFIED');
+      expect(existsSync(proof)).toBe(false);
+      expect(readFileSync(fixture.inventoryPath, 'utf8')).toBe(state);
+      expect(fleet.get(fixture.id).runtimeRecovered).toBeUndefined();
+      await fixture.assertForeignAlive();
+    });
+  });
+
+  it('withholds existing proof when protection is no longer established without rewriting it', async () => {
+    await withLegacyFleetRuntime(async fixture => {
+      let boot = 'b'.repeat(64);
+      let protectedHost = true;
+      const options = {
+        runtimeEpoch: () => ({ host: 'a'.repeat(64), boot }),
+        runtimeProofProtected: () => protectedHost,
+        isAlive: () => false,
+      };
+      const old = new FleetManager(fixture.root, options);
+      const proof = join(dirname(fixture.configPath), fixture.id + '.runtime-proof.json');
+      expect(() => old.recoverRuntime(fixture.id, fixture.port)).toThrow('FLEET_RUNTIME_BOOT_WITNESS_RECORDED');
+      boot = 'c'.repeat(64);
+      const next = new FleetManager(fixture.root, options);
+      next.recoverRuntime(fixture.id, fixture.port);
+      expect(next.hasVerifiedRuntimeRecovery(fixture.id)).toBe(true);
+      const state = readFileSync(fixture.inventoryPath, 'utf8');
+      const previousProof = readFileSync(proof, 'utf8');
+
+      protectedHost = false;
+      expect(next.hasVerifiedRuntimeRecovery(fixture.id)).toBe(false);
+      expect(next.get(fixture.id).runtimeRecovered).toBeUndefined();
+      expect(() => next.recoverRuntime(fixture.id, fixture.port)).toThrow('FLEET_RUNTIME_TEARDOWN_UNVERIFIED');
+      const [other] = await stoppedFleetPorts();
+      await expect(next.updatePort(fixture.id, other, fixture.port, () => true)).rejects.toThrow();
+      expect(readFileSync(fixture.inventoryPath, 'utf8')).toBe(state);
+      expect(readFileSync(proof, 'utf8')).toBe(previousProof);
       await fixture.assertForeignAlive();
     });
   });
