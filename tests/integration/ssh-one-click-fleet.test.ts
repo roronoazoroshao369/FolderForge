@@ -393,7 +393,9 @@ describe('SSH-verified one-click Fleet enrollment', () => {
     }
     const occupied = await request(port);
     expect(occupied.status).toBe(409);
-    expect(await occupied.json()).toMatchObject({ error: expect.stringContaining(`Port ${port} is already in use`) });
+    expect(await occupied.json()).toMatchObject({
+      error: 'FLEET_PORT_BUSY', message: expect.stringContaining('MCP port is in use'),
+    });
     expect(h.container.fleet.list().map(instance => instance.id)).toEqual([h.instance.id]);
     expect(start).not.toHaveBeenCalled();
     const health = await fetch(`http://127.0.0.1:${port}/`);
