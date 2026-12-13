@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Boxes,
   Copy,
@@ -18,6 +18,12 @@ import { openAiTunnelUiState, openAiTunnelStopToast } from '../fleet-openai-tunn
 import { FolderPicker } from '../FolderPicker';
 import { fleetDeleteRetryChoices, retryFleetDeletion, type FleetDeleteFailure, type FleetDeleteResponse } from '../fleet-delete-retry';
 import { fleetPortEditBlockReason, FleetCreatePort, FleetPortEditor, useFleetPortDraft } from '../FleetPorts';
+import {
+  fleetRuntimeRecoveryFailure,
+  fleetRuntimeRecoveryOutcome,
+  fleetRuntimeRecoveryTarget,
+  type FleetRuntimeRecoveryTarget,
+} from '../fleet-runtime-recovery';
 import {
   Banner,
   Button,
@@ -135,6 +141,10 @@ export function FleetScreen() {
   const [deleteConfirmation, setDeleteConfirmation] = useState('');
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteNotice, setDeleteNotice] = useState<string | null>(null);
+  const [recoverTarget, setRecoverTarget] = useState<FleetRuntimeRecoveryTarget | null>(null);
+  const [recoverBusy, setRecoverBusy] = useState(false);
+  const [recoverError, setRecoverError] = useState<string | null>(null);
+  const recoveryInFlight = useRef(false);
   const [ownerSessionVerified, setOwnerSessionVerified] = useState<boolean | null>(null);
   const [grantsByInstance, setGrantsByInstance] = useState<Record<string, 'approved' | 'not_requested' | 'unavailable'>>({});
   const [configFor, setConfigFor] = useState<FleetInstance | null>(null);
@@ -274,6 +284,42 @@ export function FleetScreen() {
       setDeleteRetrySelection([]);
       fleet.reload();
       tunnels.reload();
+    }
+  };
+
+  const recoverFleetRuntime = async () => {
+    if (!recoverTarget || recoveryInFlight.current || deleteBusy || action.busy) return;
+    const current = fleet.data?.instances.find(instance => instance.id === recoverTarget.id);
+    const observed = current && fleetRuntimeRecoveryTarget(current, signedDashboardOwner, !fleet.loading && fleet.error === null);
+    if (!observed || observed.expectedPort !== recoverTarget.expectedPort) {
+      setRecoverError('The Fleet state changed or could not be refreshed. Review its current state before trying again.');
+      return;
+    }
+    recoveryInFlight.current = true;
+    setRecoverBusy(true);
+    setRecoverError(null);
+    try {
+      const headers = await resolveOwnerHeaders();
+      const result = await api<{ ok?: boolean; data?: FleetInstance; error?: string }>(
+        `/fleet/${encodeURIComponent(recoverTarget.id)}/recover`,
+        { method: 'POST', sensitive: true, headers, body: { expectedPort: recoverTarget.expectedPort } },
+      );
+      const outcome = fleetRuntimeRecoveryOutcome(result, recoverTarget);
+      if (outcome.kind === 'success') {
+        setRecoverTarget(null);
+        toast('success', outcome.message);
+      } else setRecoverError(outcome.message);
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
+        ? error.code : undefined;
+      setRecoverError(fleetRuntimeRecoveryFailure(code));
+    } finally {
+      // Only GET /fleet may update the controls. A response or local assumption
+      // never clears a lease or promotes cached state to recovered.
+      fleet.reload();
+      tunnels.reload();
+      recoveryInFlight.current = false;
+      setRecoverBusy(false);
     }
   };
 
@@ -716,7 +762,7 @@ export function FleetScreen() {
           <div className="flex flex-wrap items-center justify-end gap-2">
             <span className="text-xs text-muted">{instances.length} provisioned</span>
             {instances.length > 0 ? (
-              <Button variant="danger" size="sm" disabled={!signedDashboardOwner || fleet.loading || deleteBusy}
+              <Button variant="danger" size="sm" disabled={!signedDashboardOwner || fleet.loading || deleteBusy || recoverBusy}
                 title={signedDashboardOwner ? 'Delete all Fleet instances' : 'Open the signed Dashboard link to delete Fleets'}
                 onClick={() => {
                   setDeleteTarget({ ids: instances.map(instance => instance.id) });
@@ -746,6 +792,7 @@ export function FleetScreen() {
               const stopBusy = openAiStopBusy === instance.id;
               const needsOwnerVerification = ownerSessionVerified === false;
               const portBlocked = portEditBlockedReason(instance);
+              const canRecover = fleetRuntimeRecoveryTarget(instance, signedDashboardOwner, !fleet.loading && fleet.error === null);
               return (
                 <div key={instance.id} className="grid gap-3 rounded-[14px] border border-border bg-gradient-to-b from-panel-2 to-panel p-4">
                   <div className="flex min-w-0 items-start justify-between gap-3">
@@ -781,7 +828,7 @@ export function FleetScreen() {
                   </div>
 
                   <div className="flex justify-end">
-                    <Button variant="danger" size="sm" disabled={!signedDashboardOwner || deleteBusy || action.busy}
+                    <Button variant="danger" size="sm" disabled={!signedDashboardOwner || deleteBusy || action.busy || recoverBusy}
                       title={signedDashboardOwner ? 'Delete only this Fleet' : 'Open the signed Dashboard link to delete Fleets'}
                       onClick={() => {
                         setDeleteTarget({ ids: [instance.id], single: instance.id });
@@ -802,6 +849,12 @@ export function FleetScreen() {
                           <Button size="sm" variant="ghost" disabled={portBlocked !== null}
                             title={portBlocked ?? 'Edit the loopback MCP port'}
                             onClick={() => setPortEditId(instance.id)}>Edit MCP port</Button>
+                          {canRecover ? (
+                            <Button size="sm" variant="ghost" disabled={recoverBusy || deleteBusy || action.busy}
+                              onClick={() => { setRecoverTarget(canRecover); setRecoverError(null); }}>
+                              Recover Fleet runtime<span className="sr-only"> {instance.id}</span>
+                            </Button>
+                          ) : null}
                           {portBlocked ? <span className="basis-full text-muted">{portBlocked}</span> : null}
                         </div>
                       </>
@@ -1033,6 +1086,25 @@ export function FleetScreen() {
                 onClick={() => void deleteFleet()}>
                 {deleteTarget.retry ? 'Confirm retry' : deleteTarget.single ? 'Confirm delete Fleet' : 'Confirm delete all'}
               </Button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
+
+      {recoverTarget ? (
+        <Modal open title="Recover Fleet runtime" onClose={() => { if (!recoverBusy) setRecoverTarget(null); }}>
+          <div className="grid gap-3">
+            <p className="text-sm text-muted">
+              Recheck the Fleet-owned runtime for <Code>{recoverTarget.id}</Code> (MCP port {recoverTarget.expectedPort}).
+              An unrelated process on this port is not part of Fleet. If the runtime cannot be verified,
+              the Fleet is retained. This does not delete project files or change saved credentials or the Tunnel ID.
+            </p>
+            <ErrorNote message={recoverError} />
+            <div className="flex justify-end gap-2">
+              <Button disabled={recoverBusy} onClick={() => setRecoverTarget(null)}>Cancel</Button>
+              <Button variant="primary" busy={recoverBusy}
+                disabled={!signedDashboardOwner || deleteBusy || action.busy}
+                onClick={() => void recoverFleetRuntime()}>Confirm recovery</Button>
             </div>
           </div>
         </Modal>

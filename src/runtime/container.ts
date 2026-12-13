@@ -111,6 +111,18 @@ export class Container {
         config.terminal.sandbox.requireInDanger === false,
       requireManagedAuthority: true,
       disabled: runtimeOptions.managedFleetChild === true,
+      // Check the effective policy, not just defaultConfig. A custom deny
+      // list may replace the shipped exclusions. Do not accept a witness in
+      // a project that omitted the control-plane protection contract.
+      runtimeProofProtected: id => {
+        const root = config.workspace.defaultProject;
+        const globs = config.workspace.deniedGlobs;
+        return ['fleet/**', 'fleet.json', 'fleet.json.*.tmp', 'control-auth.json', 'control-auth.json.*.tmp']
+          .every(suffix => globs.includes('**/.folderforge/' + suffix)) &&
+          ['fleet.json', 'control-auth.json', 'fleet-profile.journal', 'fleet-profile.lock',
+            'fleet/' + id + '.runtime-proof.json', 'fleet/' + id + '.yaml', 'fleet/' + id + '.openai-key']
+            .every(path => this.policy.path.isDenied(resolve(root, '.folderforge', path), root));
+      },
       resolveTrustedHostConsent: () => this.trustedHostConsentService(),
       spawnManaged: (executable, args, cwd, displayCommand, env) =>
         this.processes.startIpc(executable, args, cwd, displayCommand, env),

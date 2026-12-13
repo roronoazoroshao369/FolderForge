@@ -480,3 +480,6 @@ export class FleetProfileTransaction {
     });
   }
 }
+
+// Reuse the same protected-file and durability contract for runtime witnesses.
+export { safeRead as readPrivateFleetFile, durableWrite as writePrivateFleetFile, syncDir as syncFleetDirectory };

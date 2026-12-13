@@ -42,6 +42,7 @@ import {
 import { basename, dirname, resolve } from 'node:path';
 import { canonicalCandidatePath, canonicalExistingPath, samePath } from '../core/path-identity.js';
 import { FleetProfileTransaction } from './fleet-profile-transaction.js';
+import { FleetRuntimeProof, linuxFleetRuntimeEpoch, type FleetRuntimeEpoch } from './fleet-runtime-proof.js';
 import { reconcilePassiveFleetInventory } from './fleet-passive-reconcile.js';
 import { FleetIpcAuthority, FLEET_MANAGED_IPC_FLAG, type FleetAuthorizeManaged } from './fleet-ipc.js';
 import type { ChildProcess } from 'node:child_process';
@@ -140,6 +141,8 @@ export interface FleetInstance {
   lastError?: string;
   /** Reattached workspaces always require an exact owner grant, not legacy startup opt-in. */
   workspaceReattached?: true;
+  /** Derived owner-visible status, never accepted as durable evidence. */
+  runtimeRecovered?: true;
 }
 
 export interface FleetSpawnResult {
@@ -187,6 +190,10 @@ export interface FleetManagerOptions {
   peekTunnelSession?: FleetLogReader;
   probe?: FleetHealthProbe;
   isAlive?: FleetPidAlive;
+  /** Trusted constructor dependency for host evidence; never a request or environment option. */
+  runtimeEpoch?: () => FleetRuntimeEpoch | undefined;
+  /** Runtime must attest effective control-state exclusions; absence refuses recovery. */
+  runtimeProofProtected?: (id: string) => boolean;
   onExit?: FleetExitSubscribe;
   /** Entrypoint of the built runtime; defaults to <dist>/main.js. */
   mainJs?: string;
@@ -514,6 +521,7 @@ export class FleetManager {
   private persistedInventorySnapshot = '[]';
   private readonly allowTrustedHostExecution: boolean;
   private readonly profileTransaction: FleetProfileTransaction;
+  private readonly runtimeProof: FleetRuntimeProof;
   private activeProfileAuthorization: ((id: string, tuple: FleetProfileTuple, digest: string) => void) | undefined;
   private trustedHostConsent: TrustedHostConsentService | undefined;
   private readonly consentResolver: (() => TrustedHostConsentService | null) | undefined;
@@ -523,6 +531,9 @@ export class FleetManager {
     const stateDir = resolve(projectRoot, '.folderforge');
     this.statePath = resolve(stateDir, 'fleet.json');
     this.fleetDir = resolve(stateDir, 'fleet');
+    this.runtimeProof = new FleetRuntimeProof(this.fleetDir,
+      options.runtimeEpoch ?? (() => linuxFleetRuntimeEpoch(this.fleetDir)),
+      options.runtimeProofProtected ?? (() => false));
     this.mainJs = options.mainJs ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', 'main.js');
     this.portRange = options.portRange;
     this.spawnFn = options.spawn;
@@ -562,11 +573,78 @@ export class FleetManager {
   list(): FleetInstance[] {
     if (this.disabled) return [];
     this.recoverPendingProfile();
-    return this.instances.map(cloneInstance);
+    return this.instances.map(record => this.runtimeView(record));
   }
 
   get(id: string): FleetInstance {
-    return cloneInstance(this.mutable(id));
+    return this.runtimeView(this.mutable(id));
+  }
+
+  /** Recovery evidence is server-derived and is never a field of the durable
+   * Fleet record. A stale inventory or undecidable proof is a refusal. */
+  private runtimeView(record: FleetInstance): FleetInstance {
+    const copy = cloneInstance(record);
+    delete copy.runtimeRecovered;
+    if (this.hasVerifiedRuntimeRecovery(record.id)) copy.runtimeRecovered = true;
+    return copy;
+  }
+
+  hasVerifiedRuntimeRecovery(id: string): boolean {
+    if (this.disabled || this.managedAuthorities.has(id)) return false;
+    const row = this.instances.find(value => value.id === id);
+    if (!row || row.state !== 'stopped' || row.pid !== undefined || row.leaseId !== undefined ||
+        row.sessionId !== undefined || normalStopUnverified(row) || tunnelMayBeExecuting(row.openAiTunnel) ||
+        (row.openAiTunnel && (row.openAiTunnel.state !== 'stopped' || row.openAiTunnel.leaseId !== undefined)) ||
+        !this.runtimeProof.verified(row)) return false;
+    try {
+      this.assertDeletionInventoryCurrent();
+      const matches = (JSON.parse(this.persistedInventorySnapshot) as FleetInstance[]).filter(value => value.id === id);
+      return matches.length === 1 && JSON.stringify(matches[0]) === JSON.stringify(row);
+    } catch { return false; }
+  }
+
+  /** Owner-only legacy migration. The old supervisor may have forgotten a
+   * still-running descendant. Neither a stopped status nor the occupant of a
+   * TCP port proves anything about it. Never signal a PID, probe a foreign
+   * listener, discard credentials or alter workspace grants here. */
+  recoverRuntime(id: string, expectedPort: number): FleetInstance {
+    this.assertEnabled();
+    this.validatePortNumber(expectedPort);
+    return this.withDeletionInventoryLock(() => {
+      const cached = this.mutable(id);
+      const matches = (JSON.parse(this.persistedInventorySnapshot) as FleetInstance[]).filter(item => item.id === id);
+      const original = matches[0];
+      if (!original || matches.length !== 1 || !/^flt_[0-9a-f]{8}$/.test(id)) {
+        throw new Error('FLEET_INVENTORY_STALE_WRITER');
+      }
+      if (original.port !== expectedPort || cached.port !== expectedPort) throw new Error('FLEET_PORT_CHANGED');
+      const eligible = (value: FleetInstance | FleetOpenAiTunnel) =>
+        ['stopped', 'failed', 'stopping'].includes(value.state) &&
+        value.pid === undefined && value.sessionId === undefined;
+      if (this.managedAuthorities.has(id) || !eligible(cached) ||
+          (cached.openAiTunnel && !eligible(cached.openAiTunnel)) ||
+          original.projectPath !== cached.projectPath || original.openAiTunnel?.tunnelId !== cached.openAiTunnel?.tunnelId ||
+          original.runtimeRecovered !== undefined || this.portAssigned(expectedPort, id)) {
+        throw new Error('FLEET_RUNTIME_TEARDOWN_UNVERIFIED');
+      }
+      if (this.hasVerifiedRuntimeRecovery(id)) return this.runtimeView(cached);
+      const next = cloneInstance(cached);
+      const timestamp = new Date(this.now()).toISOString();
+      for (const item of [next, next.openAiTunnel]) {
+        if (!item) continue;
+        item.state = 'stopped';
+        item.updatedAt = timestamp;
+        delete item.lastError;
+        delete item.pid;
+        delete item.sessionId;
+        delete item.leaseId;
+      }
+      this.runtimeProof.recover(this.persistedInventorySnapshot, original, cached, next);
+      this.instances[this.instances.indexOf(cached)] = next;
+      this.recordProfileCommit(next);
+      if (!this.hasVerifiedRuntimeRecovery(id)) throw new Error('FLEET_RUNTIME_TEARDOWN_UNVERIFIED');
+      return this.runtimeView(next);
+    });
   }
 
   /** Point-in-time read for a live executor. Never recover a journal or adopt another writer's state. */
@@ -1050,6 +1128,7 @@ export class FleetManager {
     }
     // Reconnect recovery: a pid left over from a previous plane life is either
     // a fingerprint-verified orphan to reap or a foreign process to refuse.
+    this.runtimeProof.invalidate(id);
     this.reapInstanceOrphan(record);
     const leaseId = `lse_${randomUUID().slice(0, 12)}`;
     record.leaseId = leaseId;
@@ -1444,6 +1523,7 @@ export class FleetManager {
     this.assertSpawnReady();
     // Reap a fingerprint-verified orphan supervisor from a previous plane life
     // before minting the new tunnel record (the fingerprint needs the old one).
+    this.runtimeProof.invalidate(id);
     this.reapTunnelOrphan(record);
     const previousTunnel = record.openAiTunnel;
     const previousUpdatedAt = record.updatedAt;
@@ -1606,6 +1686,11 @@ export class FleetManager {
     try {
       this.withDeletionInventoryLock(() => {
         for (const record of this.instances) {
+          // Do not erase the observed generation by manufacturing a stop
+          // during normal plane shutdown. No session or PID is skipped.
+          if (!this.managedAuthorities.has(record.id) && record.pid === undefined &&
+              record.sessionId === undefined && record.openAiTunnel?.pid === undefined &&
+              record.openAiTunnel?.sessionId === undefined && this.runtimeProof.pending(record)) continue;
           try {
             this.stop(record.id);
           } catch {
@@ -1662,6 +1747,9 @@ export class FleetManager {
         tunnelMayBeExecuting(record.openAiTunnel)) {
       throw new Error('Fleet termination has not been verified; Fleet retained.');
     }
+    if (record.openAiTunnel && !this.hasVerifiedRuntimeRecovery(id)) {
+      throw new Error('OpenAI tunnel teardown is not verified; Fleet retained.');
+    }
   }
 
   /** Refuse deletion if another manager has changed any persisted record. */
@@ -1712,6 +1800,7 @@ export class FleetManager {
         throw error;
       }
       try {
+        this.runtimeProof.invalidate(id);
         unlinkManaged(this.openAiTunnelKeyPathFor(id));
         unlinkManaged(this.configPathFor(id));
       } catch (error) {
@@ -1805,13 +1894,15 @@ export class FleetManager {
     try {
       const cached = this.instances.find(item => item.id === id);
       if (!cached || JSON.stringify(cached) !== JSON.stringify(current)) throw new Error('FLEET_AUTHORITY_STALE');
+      const updatedAt = new Date(this.now()).toISOString();
       const updated = this.profileTransaction.commitPort(
-        id, this.persistedInventorySnapshot, expectedPort, port, new Date(this.now()).toISOString(),
+        id, this.persistedInventorySnapshot, expectedPort, port, updatedAt,
         (record, yaml) => {
           if (JSON.stringify(record) !== JSON.stringify(cached)) throw new Error('FLEET_AUTHORITY_STALE');
           // A legacy supervisor's stopped/failed status does not attest the
           // exit of its children. Do not move that endpoint or erase evidence.
-          if (record.openAiTunnel !== undefined) throw new Error('FLEET_TUNNEL_TEARDOWN_UNVERIFIED');
+          const recovered = this.hasVerifiedRuntimeRecovery(id);
+          if (record.openAiTunnel !== undefined && !recovered) throw new Error('FLEET_TUNNEL_TEARDOWN_UNVERIFIED');
           if (record.state !== 'stopped' || record.pid !== undefined || record.sessionId !== undefined ||
               record.leaseId !== undefined || this.managedAuthorities.has(id) ||
               /UNVERIFIED|UNCERTAIN|STOP_PENDING|RECOVERY_REQUIRED/.test(record.lastError ?? '')) {
@@ -1831,12 +1922,14 @@ export class FleetManager {
           if (!FLEET_POLICY_MODES.some(policyMode => instanceConfigYaml({ ...record, policyMode }, credential) === yaml)) {
             throw new Error('UNMANAGED_FLEET_YAML');
           }
-          return revalidateOwner();
+          if (!revalidateOwner()) return false;
+          if (recovered) this.runtimeProof.preparePort(record, yaml, port, updatedAt);
+          return true;
         },
       );
       Object.assign(cached, updated);
       this.recordProfileCommit(updated);
-      return cloneInstance(updated);
+      return this.runtimeView(updated);
     } finally {
       await this.releaseLoopbackPort(reservation);
     }
@@ -2506,6 +2599,7 @@ export class FleetManager {
       if (instance.oauth) normalized.oauth = cloneOauth(instance.oauth)!;
       // Accept legacy state but ensure JSON persistence omits the retired field.
       normalized.allowCriticalInDanger = undefined;
+      delete normalized.runtimeRecovered;
       // Sessions belong to the previous plane process and are never actionable.
       delete normalized.sessionId;
       if (wasActive) {

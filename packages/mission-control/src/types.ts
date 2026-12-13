@@ -38,6 +38,9 @@ export interface FleetInstance {
   pid?: number;
   /** Per-start lease identity (fencing) while running. */
   leaseId?: string;
+  sessionId?: string;
+  /** Server-verified recovery for the current runtime generation. */
+  runtimeRecovered?: true;
 }
 
 export interface TunnelRecord {
