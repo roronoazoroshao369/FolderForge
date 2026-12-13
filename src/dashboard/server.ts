@@ -129,6 +129,33 @@ export function isLoopbackHost(host: string): boolean {
  * public binds and non-loopback peers are NEVER elevation authority.
  * This is an explicit privilege of the OS-owner-created 0600 admin token.
  */
+function validFleetPort(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1024 && value <= 65535;
+}
+
+function fleetPortError(error: unknown): { error: string; message: string } {
+  const code = error instanceof Error ? error.message : '';
+  switch (code) {
+    case 'FLEET_PORT_BUSY':
+      return { error: code, message: 'MCP port is in use or assigned to another Fleet. Choose another port.' };
+    case 'FLEET_PROFILE_BUSY':
+    case 'FLEET_INVENTORY_STALE_WRITER':
+    case 'FLEET_PROFILE_STALE_WRITER':
+    case 'FLEET_AUTHORITY_STALE':
+      return { error: code, message: 'Fleet inventory changed or is busy. Reload and review before saving again.' };
+    case 'FLEET_PORT_NOT_QUIESCENT':
+    case 'FLEET_RELOAD_ACTIVE_OR_UNCERTAIN':
+    case 'FLEET_RELOAD_LOCAL_STATE_CHANGED':
+      return { error: code, message: 'Stop Fleet instances and tunnels and verify their sessions have ended before retrying.' };
+    case 'FLEET_WRITE_FROZEN':
+      return { error: code, message: 'Fleet changes are frozen.' };
+    case 'UNMANAGED_FLEET_YAML':
+      return { error: code, message: 'Fleet configuration is not the expected generated file. Inspect it before editing.' };
+    default:
+      return { error: 'FLEET_SETTINGS_UNAVAILABLE', message: 'Cannot verify Fleet settings. Check local inventory and configuration.' };
+  }
+}
+
 /** Strict browser origin check for signed-owner mutations (no URL tokens). */
 function sameOriginOperatorMutation(req: IncomingMessage): boolean {
   const origin = req.headers.origin;
@@ -169,6 +196,9 @@ function authenticatedLoopbackDashboardOwner(req: IncomingMessage, opts: Dashboa
  *   GET  /fleet                    -> provisioned per-folder MCP instances
  *   POST /fleet                    -> provision a folder (preset/policy + none|token|api-key|oauth auth)
  *   POST /fleet/:id/start|stop|restart -> local instance lifecycle (governed via provision_* tools)
+ *   POST /fleet/port/check         -> advisory check or suggestion (signed owner)
+ *   POST /fleet/:id/port           -> guarded stopped-instance port edit (signed owner)
+ *   POST /fleet/reload             -> passive inventory refresh, never retries writes
  *   POST /fleet/:id/auto-restart   -> toggle auto-restart (body: { enabled: boolean })
  *   POST /fleet/:id/preset         -> change tool preset (body: { toolsPreset }); applies on next start
  *   POST /fleet/:id/policy         -> change policy mode; danger mode is autonomous; applies on next start
@@ -1119,18 +1149,23 @@ async function handle(
           return sendJson(res, 415, { error: 'INVALID_CONTENT_TYPE' });
         }
         const body = await readJsonBody(req);
-        if (!body || Object.keys(body).length !== 1 ||
+        if (!body || Object.keys(body).some(key => key !== 'projectPath' && key !== 'port') ||
+            (body.port !== undefined && !validFleetPort(body.port)) ||
             typeof body.projectPath !== 'string' || !body.projectPath.trim()) {
           return sendJson(res, 400, { error: 'INVALID_QUICKSTART_REQUEST' });
         }
         const created = await runOperatorTool(registry, container, principal, 'provision_create', {
           projectPath: body.projectPath.trim(),
+          ...(body.port !== undefined ? { port: body.port } : {}),
           toolsPreset: 'full',
           policyMode: 'danger',
           terminalExecution: 'sandbox-required',
           authMode: 'token',
         });
-        if (!created.ok) return sendJson(res, 409, created);
+        if (!created.ok) return sendJson(res, 409, {
+          ...created, ...(body.port !== undefined && /^Port [0-9]+ is already/.test(created.error ?? '')
+            ? fleetPortError(new Error('FLEET_PORT_BUSY')) : {}),
+        });
         const provisioned = created.data as { id?: unknown; token?: unknown } | undefined;
         if (typeof provisioned?.id !== 'string' || typeof provisioned.token !== 'string') {
           return sendJson(res, 500, { error: 'FLEET_CREATE_RESULT_INVALID' });
@@ -1566,6 +1601,68 @@ async function handle(
     return sendJson(res, result.ok ? 200 : 409, result);
   }
 
+  const portEdit = /^\/fleet\/(flt_[a-f0-9]{8})\/port$/.exec(path);
+  if (method === 'POST' && (portEdit || path === '/fleet/port/check' || path === '/fleet/reload')) {
+    res.setHeader('cache-control', 'no-store');
+    const signedOwner = () => authenticatedLoopbackDashboardOwner(req, opts) && sameOriginOperatorMutation(req);
+    if (!signedOwner()) {
+      return sendJson(res, 403, { error: 'SIGNED_OWNER_REQUIRED', message: 'Open the signed Dashboard link in this browser.' });
+    }
+    if ((req.headers['content-type'] ?? '').toString().split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+      return sendJson(res, 415, { error: 'INVALID_CONTENT_TYPE' });
+    }
+    const body = await readJsonBody(req);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return sendJson(res, 400, { error: 'INVALID_FLEET_SETTINGS_REQUEST' });
+    }
+    try {
+      if (path === '/fleet/port/check') {
+        if (Object.keys(body).some(key => key !== 'port' && key !== 'id') ||
+            (body.port !== undefined && !validFleetPort(body.port)) ||
+            (body.id !== undefined && (typeof body.id !== 'string' || !/^flt_[a-f0-9]{8}$/.test(body.id)))) {
+          return sendJson(res, 400, { error: 'INVALID_FLEET_PORT', message: 'Use an integer port from 1024 to 65535.' });
+        }
+        if (body.id !== undefined) container.fleet.getCurrentForAuthorization(body.id);
+        const port = body.port ?? await container.fleet.availablePort();
+        const available = !container.tunnels.list().some(tunnel => tunnel.targetPort === port) &&
+          await container.fleet.checkPortAvailability(port, body.id);
+        return sendJson(res, 200, { ok: true, port, available,
+          ...(!available ? { message: fleetPortError(new Error('FLEET_PORT_BUSY')).message } : {}) });
+      }
+      const assertWritable = () => {
+        if (container.missionControl.isWriteFreezeActive()) throw new Error('FLEET_WRITE_FROZEN');
+      };
+      assertWritable();
+      if (path === '/fleet/reload') {
+        if (Object.keys(body).length) return sendJson(res, 400, { error: 'INVALID_FLEET_RELOAD' });
+        container.audit.record({ type: 'dashboard_action', summary: 'fleet_passive_reload_requested',
+          detail: { actorId: principal.id } }, { required: true });
+        return sendJson(res, 200, { ok: true, ...container.fleet.reloadPassiveInventory() });
+      }
+      const id = portEdit![1]!;
+      const { port, expectedPort } = body;
+      if (Object.keys(body).length !== 2 || !validFleetPort(port) || !validFleetPort(expectedPort)) {
+        return sendJson(res, 400, { error: 'INVALID_FLEET_PORT', message: 'Use an integer port from 1024 to 65535.' });
+      }
+      const saved = await container.fleet.updatePort(id, port, expectedPort, () => {
+        // Recheck authority after asynchronous bind, inside the Fleet writer lock.
+        assertWritable();
+        if (!signedOwner()) return false;
+        if (container.tunnels.list().some(tunnel => tunnel.targetPort === expectedPort || tunnel.targetPort === port) ||
+            container.processes.list().some(session => session.command.includes(id + '.yaml') &&
+              (session.status === 'running' || (session.pid !== undefined && defaultPidAlive(session.pid))))) {
+          throw new Error('FLEET_PORT_NOT_QUIESCENT');
+        }
+        container.audit.record({ type: 'dashboard_action', summary: 'fleet_port_change_requested',
+          detail: { actorId: principal.id, id, expectedPort, port } }, { required: true });
+        return true;
+      });
+      return sendJson(res, 200, { ok: true, data: publicFleetInstance(saved) });
+    } catch (error) {
+      return sendJson(res, 409, fleetPortError(error));
+    }
+  }
+
   if (method === "GET" && path === "/fleet") {
     return sendJson(res, 200, {
       instances: container.fleet.list().map(publicFleetInstance),
@@ -1627,6 +1724,9 @@ async function handle(
         message: "projectPath (string) is required.",
       });
     }
+    if (body?.port !== undefined && !validFleetPort(body.port)) {
+      return sendJson(res, 400, { error: 'INVALID_FLEET_PORT', message: 'Use an integer port from 1024 to 65535.' });
+    }
     const result = await runOperatorTool(
       registry,
       container,
@@ -1634,6 +1734,7 @@ async function handle(
       "provision_create",
       {
         projectPath,
+        ...(body?.port !== undefined ? { port: body.port } : {}),
         ...(typeof body?.name === "string" ? { name: body.name } : {}),
         ...(typeof body?.toolsPreset === "string"
           ? { toolsPreset: body.toolsPreset }
@@ -1653,6 +1754,9 @@ async function handle(
           : {}),
       },
     );
+    if (!result.ok && body?.port !== undefined && /^Port [0-9]+ is already/.test(result.error ?? '')) {
+      return sendJson(res, 409, { ok: false, ...fleetPortError(new Error('FLEET_PORT_BUSY')) });
+    }
     return sendJson(res, result.ok ? 201 : 409, result);
   }
 

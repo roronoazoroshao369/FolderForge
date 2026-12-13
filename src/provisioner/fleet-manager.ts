@@ -1731,6 +1731,59 @@ export class FleetManager {
     });
   }
 
+  /** Hold the requested socket across the synchronous, journaled commit.
+   * Never signal or contact a listener occupying the previous endpoint. */
+  async updatePort(
+    id: string, port: number, expectedPort: number, revalidateOwner: () => boolean,
+  ): Promise<FleetInstance> {
+    this.assertEnabled();
+    this.validatePortNumber(port);
+    this.validatePortNumber(expectedPort);
+    const current = this.getCurrentForAuthorization(id);
+    if (current.port !== expectedPort) throw new Error('FLEET_INVENTORY_STALE_WRITER');
+    if (this.portAssigned(port, id)) throw new Error('FLEET_PORT_BUSY');
+    const reservation = await this.reserveLoopbackPort(port);
+    if (!reservation) throw new Error('FLEET_PORT_BUSY');
+    try {
+      const cached = this.instances.find(item => item.id === id);
+      if (!cached || JSON.stringify(cached) !== JSON.stringify(current)) throw new Error('FLEET_AUTHORITY_STALE');
+      const updated = this.profileTransaction.commitPort(
+        id, this.persistedInventorySnapshot, expectedPort, port, new Date(this.now()).toISOString(),
+        (record, yaml) => {
+          if (JSON.stringify(record) !== JSON.stringify(cached)) throw new Error('FLEET_AUTHORITY_STALE');
+          const tunnel = record.openAiTunnel;
+          const uncertain = /UNVERIFIED|UNCERTAIN|STOP_PENDING|RECOVERY_REQUIRED/;
+          if (record.state !== 'stopped' || record.pid !== undefined || record.sessionId !== undefined ||
+              record.leaseId !== undefined || this.managedAuthorities.has(id) || uncertain.test(record.lastError ?? '') ||
+              (tunnel !== undefined && (!tunnel || !['stopped', 'failed'].includes(tunnel.state) ||
+                tunnelMayBeExecuting(tunnel) || tunnel.leaseId !== undefined || uncertain.test(tunnel.lastError ?? '')))) {
+            throw new Error('FLEET_PORT_NOT_QUIESCENT');
+          }
+          // Reject customized YAML instead of rewriting or logging credentials.
+          // A legacy policy change can leave a prior valid default in the file.
+          let credential: string | undefined;
+          if (record.authMode === 'token' || record.authMode === 'api-key') {
+            const match = record.authMode === 'token'
+              ? /^ {4}token: ("(?:[^"\\]|\\.)*")$/m.exec(yaml)
+              : /^ {6}- ("(?:[^"\\]|\\.)*")$/m.exec(yaml);
+            try { credential = match ? JSON.parse(match[1]!) as string : undefined; }
+            catch { throw new Error('UNMANAGED_FLEET_YAML'); }
+            if (!credential || sha256(credential) !== record.tokenSha256) throw new Error('UNMANAGED_FLEET_YAML');
+          }
+          if (!FLEET_POLICY_MODES.some(policyMode => instanceConfigYaml({ ...record, policyMode }, credential) === yaml)) {
+            throw new Error('UNMANAGED_FLEET_YAML');
+          }
+          return revalidateOwner();
+        },
+      );
+      Object.assign(cached, updated);
+      this.recordProfileCommit(updated);
+      return cloneInstance(updated);
+    } finally {
+      await this.releaseLoopbackPort(reservation);
+    }
+  }
+
   setAutoRestart(id: string, enabled: boolean): FleetInstance {
     return this.withFleetProfileLock(id, () => {
       const record = this.mutable(id);
