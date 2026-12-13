@@ -16,8 +16,8 @@ import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { openAiTunnelUiState, openAiTunnelStopToast } from '../fleet-openai-tunnel';
 import { FolderPicker } from '../FolderPicker';
-import { FleetCreatePort, FleetPortEditor, useFleetPortDraft } from '../FleetPorts';
 import { fleetDeleteRetryChoices, retryFleetDeletion, type FleetDeleteFailure, type FleetDeleteResponse } from '../fleet-delete-retry';
+import { fleetPortEditBlockReason, FleetCreatePort, FleetPortEditor, useFleetPortDraft } from '../FleetPorts';
 import {
   Banner,
   Button,
@@ -469,23 +469,11 @@ export function FleetScreen() {
     if (portEditId && !portEditorInstance && fleet.data && fleet.error === null) setPortEditId(null);
   }, [portEditId, portEditorInstance, fleet.data, fleet.error]);
 
-  const portEditBlockedReason = (instance: FleetInstance): string | null => {
-    if (!signedDashboardOwner) return 'Open the signed Dashboard link to edit the MCP port.';
-    if (!fleet.data || fleet.error !== null || !tunnels.data || tunnels.error !== null) {
-      return 'Current Fleet or tunnel state is unavailable. Reload before editing the MCP port.';
-    }
-    if (instance.state !== 'stopped' || instance.pid !== undefined || instance.leaseId !== undefined) {
-      return 'Stop the Fleet and end its runtime lease before editing the MCP port.';
-    }
-    const tunnel = instance.openAiTunnel;
-    if (openAiTunnelUiState(instance).blocksStart ||
-      (tunnel && tunnel.state !== 'stopped' && tunnel.state !== 'failed') ||
-      tunnels.data.tunnels.some(item => item.targetPort === instance.port &&
-        (item.providerCleanup === 'pending' || (item.state !== 'stopped' && item.state !== 'failed')))) {
-      return 'Stop or recover the active tunnel before editing the MCP port.';
-    }
-    return null;
-  };
+  const portEditBlockedReason = (instance: FleetInstance) => fleetPortEditBlockReason(instance, {
+    signedDashboardOwner,
+    fleetObserved: fleet.data !== null && fleet.error === null,
+    tunnels: tunnels.error === null ? tunnels.data?.tunnels : undefined,
+  });
 
   // Start on the server's already-allowed folder. New users should not need
   // to know a Unix path or open Browse just to create their first AI Fleet.

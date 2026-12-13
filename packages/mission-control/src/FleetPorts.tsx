@@ -2,7 +2,32 @@ import { useEffect, useRef, useState } from 'react';
 
 import { api } from './api';
 import { Button, ErrorNote, Field, Input, Modal, Select } from './ui';
-import type { FleetInstance } from './types';
+import { openAiTunnelUiState } from './fleet-openai-tunnel';
+import type { FleetInstance, TunnelRecord } from './types';
+
+export function fleetPortEditBlockReason(instance: FleetInstance, observation: {
+  signedDashboardOwner: boolean;
+  fleetObserved: boolean;
+  tunnels: readonly TunnelRecord[] | undefined;
+}): string | null {
+  if (!observation.signedDashboardOwner) return 'Open the signed Dashboard link to edit the MCP port.';
+  if (!observation.fleetObserved || !Array.isArray(observation.tunnels)) {
+    return 'Current Fleet or tunnel state is unavailable. Reload before editing the MCP port.';
+  }
+  if (instance.state !== 'stopped' || instance.pid !== undefined || instance.leaseId !== undefined) {
+    return 'Stop the Fleet and end its runtime lease before editing the MCP port.';
+  }
+  if (openAiTunnelUiState(instance).blocksStart) {
+    return 'Stop the active or unverified OpenAI tunnel before editing the MCP port.';
+  }
+  if (instance.openAiTunnel) {
+    return 'Cannot verify that all prior OpenAI tunnel processes have stopped. Port and tunnel settings are retained.';
+  }
+  if (observation.tunnels.some((item: TunnelRecord) => item.targetPort === instance.port)) {
+    return 'A Cloudflare tunnel record still references this port. Verify teardown before editing.';
+  }
+  return null;
+}
 
 const PORT_RANGE = 'Enter a whole number from 1024 to 65535.';
 
