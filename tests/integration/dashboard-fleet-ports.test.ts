@@ -136,8 +136,8 @@ describe('Dashboard signed Fleet port settings', () => {
     try {
       const [first, second] = await stoppedFleetPorts();
       const { instance, apiKey } = h.container.fleet.create({ projectPath: h.root, port: first, authMode: 'api-key' });
-      const tunnel = { state: 'stopped', tunnelId: 'fixture-tunnel', apiKeyEnv: 'TEST_ENV', oauth: false,
-        apiKey: 'synthetic-private', apiKeyFile: 'synthetic-private-file', updatedAt: instance.updatedAt };
+      const tunnel = { state: 'stopped', tunnelId: 'tunnel_' + 'a'.repeat(32), apiKeyEnv: 'TEST_ENV', oauth: false,
+        apiKey: 'synthetic-private', apiKeyFile: join(h.root, 'synthetic-private-file'), updatedAt: instance.updatedAt };
       const state = JSON.parse(readFileSync(h.state, 'utf8'));
       state.instances[0].openAiTunnel = tunnel;
       writeFileSync(h.state, JSON.stringify(state));
@@ -154,6 +154,59 @@ describe('Dashboard signed Fleet port settings', () => {
       expect(readFileSync(h.yaml(instance.id), 'utf8')).toBe(after);
       writeFileSync(h.yaml(instance.id), after + '\n    port: ' + first);
       expect((await h.post(route, { port: first, expectedPort: second })).status).toBe(409);
+      expect(new FleetManager(h.root).get(instance.id).port).toBe(second);
+    } finally { await h.close(); }
+  });
+
+  it('does not move stopped records with lingering sessions, active or uncertain leases, or an unverified tunnel', async () => {
+    const h = await dashboard();
+    try {
+      const [first, second] = await stoppedFleetPorts();
+      const { instance } = h.container.fleet.create({ projectPath: h.root, port: first });
+      const before = readFileSync(h.yaml(instance.id), 'utf8');
+      const tunnel = { state: 'stopped', tunnelId: 'tunnel_' + 'b'.repeat(32), apiKeyEnv: 'FF_TEST',
+        updatedAt: instance.updatedAt, oauth: false };
+      for (const runtime of [
+        { state: 'running' }, { state: 'stopping' }, { state: 'failed' },
+        { sessionId: 'fixture' }, { leaseId: 'fixture' }, { lastError: 'FLEET_PROFILE_STOP_UNVERIFIED' },
+        { openAiTunnel: { ...tunnel, state: 'running' } },
+        { openAiTunnel: { ...tunnel, leaseId: 'fixture' } },
+        { openAiTunnel: { ...tunnel, sessionId: 'fixture' } },
+        { openAiTunnel: { ...tunnel, lastError: 'OPENAI_TUNNEL_STOP_UNVERIFIED' } },
+      ]) {
+        const durable = JSON.stringify({ schemaVersion: 1, instances: [{ ...instance, ...runtime }] });
+        writeFileSync(h.state, durable);
+        const reloaded = new FleetManager(h.root);
+        await expect(reloaded.updatePort(instance.id, second, first, () => true))
+          .rejects.toThrow(/FLEET_(AUTHORITY_STALE|PORT_NOT_QUIESCENT)/);
+        expect(readFileSync(h.state, 'utf8')).toBe(durable);
+        expect(readFileSync(h.yaml(instance.id), 'utf8')).toBe(before);
+      }
+    } finally { await h.close(); }
+  });
+
+  it('moves a stopped instance off a conflicting old port without taking over the unrelated listener', async () => {
+    const h = await dashboard();
+    try {
+      await withLoopbackListener(async occupied => {
+        // Reconstruct a saved record from before the other app took its port.
+        const { instance } = h.container.fleet.create({ projectPath: h.root, port: occupied });
+        const [port] = await stoppedFleetPorts();
+        expect(await h.post('/' + instance.id + '/port', { port, expectedPort: occupied }))
+          .toMatchObject({ status: 200, data: { port } });
+        expect(await h.container.fleet.checkPortAvailability(occupied)).toBe(false);
+      });
+    } finally { await h.close(); }
+  });
+
+  it('holds one destination reservation and accepts at most one conflicting save', async () => {
+    const h = await dashboard();
+    try {
+      const [first, second] = await stoppedFleetPorts();
+      const { instance } = h.container.fleet.create({ projectPath: h.root, port: first });
+      const save = () => h.post('/' + instance.id + '/port', { port: second, expectedPort: first });
+      const replies = await Promise.all([save(), save()]);
+      expect(replies.map(reply => reply.status).sort()).toEqual([200, 409]);
       expect(new FleetManager(h.root).get(instance.id).port).toBe(second);
     } finally { await h.close(); }
   });
