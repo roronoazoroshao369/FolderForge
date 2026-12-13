@@ -32,3 +32,12 @@ export async function terminateOwnedTunnelChild(
   child.kill('SIGKILL');
   return awaitOwnedExit(child, graceMs);
 }
+
+/** A failure for one direct child must not skip cleanup of the other. */
+export async function settleOwnedTunnelChildren(
+  children: ReadonlyArray<ChildProcess | undefined>,
+  terminate = terminateOwnedTunnelChild,
+): Promise<boolean> {
+  const results = await Promise.allSettled(children.map(async child => terminate(child)));
+  return results.every(result => result.status === 'fulfilled' && result.value);
+}

@@ -322,6 +322,7 @@ function tunnelCrashMessage(output: string, port: number): string {
     'control plane API key is malformed',
     'No runtime API key found. Export CONTROL_PLANE_API_KEY or use --api-key-file.',
     'tunnel-client exited before readiness',
+    'OpenAI tunnel child exit could not be verified.',
   ];
   const reason = reasons.find(message => output.includes(message)) ??
     (/tunnel-client exited unexpectedly with code 1\b/.test(output)
