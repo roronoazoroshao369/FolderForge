@@ -157,7 +157,11 @@ export function provisionTools(): ToolDefinition[] {
             apiKey: args.apiKey !== undefined ? String(args.apiKey) : undefined,
             oauth: oauthFromArgs(args.oauth),
             actor: actorOf(ctx),
-          }, () => { resolveFolder(projectPath, ctx); }, (candidate: number) =>
+          }, () => {
+            if (ctx.control?.signal?.aborted) throw new Error('FLEET_REQUEST_CANCELLED');
+            if (ctx.container.missionControl.isWriteFreezeActive()) throw new Error('FLEET_WRITE_FROZEN');
+            resolveFolder(projectPath, ctx);
+          }, (candidate: number) =>
             ctx.container.tunnels.list().some((tunnel: TunnelRecord) => tunnel.targetPort === candidate));
           ctx.container.audit.record({
             type: 'provision_event',

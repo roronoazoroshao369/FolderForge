@@ -2241,6 +2241,7 @@ export class FleetManager {
     this.assertEnabled();
     const busy = new Set<number>();
     for (;;) {
+      revalidateScope();
       const port = input.port ?? this.allocatePort(busy);
       if (input.port !== undefined) this.assertPort(port);
       // A stopped/failed mapping is not proof that external exposure ended.

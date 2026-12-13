@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { MISSION_CONTROL_OPERATOR_ROLE } from '../../src/operator/mission-control.js';
 import { startDashboard } from '../../src/dashboard/server.js';
 import { FleetManager, type FleetInstance } from '../../src/provisioner/fleet-manager.js';
 import { defaultConfig } from '../../src/runtime/config.js';
@@ -109,6 +110,31 @@ describe('Dashboard signed Fleet port settings', () => {
       const auto = await h.post('', { projectPath });
       expect(auto).toMatchObject({ status: 201, data: { port: expect.any(Number) } });
       expect(auto.data!.port).not.toBe(port);
+    } finally { await h.close(); }
+  });
+
+  it.each(['freeze', 'cancel'])('rechecks %s during the asynchronous Create port reservation', async action => {
+    const h = await dashboard();
+    try {
+      const [port] = await stoppedFleetPorts();
+      const controller = new AbortController();
+      // Pause only the first local inventory observation, not the real bind.
+      vi.spyOn(h.container.tunnels, 'list').mockImplementationOnce(() => {
+        queueMicrotask(() => {
+          if (action === 'freeze') h.container.missionControl.setWriteFreeze(true, 'fixture');
+          else controller.abort();
+        });
+        return [];
+      });
+      const reply = await buildRegistry(h.container).call('provision_create', { projectPath: h.root, port }, {
+        principal: { id: 'fixture-owner', role: 'admin', roles: ['admin', MISSION_CONTROL_OPERATOR_ROLE] },
+        signal: controller.signal,
+      });
+      expect(reply).toMatchObject({ ok: false,
+        error: action === 'freeze' ? 'FLEET_WRITE_FROZEN' : 'FLEET_REQUEST_CANCELLED' });
+      expect(h.container.fleet.list()).toEqual([]);
+      expect(new FleetManager(h.root).list()).toEqual([]);
+      expect(await h.container.fleet.checkPortAvailability(port)).toBe(true);
     } finally { await h.close(); }
   });
 
