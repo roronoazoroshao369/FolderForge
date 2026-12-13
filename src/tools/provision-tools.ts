@@ -143,9 +143,9 @@ export function provisionTools(): ToolDefinition[] {
         additionalProperties: false,
       },
       handler: async (args, ctx) =>
-        guard(() => {
+        guardAsync(async () => {
           const projectPath = resolveFolder(String(args.projectPath), ctx);
-          const created = ctx.container.fleet.create({
+          const created = await ctx.container.fleet.createWithAvailablePort({
             projectPath,
             name: args.name !== undefined ? String(args.name) : undefined,
             port: args.port !== undefined ? Number(args.port) : undefined,
@@ -157,7 +157,12 @@ export function provisionTools(): ToolDefinition[] {
             apiKey: args.apiKey !== undefined ? String(args.apiKey) : undefined,
             oauth: oauthFromArgs(args.oauth),
             actor: actorOf(ctx),
-          });
+          }, () => {
+            if (ctx.control?.signal?.aborted) throw new Error('FLEET_REQUEST_CANCELLED');
+            if (ctx.container.missionControl.isWriteFreezeActive()) throw new Error('FLEET_WRITE_FROZEN');
+            resolveFolder(projectPath, ctx);
+          }, (candidate: number) =>
+            ctx.container.tunnels.list().some((tunnel: TunnelRecord) => tunnel.targetPort === candidate));
           ctx.container.audit.record({
             type: 'provision_event',
             summary: `create ${created.instance.id} (${created.instance.projectPath}:${created.instance.port}, auth=${created.instance.authMode}, preset=${created.instance.toolsPreset}, policy=${created.instance.policyMode})`,
@@ -540,12 +545,16 @@ export function provisionTools(): ToolDefinition[] {
         additionalProperties: false,
       },
       handler: async (args, ctx) =>
-        guard(() => {
-          const instance = ctx.container.fleet.startOpenAiTunnel(String(args.id), {
+        guardAsync(async () => {
+          const instance = await ctx.container.fleet.startOpenAiTunnelWithAvailablePort(String(args.id), {
             tunnelId: String(args.tunnelId),
             apiKeyEnv: args.apiKeyEnv !== undefined ? String(args.apiKeyEnv) : undefined,
             apiKey: args.apiKey !== undefined ? String(args.apiKey) : undefined,
             oauth: typeof args.oauth === 'boolean' ? args.oauth : undefined,
+          }, (projectPath: string) => {
+            if (ctx.control?.signal?.aborted) throw new Error('FLEET_REQUEST_CANCELLED');
+            if (ctx.container.missionControl.isWriteFreezeActive()) throw new Error('FLEET_WRITE_FROZEN');
+            resolveFolder(projectPath, ctx);
           });
           ctx.container.audit.record({
             type: 'provision_event',

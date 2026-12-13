@@ -1,3 +1,4 @@
+import { createServer } from 'node:net';
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,6 +26,25 @@ function stubSpawner(calls: string[]) {
 }
 
 describe('FleetManager', () => {
+  it('skips a port held by another control plane during automatic provisioning', async () => {
+    const { root } = fixture();
+    const other = createServer();
+    await new Promise<void>((resolve, reject) => {
+      other.once('error', reject);
+      other.listen(0, '127.0.0.1', resolve);
+    });
+    try {
+      const address = other.address();
+      if (!address || typeof address === 'string') throw new Error('Missing TCP address');
+      const portRange = { start: address.port, end: address.port };
+      const fleet = new FleetManager(root, { portRange });
+      await expect(fleet.availablePort()).rejects.toThrow('No unassigned fleet port');
+      await new Promise<void>(resolve => other.close(() => resolve()));
+      expect(await fleet.availablePort()).toBe(address.port);
+    } finally {
+      if (other.listening) other.close();
+    }
+  });
   it('creates an instance, returns the token once, and persists only its hash', () => {
     const { root, project } = fixture();
     const fleet = new FleetManager(root);
@@ -1584,10 +1604,23 @@ describe('FleetManager', () => {
       'OpenAI tunnel supervisor exited unexpectedly: tunnel-client exited unexpectedly with code 1',
     );
 
+    // Explicit --port fails in findFreePort before the MCP child can emit EADDRINUSE.
+    start();
+    output = `private diagnostic\r\n✗ Port ${instance.port} is already in use\r\n`;
+    exitListeners.get('proc_stub_3')?.();
+    const busy = `Port ${instance.port} is already in use by a process this control plane does not manage. Free the port (or assign another) and start the tunnel again.`;
+    expect(fleet.get(instance.id).openAiTunnel?.lastError).toBe(busy);
+    expect(fleet.openAiTunnelLogs(instance.id)).toBe(busy);
+
+    start();
+    output = `✗ Port ${instance.port + 1} is already in use\n`;
+    exitListeners.get('proc_stub_4')?.();
+    expect(fleet.get(instance.id).openAiTunnel?.lastError).toBe('OpenAI tunnel supervisor exited unexpectedly.');
+
     // …and an empty buffer keeps the bare message.
     start();
     output = '';
-    exitListeners.get('proc_stub_3')?.();
+    exitListeners.get('proc_stub_5')?.();
     tunnel = fleet.get(instance.id).openAiTunnel;
     expect(tunnel?.lastError).toBe('OpenAI tunnel supervisor exited unexpectedly.');
   });

@@ -16,6 +16,8 @@ import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { openAiTunnelUiState, openAiTunnelStopToast } from '../fleet-openai-tunnel';
 import { FolderPicker } from '../FolderPicker';
+import { fleetDeleteRetryChoices, retryFleetDeletion, type FleetDeleteFailure, type FleetDeleteResponse } from '../fleet-delete-retry';
+import { fleetPortEditBlockReason, FleetCreatePort, FleetPortEditor, useFleetPortDraft } from '../FleetPorts';
 import {
   Banner,
   Button,
@@ -102,6 +104,9 @@ export function FleetScreen() {
   const cf = useApi<CloudflareStatus>('/cloudflare/status');
 
   const [path, setPath] = useState('');
+  const [portMode, setPortMode] = useState<'automatic' | 'custom'>('automatic');
+  const createPort = useFleetPortDraft();
+  const [portEditId, setPortEditId] = useState<string | null>(null);
   const [preset, setPreset] = useState('full');
   const [policy, setPolicy] = useState('danger');
   const [executionProfile, setExecutionProfile] = useState('inherit');
@@ -124,7 +129,9 @@ export function FleetScreen() {
   // Live browser authority is independent from saved per-instance host grants.
   // The old forwarded tab may read a saved grant but can never use it as owner proof.
   const [signedDashboardOwner, setSignedDashboardOwner] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<{ ids: string[]; single?: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ ids: string[]; single?: string; retry?: boolean } | null>(null);
+  const [deleteFailures, setDeleteFailures] = useState<FleetDeleteFailure[]>([]);
+  const [deleteRetrySelection, setDeleteRetrySelection] = useState<string[]>([]);
   const [deleteConfirmation, setDeleteConfirmation] = useState('');
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteNotice, setDeleteNotice] = useState<string | null>(null);
@@ -137,6 +144,15 @@ export function FleetScreen() {
   const [logsFor, setLogsFor] = useState<FleetInstance | null>(null);
   const [connectId, setConnectId] = useState<string | null>(null);
 
+  const createPortBlocked = portMode === 'custom' &&
+    (!signedDashboardOwner || createPort.port === null || createPort.unavailable || createPort.busy);
+  const createPortBody = portMode === 'custom' && createPort.port !== null ? { port: createPort.port } : {};
+  const updatePortMode = (mode: 'automatic' | 'custom') => {
+    setPortMode(mode);
+    createPort.setValue('');
+    setFormError(null);
+  };
+
   const tunnelByPort = useMemo(() => {
     const map = new Map<number, TunnelRecord>();
     for (const tunnel of tunnels.data?.tunnels ?? []) {
@@ -148,6 +164,7 @@ export function FleetScreen() {
   }, [tunnels.data]);
 
   const provision = async () => {
+    if (createPortBlocked) return;
     setFormError(null);
     // The default Full/Danger/token profile is an explicit owner action:
     // reuse the signed Dashboard quickstart so the exact Fleet grant is issued
@@ -163,6 +180,7 @@ export function FleetScreen() {
     try {
       const body: Record<string, unknown> = {
         projectPath: path.trim(),
+        ...createPortBody,
         toolsPreset: preset,
         policyMode: policy,
         ...(executionProfile === 'inherit' ? {} : { terminalExecution: executionProfile }),
@@ -195,6 +213,7 @@ export function FleetScreen() {
       }
       setPath('');
       setApiKey('');
+      updatePortMode('automatic');
       fleet.reload();
       toast('success', `Provisioned ${result.data.id}`);
     } catch (error) {
@@ -202,35 +221,64 @@ export function FleetScreen() {
     }
   };
 
-  const deletePhrase = deleteTarget?.single ? 'DELETE FLEET' : 'DELETE ALL FLEETS';
+  const retryChoices = fleetDeleteRetryChoices(deleteFailures, fleet.data?.instances ?? [], fleet.loading || fleet.error !== null);
+  const retrySelectionReady = deleteRetrySelection.length > 0 &&
+    deleteRetrySelection.every(id => retryChoices.includes(id));
+  const deletePhrase = deleteTarget?.retry ? 'DELETE FAILED FLEETS' :
+    deleteTarget?.single ? 'DELETE FLEET' : 'DELETE ALL FLEETS';
   const deleteFleet = async () => {
-    if (!deleteTarget || deleteConfirmation !== deletePhrase || !signedDashboardOwner || deleteBusy) return;
+    if (!deleteTarget || deleteConfirmation !== deletePhrase || !signedDashboardOwner || deleteBusy ||
+        (deleteTarget.retry && !retrySelectionReady)) return;
     setDeleteBusy(true);
     setDeleteNotice(null);
     try {
-      const result = await api<{
-        ok: boolean; deleted: string[]; failed: Array<{ id: string; error: string }>; remaining: string[];
-      }>(deleteTarget.single ? `/fleet/${encodeURIComponent(deleteTarget.single)}/delete` : '/fleet/delete-all', {
-        method: 'POST', sensitive: true,
-        body: { ...(deleteTarget.single ? { id: deleteTarget.single } : { ids: deleteTarget.ids }), confirmation: deleteConfirmation },
-      });
+      const selection = deleteTarget.retry ? deleteRetrySelection : deleteTarget.ids;
+      const result = deleteTarget.retry
+        ? await retryFleetDeletion(selection,
+          async () => (await api<{ instances: FleetInstance[] }>('/fleet', {
+            sensitive: true, headers: { 'cache-control': 'no-cache, no-store' },
+          })).instances,
+          id => api<FleetDeleteResponse>(`/fleet/${encodeURIComponent(id)}/delete`, {
+            method: 'POST', sensitive: true, body: { id, confirmation: 'DELETE FLEET' },
+          }))
+        : await api<FleetDeleteResponse>(
+          deleteTarget.single ? `/fleet/${encodeURIComponent(deleteTarget.single)}/delete` : '/fleet/delete-all',
+          {
+            method: 'POST', sensitive: true,
+            body: {
+              ...(deleteTarget.single ? { id: deleteTarget.single } : { ids: selection }),
+              confirmation: deleteConfirmation,
+            },
+          },
+        );
       setCredential(value => value && result.deleted.includes(value.id) ? null : value);
       setOptionalConnectionKey(value => value && result.deleted.includes(value.id) ? null : value);
-      if (result.ok) toast('success', deleteTarget.single ? 'Fleet deleted' : `Deleted ${result.deleted.length} Fleets`);
-      else setDeleteNotice(`Deleted ${result.deleted.length}; ${result.remaining.length} remaining. ` +
-        result.failed.map(failure => `${failure.id}: ${failure.error}`).join(' '));
+      setDeleteFailures(previous => [
+        ...previous.filter(failure => !selection.includes(failure.id)),
+        ...result.failed,
+      ]);
+      const verified = !('ok' in result) || result.ok === true;
+      if (verified && result.deleted.length === selection.length && result.failed.length === 0 &&
+          selection.every(id => result.deleted.includes(id))) {
+        toast('success', deleteTarget.single ? 'Fleet deleted' : `Deleted ${result.deleted.length} Fleets`);
+      } else {
+        const remaining = 'remaining' in result && Array.isArray(result.remaining) ? `; ${result.remaining.length} remaining` : '';
+        setDeleteNotice(`Deleted ${result.deleted.length}${remaining}; ${result.failed.length} failed or not verified.`);
+      }
     } catch (error) {
       setDeleteNotice(error instanceof Error ? error.message : String(error));
     } finally {
       setDeleteBusy(false);
       setDeleteTarget(null);
       setDeleteConfirmation('');
+      setDeleteRetrySelection([]);
       fleet.reload();
       tunnels.reload();
     }
   };
 
   const quickStart = async () => {
+    if (createPortBlocked) return;
     if (ownerSessionVerified !== true) {
       setFormError('Open the signed Dashboard link printed by control start. If the running Dashboard has no token, use control auth token from its project after saving work.');
       return;
@@ -251,7 +299,7 @@ export function FleetScreen() {
         method: 'POST',
         sensitive: true,
         headers,
-        body: { projectPath },
+        body: { projectPath, ...createPortBody },
       });
       if (!created.ok || !created.data?.id) {
         throw new Error(created.error ?? 'Fleet quickstart failed');
@@ -260,6 +308,7 @@ export function FleetScreen() {
         id: created.data.id, kind: 'token', value: created.data.token, reason: 'created',
       });
       setPath('');
+      updatePortMode('automatic');
       fleet.reload();
       if (created.data.activation.status === 'failed') {
         toast('error', 'Fleet configured with full AI access, but startup failed: ' +
@@ -415,6 +464,16 @@ export function FleetScreen() {
   };
 
   const instances = fleet.data?.instances ?? [];
+  const portEditorInstance = instances.find(instance => instance.id === portEditId);
+  useEffect(() => {
+    if (portEditId && !portEditorInstance && fleet.data && fleet.error === null) setPortEditId(null);
+  }, [portEditId, portEditorInstance, fleet.data, fleet.error]);
+
+  const portEditBlockedReason = (instance: FleetInstance) => fleetPortEditBlockReason(instance, {
+    signedDashboardOwner,
+    fleetObserved: fleet.data !== null && fleet.error === null,
+    tunnels: tunnels.error === null ? tunnels.data?.tunnels : undefined,
+  });
 
   // Start on the server's already-allowed folder. New users should not need
   // to know a Unix path or open Browse just to create their first AI Fleet.
@@ -540,7 +599,7 @@ export function FleetScreen() {
               ) : null}
             </div>
             <Button variant="primary" busy={quickStartBusy}
-              disabled={!path.trim() || quickStartBusy || ownerSessionVerified === null}
+              disabled={!path.trim() || quickStartBusy || ownerSessionVerified === null || createPortBlocked}
               onClick={() => void quickStart()}>
               <ShieldCheck size={14} aria-hidden />
               {ownerSessionVerified === false
@@ -550,6 +609,10 @@ export function FleetScreen() {
                   : 'Create & Start AI Fleet'}
             </Button>
           </div>
+          {signedDashboardOwner || portMode === 'custom' ? (
+            <FleetCreatePort mode={portMode} draft={createPort} onModeChange={updatePortMode}
+              disabled={quickStartBusy || action.busy} canCheck={signedDashboardOwner} />
+          ) : null}
           {ownerSessionVerified === false ? (
             <p className="mt-2 text-xs text-muted">
               Open the signed Dashboard link provided by the VPS owner.
@@ -638,7 +701,7 @@ export function FleetScreen() {
             Other selections use manual provisioning; owner access can be enabled on the Fleet afterward.
           </p>
           <div className="mt-3">
-            <Button variant="subtle" disabled={!path.trim() || oauthMissing || action.busy || quickStartBusy}
+            <Button variant="subtle" disabled={!path.trim() || oauthMissing || action.busy || quickStartBusy || createPortBlocked}
               busy={action.busy || quickStartBusy} onClick={() => void provision()}>
               Provision manually
             </Button>
@@ -682,6 +745,7 @@ export function FleetScreen() {
               const openAi = openAiTunnelUiState(instance);
               const stopBusy = openAiStopBusy === instance.id;
               const needsOwnerVerification = ownerSessionVerified === false;
+              const portBlocked = portEditBlockedReason(instance);
               return (
                 <div key={instance.id} className="grid gap-3 rounded-[14px] border border-border bg-gradient-to-b from-panel-2 to-panel p-4">
                   <div className="flex min-w-0 items-start justify-between gap-3">
@@ -730,6 +794,18 @@ export function FleetScreen() {
 
                   <div className="grid grid-cols-[110px_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-xs">
                     <span className="text-muted">Endpoint</span><Code>http://127.0.0.1:{instance.port}/mcp</Code>
+                    {signedDashboardOwner ? (
+                      <>
+                        <span className="self-center text-muted">MCP port</span>
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <Code>{instance.port}</Code>
+                          <Button size="sm" variant="ghost" disabled={portBlocked !== null}
+                            title={portBlocked ?? 'Edit the loopback MCP port'}
+                            onClick={() => setPortEditId(instance.id)}>Edit MCP port</Button>
+                          {portBlocked ? <span className="basis-full text-muted">{portBlocked}</span> : null}
+                        </div>
+                      </>
+                    ) : null}
                     <span className="text-muted">Authentication</span><Code>{authLabel(instance.authMode)}</Code>
                     <span className="text-muted">Tool preset</span><Code>{instance.toolsPreset}</Code>
                     <span className="text-muted">Policy mode</span><Code>{instance.policyMode}</Code>
@@ -785,6 +861,7 @@ export function FleetScreen() {
                     <div className="rounded-lg border border-[#26476b] bg-[#0d1b2c]/60 px-2.5 py-2 text-xs">
                       <span className="text-muted">OpenAI tunnel: </span><Code>{instance.openAiTunnel.tunnelId}</Code>
                       <span className="ml-2 text-muted">mode: {instance.openAiTunnel.oauth ? 'OAuth' : 'static token'}</span>
+                      <p className="mb-0 mt-1 text-muted">Supervisor state: {secureTunnelSupervisorLabel(instance)}.</p>
                     </div>
                   ) : null}
 
@@ -892,18 +969,58 @@ export function FleetScreen() {
           </div>
         )}
         <ErrorNote message={deleteNotice ?? action.error} />
+        {deleteFailures.length > 0 && (
+          <div className="grid gap-2 rounded-lg border p-3" aria-label="Fleet deletion outcomes">
+            <ul className="grid gap-1 text-sm">
+              {deleteFailures.map(failure => (
+                <li key={failure.id}><Code>{failure.id}</Code>: {failure.error}</li>
+              ))}
+            </ul>
+            <Button size="sm" disabled={!signedDashboardOwner || retryChoices.length === 0 || deleteBusy}
+              onClick={() => {
+                setDeleteTarget({ ids: retryChoices, retry: true });
+                setDeleteRetrySelection([]);
+                setDeleteConfirmation('');
+                setDeleteNotice(null);
+              }}>Retry failed deletions</Button>
+          </div>
+        )}
       </div>
 
       <FolderPicker open={pickerOpen} onClose={() => setPickerOpen(false)} onSelect={(selected) => setPath(selected)} />
 
       {deleteTarget ? (
-        <Modal open title={deleteTarget.single ? 'Delete Fleet' : 'Delete all Fleets'} onClose={() => { if (!deleteBusy) setDeleteTarget(null); }}>
+        <Modal open title={deleteTarget.retry ? 'Retry failed deletions' : deleteTarget.single ? 'Delete Fleet' : 'Delete all Fleets'}
+          onClose={() => { if (!deleteBusy) setDeleteTarget(null); }}>
           <div className="grid gap-3">
             <p className="text-sm text-muted">
-              {deleteTarget.single ? `Delete Fleet ${deleteTarget.single} and its managed credentials.` : `Delete ${deleteTarget.ids.length} Fleet instances and their managed credentials.`}
+              {deleteTarget.retry ? 'Select which failed deletions to retry. Each selected Fleet is checked again.' :
+                deleteTarget.single ? `Delete Fleet ${deleteTarget.single} and its managed credentials.` :
+                  `Delete ${deleteTarget.ids.length} Fleet instances and their managed credentials.`}
               Running Fleet services will be stopped only if termination can be verified.
               Fleets with unverified tunnel teardown are retained. Project folders and files will not be deleted.
             </p>
+            {deleteTarget.retry && (
+              <fieldset className="grid gap-2">
+                <legend className="text-sm font-medium">Fleets to retry</legend>
+                {deleteTarget.ids.map(id => {
+                  const instance = instances.find(item => item.id === id);
+                  return (
+                    <label key={id} className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={deleteRetrySelection.includes(id)}
+                        disabled={deleteBusy || !retryChoices.includes(id)}
+                        onChange={event => {
+                          const checked = event.target.checked;
+                          setDeleteRetrySelection(previous => checked ? [...previous, id] : previous.filter(item => item !== id));
+                          setDeleteConfirmation('');
+                        }} />
+                      <Code>{id}</Code>
+                      <span>{retryChoices.includes(id) ? instance?.state : 'Refresh required'}</span>
+                    </label>
+                  );
+                })}
+              </fieldset>
+            )}
             <Field label={`Type ${deletePhrase} to confirm`}>
               <Input aria-label="Fleet deletion confirmation" value={deleteConfirmation}
                 onChange={event => setDeleteConfirmation(event.target.value)} disabled={deleteBusy} autoComplete="off" />
@@ -911,13 +1028,28 @@ export function FleetScreen() {
             <div className="flex justify-end gap-2">
               <Button disabled={deleteBusy} onClick={() => setDeleteTarget(null)}>Cancel</Button>
               <Button variant="danger" busy={deleteBusy}
-                disabled={deleteConfirmation !== deletePhrase || !signedDashboardOwner}
-                onClick={() => void deleteFleet()}>{deleteTarget.single ? 'Confirm delete Fleet' : 'Confirm delete all'}</Button>
+                disabled={deleteConfirmation !== deletePhrase || !signedDashboardOwner ||
+                  (deleteTarget.retry && !retrySelectionReady)}
+                onClick={() => void deleteFleet()}>
+                {deleteTarget.retry ? 'Confirm retry' : deleteTarget.single ? 'Confirm delete Fleet' : 'Confirm delete all'}
+              </Button>
             </div>
           </div>
         </Modal>
       ) : null}
 
+      {portEditorInstance ? (
+        <FleetPortEditor key={portEditorInstance.id} id={portEditorInstance.id} current={portEditorInstance}
+          blockedReason={portEditBlockedReason(portEditorInstance)}
+          onClose={() => setPortEditId(null)}
+          onReload={() => { fleet.reload(); tunnels.reload(); }}
+          onSaved={saved => {
+            setPortEditId(null);
+            fleet.reload();
+            tunnels.reload();
+            toast('success', `MCP port saved: ${saved.port}`);
+          }} />
+      ) : null}
       {configFor ? (
         <ConfigModal
           instance={instances.find(instance => instance.id === configFor.id) ?? configFor}
@@ -961,7 +1093,7 @@ export function FleetScreen() {
         <OpenAiTunnelModal
           instance={instances.find(instance => instance.id === openAiFor.id) ?? openAiFor}
           onClose={() => setOpenAiFor(null)}
-          onStarted={() => { setOpenAiFor(null); fleet.reload(); }}
+          onStartRequested={() => { setOpenAiFor(null); fleet.reload(); }}
         />
       ) : null}
       {logsFor ? <LogsModal instance={instances.find(instance => instance.id === logsFor.id) ?? logsFor} onClose={() => setLogsFor(null)} /> : null}
@@ -1307,7 +1439,7 @@ function TunnelModal(props: {
   );
 }
 
-function OpenAiTunnelModal(props: { instance: FleetInstance; onClose: () => void; onStarted: () => void }) {
+function OpenAiTunnelModal(props: { instance: FleetInstance; onClose: () => void; onStartRequested: () => void }) {
   const [tunnelId, setTunnelId] = useState(props.instance.openAiTunnel?.tunnelId ?? '');
   const [apiKeyEnv, setApiKeyEnv] = useState(props.instance.openAiTunnel?.apiKeyEnv ?? 'CONTROL_PLANE_API_KEY');
   const [apiKey, setApiKey] = useState('');
@@ -1335,7 +1467,7 @@ function OpenAiTunnelModal(props: { instance: FleetInstance; onClose: () => void
         setError(result.error ?? 'OpenAI tunnel failed to start.');
         return;
       }
-      props.onStarted();
+      props.onStartRequested();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -1363,6 +1495,7 @@ function OpenAiTunnelModal(props: { instance: FleetInstance; onClose: () => void
       <div className="grid gap-3">
         <Banner tone="info">
           This reuses <Code>folderforge connect chatgpt --openai-tunnel</Code>. Stop the normal local instance first; the supervisor launches its own loopback MCP child.
+          Starting it does not confirm tunnel readiness or a ChatGPT connection.
         </Banner>
         <Field label="OpenAI tunnel ID"><Input value={tunnelId} onChange={(event) => setTunnelId(event.target.value)} placeholder="tunnel_0123456789abcdef0123456789abcdef" /></Field>
         <Field label="Runtime API-key environment variable"><Input value={apiKeyEnv} onChange={(event) => setApiKeyEnv(event.target.value)} placeholder="CONTROL_PLANE_API_KEY" /></Field>
@@ -1440,9 +1573,10 @@ function secureTunnelSupervisorLabel(instance: FleetInstance): string {
   switch (state) {
     case 'stopped':
     case 'starting':
-    case 'running':
     case 'failed':
       return state;
+    case 'running':
+      return 'Supervisor spawned; tunnel readiness not verified';
     default:
       return 'unknown';
   }
