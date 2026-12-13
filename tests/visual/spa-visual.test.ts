@@ -15,7 +15,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { once } from 'node:events';
-import type { AddressInfo } from 'node:net';
+import { createServer, type AddressInfo, type Server as NetServer } from 'node:net';
 import type { Server } from 'node:http';
 import {
   existsSync,
@@ -36,7 +36,7 @@ import { Container } from '../../src/runtime/container.js';
 import { startDashboard } from '../../src/dashboard/server.js';
 import { buildRegistry } from '../../src/tools/index.js';
 import { FleetManager } from '../../src/provisioner/fleet-manager.js';
-import { stoppedFleetPorts } from '../fixtures/fleet-ports.js';
+import { stoppedFleetPorts, withLoopbackListener } from '../fixtures/fleet-ports.js';
 import { resolveChromiumExecutable } from './lib/chromium-executable.js';
 import { diffPngs, MAX_DIFF_RATIO } from './lib/pixel-diff.js';
 import { reportSnapshotFailure } from './lib/sidebar-diagnostics.js';
@@ -838,6 +838,81 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
       expect(local.container.fleet.list()).toEqual([]);
       expect(existsSync(marker)).toBe(true);
     } finally {
+      await context.close();
+      local.server.closeAllConnections();
+      await new Promise<void>(resolve => local.server.close(() => resolve()));
+      rmSync(local.root, { recursive: true, force: true });
+    }
+  });
+
+  it('retries only explicitly selected failed Fleet deletions after a real partial failure', { timeout: 30_000 }, async () => {
+    const token = 'local-test-' + 'p'.repeat(40);
+    const local = await startHarness(false, { token, requireAuth: true });
+    const busyA = createServer();
+    const busyB = createServer();
+    const context = await browser.newContext({ viewport: DESKTOP });
+    const page = await context.newPage();
+    const close = (listener: NetServer) => listener.listening
+      ? new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()))
+      : Promise.resolve();
+    try {
+      const ports = await withLoopbackListener(first => withLoopbackListener(second =>
+        withLoopbackListener(async third => [first, second, third] as const)));
+      const create = (name: string, port?: number) => {
+        const project = join(local.root, name);
+        mkdirSync(project);
+        writeFileSync(join(project, 'keep.txt'), 'keep ' + name);
+        return local.container.fleet.create({ projectPath: project, port }).instance;
+      };
+      const first = create('delete-first', ports[0]);
+      const retry = create('retry-selected', ports[1]);
+      const unselected = create('retry-unselected', ports[2]);
+      const bind = async (listener: NetServer, port: number) => {
+        listener.listen({ host: '127.0.0.1', port, exclusive: true });
+        await once(listener, 'listening');
+      };
+      await bind(busyA, retry.port);
+      await bind(busyB, unselected.port);
+      await page.goto(`${local.baseUrl}/app/fleet?token=${token}`, { waitUntil: 'networkidle' });
+      await page.getByRole('button', { name: 'Delete all Fleets', exact: true }).click();
+      const bulk = page.getByRole('dialog', { name: 'Delete all Fleets' });
+      await bulk.getByRole('textbox', { name: 'Fleet deletion confirmation' }).fill('DELETE ALL FLEETS');
+      await bulk.getByRole('button', { name: 'Confirm delete all' }).click();
+      const retryButton = page.getByRole('button', { name: 'Retry failed deletions' });
+      await retryButton.waitFor();
+      expect(local.container.fleet.list().map(item => item.id)).not.toContain(first.id);
+      expect(local.container.fleet.list().map(item => item.id)).toEqual([retry.id, unselected.id]);
+
+      await close(busyA); // Resolve only the selected Fleet's legitimate refusal.
+      const newer = create('created-after-confirmation');
+      const sends: string[] = [];
+      page.on('request', request => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() === 'POST' && path.startsWith('/fleet/')) sends.push(path);
+      });
+      await retryButton.click();
+      const modal = page.getByRole('dialog', { name: 'Retry failed deletions' });
+      const selected = modal.getByRole('checkbox', { name: new RegExp(retry.id) });
+      const confirm = modal.getByRole('button', { name: 'Confirm retry' });
+      const phrase = modal.getByRole('textbox', { name: 'Fleet deletion confirmation' });
+      expect(await modal.getByRole('checkbox').count()).toBe(2);
+      expect(await selected.isChecked()).toBe(false);
+      await phrase.fill('DELETE FAILED FLEETS');
+      expect(await confirm.isDisabled()).toBe(true); // Phrase without selection is not permission.
+      await selected.check();
+      expect(await phrase.inputValue()).toBe('');
+      expect(await confirm.isDisabled()).toBe(true); // Selection changed; reconfirm.
+      await phrase.fill('DELETE FAILED FLEETS');
+      await confirm.click();
+      await modal.waitFor({ state: 'hidden' });
+      expect(sends).toEqual([`/fleet/${retry.id}/delete`]);
+      expect(local.container.fleet.list().map(item => item.id)).toEqual([unselected.id, newer.id]);
+      expect(busyB.listening).toBe(true);
+      for (const item of [first, retry, unselected, newer]) {
+        expect(existsSync(join(item.projectPath, 'keep.txt'))).toBe(true);
+      }
+    } finally {
+      await Promise.all([close(busyA), close(busyB)]);
       await context.close();
       local.server.closeAllConnections();
       await new Promise<void>(resolve => local.server.close(() => resolve()));

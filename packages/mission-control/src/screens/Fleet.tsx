@@ -17,6 +17,7 @@ import { useAction, useApi } from '../hooks';
 import { openAiTunnelUiState, openAiTunnelStopToast } from '../fleet-openai-tunnel';
 import { FolderPicker } from '../FolderPicker';
 import { FleetCreatePort, FleetPortEditor, useFleetPortDraft } from '../FleetPorts';
+import { fleetDeleteRetryChoices, retryFleetDeletion, type FleetDeleteFailure, type FleetDeleteResponse } from '../fleet-delete-retry';
 import {
   Banner,
   Button,
@@ -128,7 +129,9 @@ export function FleetScreen() {
   // Live browser authority is independent from saved per-instance host grants.
   // The old forwarded tab may read a saved grant but can never use it as owner proof.
   const [signedDashboardOwner, setSignedDashboardOwner] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<{ ids: string[]; single?: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ ids: string[]; single?: string; retry?: boolean } | null>(null);
+  const [deleteFailures, setDeleteFailures] = useState<FleetDeleteFailure[]>([]);
+  const [deleteRetrySelection, setDeleteRetrySelection] = useState<string[]>([]);
   const [deleteConfirmation, setDeleteConfirmation] = useState('');
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteNotice, setDeleteNotice] = useState<string | null>(null);
@@ -218,29 +221,57 @@ export function FleetScreen() {
     }
   };
 
-  const deletePhrase = deleteTarget?.single ? 'DELETE FLEET' : 'DELETE ALL FLEETS';
+  const retryChoices = fleetDeleteRetryChoices(deleteFailures, fleet.data?.instances ?? [], fleet.loading || fleet.error !== null);
+  const retrySelectionReady = deleteRetrySelection.length > 0 &&
+    deleteRetrySelection.every(id => retryChoices.includes(id));
+  const deletePhrase = deleteTarget?.retry ? 'DELETE FAILED FLEETS' :
+    deleteTarget?.single ? 'DELETE FLEET' : 'DELETE ALL FLEETS';
   const deleteFleet = async () => {
-    if (!deleteTarget || deleteConfirmation !== deletePhrase || !signedDashboardOwner || deleteBusy) return;
+    if (!deleteTarget || deleteConfirmation !== deletePhrase || !signedDashboardOwner || deleteBusy ||
+        (deleteTarget.retry && !retrySelectionReady)) return;
     setDeleteBusy(true);
     setDeleteNotice(null);
     try {
-      const result = await api<{
-        ok: boolean; deleted: string[]; failed: Array<{ id: string; error: string }>; remaining: string[];
-      }>(deleteTarget.single ? `/fleet/${encodeURIComponent(deleteTarget.single)}/delete` : '/fleet/delete-all', {
-        method: 'POST', sensitive: true,
-        body: { ...(deleteTarget.single ? { id: deleteTarget.single } : { ids: deleteTarget.ids }), confirmation: deleteConfirmation },
-      });
+      const selection = deleteTarget.retry ? deleteRetrySelection : deleteTarget.ids;
+      const result = deleteTarget.retry
+        ? await retryFleetDeletion(selection,
+          async () => (await api<{ instances: FleetInstance[] }>('/fleet', {
+            sensitive: true, headers: { 'cache-control': 'no-cache, no-store' },
+          })).instances,
+          id => api<FleetDeleteResponse>(`/fleet/${encodeURIComponent(id)}/delete`, {
+            method: 'POST', sensitive: true, body: { id, confirmation: 'DELETE FLEET' },
+          }))
+        : await api<FleetDeleteResponse>(
+          deleteTarget.single ? `/fleet/${encodeURIComponent(deleteTarget.single)}/delete` : '/fleet/delete-all',
+          {
+            method: 'POST', sensitive: true,
+            body: {
+              ...(deleteTarget.single ? { id: deleteTarget.single } : { ids: selection }),
+              confirmation: deleteConfirmation,
+            },
+          },
+        );
       setCredential(value => value && result.deleted.includes(value.id) ? null : value);
       setOptionalConnectionKey(value => value && result.deleted.includes(value.id) ? null : value);
-      if (result.ok) toast('success', deleteTarget.single ? 'Fleet deleted' : `Deleted ${result.deleted.length} Fleets`);
-      else setDeleteNotice(`Deleted ${result.deleted.length}; ${result.remaining.length} remaining. ` +
-        result.failed.map(failure => `${failure.id}: ${failure.error}`).join(' '));
+      setDeleteFailures(previous => [
+        ...previous.filter(failure => !selection.includes(failure.id)),
+        ...result.failed,
+      ]);
+      const verified = !('ok' in result) || result.ok === true;
+      if (verified && result.deleted.length === selection.length && result.failed.length === 0 &&
+          selection.every(id => result.deleted.includes(id))) {
+        toast('success', deleteTarget.single ? 'Fleet deleted' : `Deleted ${result.deleted.length} Fleets`);
+      } else {
+        const remaining = 'remaining' in result && Array.isArray(result.remaining) ? `; ${result.remaining.length} remaining` : '';
+        setDeleteNotice(`Deleted ${result.deleted.length}${remaining}; ${result.failed.length} failed or not verified.`);
+      }
     } catch (error) {
       setDeleteNotice(error instanceof Error ? error.message : String(error));
     } finally {
       setDeleteBusy(false);
       setDeleteTarget(null);
       setDeleteConfirmation('');
+      setDeleteRetrySelection([]);
       fleet.reload();
       tunnels.reload();
     }
@@ -949,18 +980,58 @@ export function FleetScreen() {
           </div>
         )}
         <ErrorNote message={deleteNotice ?? action.error} />
+        {deleteFailures.length > 0 && (
+          <div className="grid gap-2 rounded-lg border p-3" aria-label="Fleet deletion outcomes">
+            <ul className="grid gap-1 text-sm">
+              {deleteFailures.map(failure => (
+                <li key={failure.id}><Code>{failure.id}</Code>: {failure.error}</li>
+              ))}
+            </ul>
+            <Button size="sm" disabled={!signedDashboardOwner || retryChoices.length === 0 || deleteBusy}
+              onClick={() => {
+                setDeleteTarget({ ids: retryChoices, retry: true });
+                setDeleteRetrySelection([]);
+                setDeleteConfirmation('');
+                setDeleteNotice(null);
+              }}>Retry failed deletions</Button>
+          </div>
+        )}
       </div>
 
       <FolderPicker open={pickerOpen} onClose={() => setPickerOpen(false)} onSelect={(selected) => setPath(selected)} />
 
       {deleteTarget ? (
-        <Modal open title={deleteTarget.single ? 'Delete Fleet' : 'Delete all Fleets'} onClose={() => { if (!deleteBusy) setDeleteTarget(null); }}>
+        <Modal open title={deleteTarget.retry ? 'Retry failed deletions' : deleteTarget.single ? 'Delete Fleet' : 'Delete all Fleets'}
+          onClose={() => { if (!deleteBusy) setDeleteTarget(null); }}>
           <div className="grid gap-3">
             <p className="text-sm text-muted">
-              {deleteTarget.single ? `Delete Fleet ${deleteTarget.single} and its managed credentials.` : `Delete ${deleteTarget.ids.length} Fleet instances and their managed credentials.`}
+              {deleteTarget.retry ? 'Select which failed deletions to retry. Each selected Fleet is checked again.' :
+                deleteTarget.single ? `Delete Fleet ${deleteTarget.single} and its managed credentials.` :
+                  `Delete ${deleteTarget.ids.length} Fleet instances and their managed credentials.`}
               Running Fleet services will be stopped only if termination can be verified.
               Fleets with unverified tunnel teardown are retained. Project folders and files will not be deleted.
             </p>
+            {deleteTarget.retry && (
+              <fieldset className="grid gap-2">
+                <legend className="text-sm font-medium">Fleets to retry</legend>
+                {deleteTarget.ids.map(id => {
+                  const instance = instances.find(item => item.id === id);
+                  return (
+                    <label key={id} className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={deleteRetrySelection.includes(id)}
+                        disabled={deleteBusy || !retryChoices.includes(id)}
+                        onChange={event => {
+                          const checked = event.target.checked;
+                          setDeleteRetrySelection(previous => checked ? [...previous, id] : previous.filter(item => item !== id));
+                          setDeleteConfirmation('');
+                        }} />
+                      <Code>{id}</Code>
+                      <span>{retryChoices.includes(id) ? instance?.state : 'Refresh required'}</span>
+                    </label>
+                  );
+                })}
+              </fieldset>
+            )}
             <Field label={`Type ${deletePhrase} to confirm`}>
               <Input aria-label="Fleet deletion confirmation" value={deleteConfirmation}
                 onChange={event => setDeleteConfirmation(event.target.value)} disabled={deleteBusy} autoComplete="off" />
@@ -968,8 +1039,11 @@ export function FleetScreen() {
             <div className="flex justify-end gap-2">
               <Button disabled={deleteBusy} onClick={() => setDeleteTarget(null)}>Cancel</Button>
               <Button variant="danger" busy={deleteBusy}
-                disabled={deleteConfirmation !== deletePhrase || !signedDashboardOwner}
-                onClick={() => void deleteFleet()}>{deleteTarget.single ? 'Confirm delete Fleet' : 'Confirm delete all'}</Button>
+                disabled={deleteConfirmation !== deletePhrase || !signedDashboardOwner ||
+                  (deleteTarget.retry && !retrySelectionReady)}
+                onClick={() => void deleteFleet()}>
+                {deleteTarget.retry ? 'Confirm retry' : deleteTarget.single ? 'Confirm delete Fleet' : 'Confirm delete all'}
+              </Button>
             </div>
           </div>
         </Modal>
