@@ -299,6 +299,25 @@ function tunnelCrashMessage(output: string, port: number): string {
   const portRefusal = `✗ Port ${port} is already in use`;
   if (EADDRINUSE_RE.test(output) || output === busy ||
       output.split('\n').some(line => line.trim() === portRefusal)) return busy;
+  // Only persist a fixed operator-facing diagnosis. The raw timeout or binary
+  // error can contain local paths, endpoint details, or credentials.
+  const prefix = 'OpenAI tunnel supervisor exited unexpectedly: ';
+  const knownFailures = [
+    ['Tunnel-client is not executable:', 'Tunnel-client is not executable. Check the configured binary and its permissions.'],
+    ['tunnel-client not found (PATH, saved receipt,', 'Tunnel-client was not found. Install or select the managed binary.'],
+    ['Incompatible tunnel-client at ', 'Tunnel-client is incompatible. Install a supported version.'],
+    ['Built FolderForge CLI not found at ', 'FolderForge build was not found. Rebuild the installed version.'],
+    ['Secure MCP Tunnel readiness timed out', 'Secure MCP Tunnel readiness timed out. Check connectivity and retry.'],
+    ['FolderForge health check timed out (', 'The local MCP server did not become ready. Check its configuration and retry.'],
+  ] as const;
+  for (const [, message] of knownFailures) {
+    if (output === prefix + message) return output; // Revalidate stored diagnoses.
+  }
+  const fatal = output.slice(-65_536).split('\n').map(line => line.trim()).reverse().find(line => line.startsWith('✗ '));
+  if (fatal) {
+    const diagnosis = knownFailures.find(([start]) => fatal.startsWith('✗ ' + start));
+    if (diagnosis) return prefix + diagnosis[1];
+  }
   const reasons = [
     'control plane API key is malformed',
     'No runtime API key found. Export CONTROL_PLANE_API_KEY or use --api-key-file.',
