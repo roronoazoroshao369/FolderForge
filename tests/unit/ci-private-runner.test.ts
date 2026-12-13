@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
@@ -55,6 +56,22 @@ describe('trusted manual workflow routing', () => {
       expect(receipt.if).toMatch(/^always\(\) && /);
       expect(receipt.env?.FF_CI_EVIDENCE_PIN).toBe('${{ steps.evidence_preflight.outputs.spool_sha256 }}');
       expect(receipt.run).toContain('test "$PRODUCER_RAN" = true');
+    }
+  });
+
+  it('only attempts Linux retention after successful storage preflight, including when a producer fails', () => {
+    const steps = workflows[0].jobs.compatibility.steps;
+    const receipts = steps.filter(s => s.env?.PRODUCER_RAN !== undefined);
+    expect(receipts).toHaveLength(7);
+    for (const receipt of receipts) {
+      for (const outcome of ['success', 'failure', 'skipped', 'cancelled', '']) {
+        const guard = runInNewContext(receipt.if!, {
+          matrix: { os: 'ubuntu-latest', node: 22 }, always: () => true,
+          steps: { evidence_preflight: { outcome } },
+        }, { timeout: 100 });
+        expect(guard).toBe(outcome === 'success');
+      }
+      expect(receipt.env?.PRODUCER_RAN).toContain(".outcome == 'failure'");
     }
   });
 

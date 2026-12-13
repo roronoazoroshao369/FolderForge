@@ -106,7 +106,9 @@ provisioned directory without creating or retaining anything. It checks the
 storage bounds and emits only a binding digest of path, device and inode.
 Each capture revalidates that binding and all original producer, file and
 retention conditions. A missing directory, conflicting settings or a later
-redirect fails the job. Preflight does not reserve space, verify external
+redirect fails the job. A failed preflight blocks setup and collection; after
+a successful preflight the seven capture steps still run on producer failure.
+Preflight does not reserve space, verify external
 retention, or count as a receipt. Correct the runner provisioning before
 initiating a new authorized run; do not use a temp path or retry blindly.
 
