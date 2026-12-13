@@ -8,6 +8,19 @@ import type { SshSessionBroker, OperatorProofSource } from './ssh-session-broker
 
 const PROTOCOL = 'folderforge-ssh-operator-bootstrap-v1';
 
+class SshOperatorIpcAlreadyBoundError extends Error {
+  readonly code = 'SSH_OPERATOR_IPC_ALREADY_BOUND';
+
+  constructor() {
+    super(
+      'SSH_OPERATOR_IPC_ALREADY_BOUND: The host operator endpoint is occupied. ' +
+      'Use the Dashboard that already owns this endpoint. ' +
+      'If it stopped, have the host owner verify the socket before cleanup.',
+    );
+  }
+}
+
+
 /**
  * Unix socket is protected by a 0700 service-UID directory and a 0600 socket.
  * A plain HTTP request is never a caller. On hosts where actual peer UID cannot
@@ -30,7 +43,7 @@ export async function startSshOperatorIpcServer(
       directory.uid !== broker.serviceUid || (directory.mode & 0o077) !== 0) {
     throw new Error('UNSAFE_SSH_OPERATOR_IPC_DIRECTORY');
   }
-  if (existsSync(path)) throw new Error('SSH_OPERATOR_IPC_ALREADY_BOUND');
+  if (existsSync(path)) throw new SshOperatorIpcAlreadyBoundError();
 
   const sockets = new Set<Socket>();
   const server: Server = createServer((socket) => {
@@ -77,6 +90,9 @@ export async function startSshOperatorIpcServer(
     if (boundHere) {
       server.close();
       if (existsSync(path)) unlinkSync(path);
+    }
+    if (!boundHere && (e as NodeJS.ErrnoException | undefined)?.code === 'EADDRINUSE') {
+      throw new SshOperatorIpcAlreadyBoundError();
     }
     throw e;
   }
