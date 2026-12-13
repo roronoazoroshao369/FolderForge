@@ -42,6 +42,7 @@ import {
 import { basename, dirname, resolve } from 'node:path';
 import { canonicalCandidatePath, canonicalExistingPath, samePath } from '../core/path-identity.js';
 import { FleetProfileTransaction } from './fleet-profile-transaction.js';
+import { reconcilePassiveFleetInventory } from './fleet-passive-reconcile.js';
 import { FleetIpcAuthority, FLEET_MANAGED_IPC_FLAG, type FleetAuthorizeManaged } from './fleet-ipc.js';
 import type { ChildProcess } from 'node:child_process';
 import type { ManagedWorkspaceLaunch } from '../workspace/workspace-context.js';
@@ -1712,6 +1713,19 @@ export class FleetManager {
       }
       this.assertDeletionInventoryCurrent();
       return action();
+    });
+  }
+
+  /** Explicitly refresh an inactive controller before the operator retries.
+   * Never run a mutation or reauthorize an action on the operator's behalf. */
+  reloadPassiveInventory(): { instances: FleetInstance[] } {
+    this.assertEnabled();
+    return this.profileTransaction.readInventoryForPassiveReload(raw => {
+      const next = reconcilePassiveFleetInventory(this.instances, this.persistedInventorySnapshot, raw);
+      const instances = next.instances.map(record => publicFleetInstance(cloneInstance(record)));
+      this.instances = next.instances;
+      this.persistedInventorySnapshot = next.observedSnapshot;
+      return { instances };
     });
   }
 

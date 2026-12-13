@@ -193,14 +193,14 @@ export class FleetProfileTransaction {
     }
   }
 
-  private withLock<T>(fn: () => T): T {
+  private withLock<T>(fn: () => T, allowReclaim = true): T {
     mkdirSync(this.folder, { recursive: true, mode: 0o700 });
     let fd: number;
     const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
     try {
       fd = openSync(this.lockFile, flags, 0o600);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error('FLEET_PROFILE_BUSY');
+      if (!allowReclaim || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error('FLEET_PROFILE_BUSY');
       this.reclaimDeadOwnerLock();
       try { fd = openSync(this.lockFile, flags, 0o600); }
       catch { throw new Error('FLEET_PROFILE_BUSY'); }
@@ -270,6 +270,23 @@ export class FleetProfileTransaction {
       this.recoverLocked();
       return action();
     });
+  }
+
+  /** Observe under the shared writer lock without touching a pending journal,
+   * reclaiming a lock, or writing any inventory/configuration files. */
+  readInventoryForPassiveReload<T>(observe: (raw: string | undefined) => T): T {
+    return this.withLock(() => {
+      if (lstatSync(`${this.lockFile}.reclaim`, { throwIfNoEntry: false })) {
+        throw new Error('FLEET_PROFILE_BUSY');
+      }
+      if (lstatSync(this.journalFile, { throwIfNoEntry: false })) throw new Error('RECOVERY_REQUIRED');
+      let raw: string | undefined;
+      try { raw = safeRead(this.stateFile); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      return observe(raw);
+    }, false);
   }
 
   recoverBeforeReadOrStart(): void {
