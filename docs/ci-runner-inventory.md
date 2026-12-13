@@ -91,6 +91,27 @@ operator collector outside the VM. No shared host home, writable cross-job
 mount or access to older jobs. A trusted collector must verify and retrieve
 the actual files before teardown; a log digest is not a copy.
 
+For all workflows the normal setting is the **Actions repository variable**
+`FF_CI_EVIDENCE_DIR`. A service variable of that same name is not sufficient:
+an unset Actions variable is expanded to an empty string in the capture steps.
+For the seven Linux Node 22 compatibility receipts only, an operator can instead
+set **`FF_CI_RUNNER_EVIDENCE_DIR` in the trusted runner service environment**
+before the job starts. Do not set it via a build step. Both values, if present,
+must match. The visual failure and disposable VSIX collectors still require
+the Actions variable. An ephemeral runner needs a persistent, isolated mount
+and external retrieval even when the service variable is used.
+
+After trusted checkout, before Node setup, the Node 22 preflight validates the
+provisioned directory without creating or retaining anything. It checks the
+storage bounds and emits only a binding digest of path, device and inode.
+Each capture revalidates that binding and all original producer, file and
+retention conditions. A missing directory, conflicting settings or a later
+redirect fails the job. A failed preflight blocks setup and collection; after
+a successful preflight the seven capture steps still run on producer failure.
+Preflight does not reserve space, verify external
+retention, or count as a receipt. Correct the runner provisioning before
+initiating a new authorized run; do not use a temp path or retry blindly.
+
 The Linux helper uses allowlisted producer outputs: audit durability, evidence
 integrity, child MCP, third-party MCP, runtime soak smoke (chain plus summary),
 soak volume, governance, failure-only visual PNGs and the verified VSIX. It

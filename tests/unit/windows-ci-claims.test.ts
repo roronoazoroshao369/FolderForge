@@ -70,6 +70,12 @@ export function runsOn(condition: string | undefined, os: string, node: number):
       index += 'always()'.length;
       return true;
     }
+    // Linux-only preflight is skipped by the historical Windows matrix.
+    const preflight = "steps.evidence_preflight.outcome == 'success'";
+    if (os === WINDOWS && source.startsWith(preflight, index)) {
+      index += preflight.length;
+      return false;
+    }
     const comparison = /^(matrix\.(?:os|node))\s*(==|!=)\s*(\S+)/.exec(source.slice(index));
     if (!comparison) {
       throw new Error(`unrecognized CI condition near "${source.slice(index)}" in ${condition}`);

@@ -47,6 +47,7 @@ that already runs on Windows stops running.
 | Step | Node 22 | Node 24 |
 | --- | --- | --- |
 | Validate reviewed branch and private runner before checkout | run | run |
+| Validate private evidence spool before setup | NOT_RUN | NOT_RUN |
 | Install dependencies without lifecycle downloads | run | run |
 | Typecheck | run | run |
 | Lint | run | run |
