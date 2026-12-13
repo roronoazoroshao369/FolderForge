@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readFileSync, renameSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { withLegacyFleetRuntime } from '../fixtures/fleet-legacy-runtime.js';
@@ -41,6 +41,10 @@ describe('persisted legacy Fleet recovery', () => {
       expect(legacy.hasVerifiedRuntimeRecovery?.(fixture.id) ?? false).toBe(false);
       expect(() => legacy.recoverRuntime(fixture.id, fixture.port)).toThrow('FLEET_RUNTIME_BOOT_WITNESS_RECORDED');
       expect(legacy.get(fixture.id)).toMatchObject({ state: 'failed', port: fixture.port, leaseId: 'lse_123456789abc' });
+
+      const pending = readFileSync(fixture.inventoryPath, 'utf8');
+      legacy.shutdownAll();
+      expect(readFileSync(fixture.inventoryPath, 'utf8')).toBe(pending);
 
       const sameBoot = new FleetManager(fixture.root, options) as typeof legacy;
       expect(() => sameBoot.recoverRuntime(fixture.id, fixture.port)).toThrow('FLEET_RUNTIME_BOOT_WITNESS_RECORDED');
@@ -158,6 +162,7 @@ describe('persisted legacy Fleet recovery', () => {
       else next.startOpenAiTunnel(fixture.id, { tunnelId: tunnel.tunnelId, apiKeyEnv: tunnel.apiKeyEnv });
       expect(observedBeforeSpawn).toBe(false);
       expect(next.hasVerifiedRuntimeRecovery(fixture.id)).toBe(false);
+      expect(() => next.recoverRuntime(fixture.id, port)).toThrow('FLEET_RUNTIME_TEARDOWN_UNVERIFIED');
       const reread = new FleetManager(fixture.root, options) as typeof old;
       expect(reread.hasVerifiedRuntimeRecovery(fixture.id)).toBe(false);
       await fixture.assertForeignAlive();
@@ -212,6 +217,28 @@ describe('persisted legacy Fleet recovery', () => {
       expect(booted.hasVerifiedRuntimeRecovery(fixture.id)).toBe(false);
       expect(readFileSync(fixture.inventoryPath, 'utf8')).toBe(current);
       expect(readFileSync(proof, 'utf8')).toBe(witness);
+      await fixture.assertForeignAlive();
+    });
+  });
+
+  it('does not accept a public-looking persisted flag as teardown proof', async () => {
+    await withLegacyFleetRuntime(async fixture => {
+      const state = JSON.parse(readFileSync(fixture.inventoryPath, 'utf8')) as {
+        instances: Array<Record<string, unknown>>;
+      };
+      state.instances[0]!.runtimeRecovered = true;
+      writeFileSync(fixture.inventoryPath, JSON.stringify(state, null, 2), { mode: 0o600 });
+      const fleet = new FleetManager(fixture.root, {
+        runtimeEpoch: () => ({ host: 'a'.repeat(64), boot: 'c'.repeat(64) }),
+        isAlive: () => false,
+      } as ConstructorParameters<typeof FleetManager>[1]) as FleetManager & {
+        recoverRuntime(id: string, expectedPort: number): ReturnType<FleetManager['get']>;
+        hasVerifiedRuntimeRecovery(id: string): boolean;
+      };
+      expect(fleet.hasVerifiedRuntimeRecovery(fixture.id)).toBe(false);
+      const [nextPort] = await stoppedFleetPorts();
+      await expect(fleet.updatePort(fixture.id, nextPort, fixture.port, () => true)).rejects.toThrow();
+      expect(fleet.get(fixture.id)).toMatchObject({ state: 'failed', port: fixture.port, openAiTunnel: { state: 'stopped' } });
       await fixture.assertForeignAlive();
     });
   });
