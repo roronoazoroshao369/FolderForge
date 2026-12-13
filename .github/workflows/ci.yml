@@ -152,6 +152,16 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Validate private evidence spool before setup
+        id: evidence_preflight
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
+        env:
+          FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -I .github/scripts/ci-evidence.py --preflight >> "$GITHUB_OUTPUT"
+
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -203,6 +213,7 @@ jobs:
         if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
         env:
           FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
           PRODUCER_RAN: ${{ steps.receipt_audit.outcome == 'success' || steps.receipt_audit.outcome == 'failure' }}
         shell: bash
         run: |
@@ -220,6 +231,7 @@ jobs:
         if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
         env:
           FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
           PRODUCER_RAN: ${{ steps.receipt_integrity.outcome == 'success' || steps.receipt_integrity.outcome == 'failure' }}
         shell: bash
         run: |
@@ -273,6 +285,7 @@ jobs:
         if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
         env:
           FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
           PRODUCER_RAN: ${{ steps.receipt_child.outcome == 'success' || steps.receipt_child.outcome == 'failure' }}
         shell: bash
         run: |
@@ -290,6 +303,7 @@ jobs:
         if: always() && matrix.node == 22
         env:
           FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
           PRODUCER_RAN: ${{ steps.receipt_third_party.outcome == 'success' || steps.receipt_third_party.outcome == 'failure' }}
         shell: bash
         run: |
@@ -315,6 +329,7 @@ jobs:
         if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
         env:
           FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
           PRODUCER_RAN: ${{ steps.receipt_soak.outcome == 'success' || steps.receipt_soak.outcome == 'failure' }}
         shell: bash
         run: |
@@ -332,6 +347,7 @@ jobs:
         if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
         env:
           FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
           PRODUCER_RAN: ${{ steps.receipt_volume.outcome == 'success' || steps.receipt_volume.outcome == 'failure' }}
         shell: bash
         run: |
@@ -357,6 +373,7 @@ jobs:
         if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
         env:
           FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
           PRODUCER_RAN: ${{ steps.receipt_governance.outcome == 'success' || steps.receipt_governance.outcome == 'failure' }}
         shell: bash
         run: |

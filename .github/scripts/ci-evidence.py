@@ -33,6 +33,7 @@ def private_dir(path):
     require(path.is_absolute() and path.resolve(strict=True) == path and
             stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and
             stat.S_IMODE(info.st_mode) == 0o700)
+    return info
 
 
 def regular_file(path):
@@ -70,14 +71,47 @@ def sources(scope, workspace, temp, run, attempt):
     return [workspace / ".folderforge-ci" / name for name in REPORTS[scope]]
 
 
-def main(scope):
-    os.umask(0o077)
-    root = Path(os.environ["FF_CI_EVIDENCE_DIR"])
-    private_dir(root)
+def spool(scope):
+    # Only the seven core Linux receipts accept an explicit service-level setup.
+    # GitHub expands missing vars to ""; never interpret that as the checkout.
+    configured = os.environ.get("FF_CI_EVIDENCE_DIR", "")
+    core = scope == "--preflight" or scope in REPORTS
+    service = os.environ.get("FF_CI_RUNNER_EVIDENCE_DIR", "") if core else ""
+    if not configured and not service:
+        hint = " or runner service FF_CI_RUNNER_EVIDENCE_DIR" if core else ""
+        sys.exit("::error::Missing private CI spool. Set Actions variable FF_CI_EVIDENCE_DIR" +
+                 hint + " to a pre-provisioned private directory (docs/ci-runner-inventory.md).")
+    if configured and service and configured != service:
+        sys.exit("::error::Conflicting CI evidence directories. Check Actions and runner service settings.")
+    root = Path(configured or service)
+    info = private_dir(root)
     workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
     temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     for other in (workspace, temp):
         require(root != other and root not in other.parents and other not in root.parents)
+    # Bind path and directory identity before repository build/test steps. Never
+    # put the service path in GITHUB_OUTPUT or accept a later GITHUB_ENV redirect.
+    pin = hashlib.sha256(os.fsencode(root) + f":{info.st_dev}:{info.st_ino}".encode()).hexdigest()
+    if scope == "--preflight":
+        require(os.access(root, os.W_OK | os.X_OK))
+        lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            require(os.path.samestat(info, os.fstat(lock)))
+            require(occupied(root) < 256 * MIB)
+        finally:
+            os.close(lock)
+        print("spool_sha256=" + pin)
+        sys.exit(0)
+    expected = os.environ.get("FF_CI_EVIDENCE_PIN")
+    if core and (service or expected is not None or os.environ.get("GITHUB_ACTIONS") == "true"):
+        require(expected == pin)
+    return root, info, workspace, temp
+
+
+def main(scope):
+    os.umask(0o077)
+    root, info, workspace, temp = spool(scope)
     sha = os.environ["GITHUB_SHA"]
     run = os.environ["GITHUB_RUN_ID"]
     attempt = os.environ["GITHUB_RUN_ATTEMPT"]
@@ -104,6 +138,7 @@ def main(scope):
     lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        require(os.path.samestat(info, os.fstat(lock)))
         require(occupied(root) + size + len(receipt) <= 256 * MIB)
         require(not target.exists())
         # A failed partial write is not a receipt and blocks reuse until inspected.
