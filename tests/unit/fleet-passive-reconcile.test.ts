@@ -2,8 +2,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FleetManager } from '../../src/provisioner/fleet-manager.js';
+import { FLEET_AUTH_MODES, FLEET_POLICY_MODES, FLEET_TOOLS_PRESETS, FleetManager } from '../../src/provisioner/fleet-manager.js';
 import { reconcilePassiveFleetInventory } from '../../src/provisioner/fleet-passive-reconcile.js';
+
+const reconcile = (...args: [
+  Parameters<typeof reconcilePassiveFleetInventory>[0], string, string | undefined,
+]) => reconcilePassiveFleetInventory(...args, {
+  toolsPresets: FLEET_TOOLS_PRESETS, policyModes: FLEET_POLICY_MODES, authModes: FLEET_AUTH_MODES,
+});
 
 const roots: string[] = [];
 afterEach(() => {
@@ -54,24 +60,66 @@ describe('passive Fleet inventory reconcile', () => {
     expect(new FleetManager(h.root).list().map(x => x.id)).toEqual([h.instance.id, other.id]);
   });
 
+  it('rejects malformed inventory encodings before promotion even if they describe stopped records', () => {
+    const { instance } = fixture();
+    const observed = JSON.stringify([instance]);
+    const malformed: unknown[][] = [
+      [{ ...instance, port: 1023 }],
+      [{ ...instance, port: 65536 }],
+      [instance, { ...instance, id: 'flt_00000000' }],
+      [{ ...instance, toolsPreset: 'unknown' }],
+      [{ ...instance, policyMode: 'unknown' }],
+      [{ ...instance, terminalExecution: 'unknown' }],
+      [{ ...instance, terminalExecution: undefined }],
+      [{ ...instance, tokenSha256: 'not-a-digest' }],
+      [{ ...instance, oauth: { scopes: 1 } }],
+      [{ ...instance, openAiTunnel: { state: 'stopped' } }],
+      [{ ...instance, workspaceReattached: 'true' }],
+      [{ ...instance, allowCriticalInDanger: true }],
+      [{ ...instance, extraUnexpectedField: 'future fixture' }],
+    ];
+    for (const instances of malformed) {
+      expect(() => reconcile([instance], observed, JSON.stringify({ schemaVersion: 1, instances })))
+        .toThrow('FLEET_RELOAD_INVALID_INVENTORY');
+    }
+  });
+
+  it('retains a legitimate new OAuth profile without modifying generated configuration', () => {
+    const h = fixture();
+    h.first.setAuth(h.instance.id, { mode: 'oauth', oauth: {
+      resource: 'https://example.test/mcp', issuer: 'https://issuer.example.test',
+      scopes: ['test:read', 'test:write'], readScope: 'test:read', writeScope: 'test:write',
+      clientRegistration: 'predefined', algorithms: ['RS256'],
+    } });
+    const json = readFileSync(h.statePath, 'utf8');
+    const yaml = readFileSync(h.yamlPath, 'utf8');
+    const { instances } = h.second.reloadPassiveInventory();
+    expect(instances[0]).toMatchObject({ authMode: 'oauth', oauth: {
+      resource: 'https://example.test/mcp', clientRegistration: 'predefined',
+      algorithms: ['RS256'], scopes: ['test:read', 'test:write'],
+    } });
+    expect(readFileSync(h.statePath, 'utf8')).toBe(json);
+    expect(readFileSync(h.yamlPath, 'utf8')).toBe(yaml);
+  });
+
   it('does not discard unpersisted local changes or adopt uncertain runtime identities', () => {
     const { instance } = fixture();
     const json = JSON.stringify([instance]);
     const latest = (value: unknown) => JSON.stringify({ schemaVersion: 1, instances: [value] });
-    expect(() => reconcilePassiveFleetInventory([{ ...instance, autoRestart: true }], json, latest(instance)))
+    expect(() => reconcile([{ ...instance, autoRestart: true }], json, latest(instance)))
       .toThrow('FLEET_RELOAD_LOCAL_STATE_CHANGED');
-    expect(() => reconcilePassiveFleetInventory([instance], json, latest({ ...instance, state: 'starting' })))
+    expect(() => reconcile([instance], json, latest({ ...instance, state: 'starting' })))
       .toThrow('FLEET_RELOAD_ACTIVE_OR_UNCERTAIN');
-    expect(() => reconcilePassiveFleetInventory([instance], json, latest({
+    expect(() => reconcile([instance], json, latest({
       ...instance, state: 'failed', lastError: 'FLEET_PROFILE_STOP_UNVERIFIED_AFTER_RESTART',
     }))).toThrow('FLEET_RELOAD_ACTIVE_OR_UNCERTAIN');
-    expect(() => reconcilePassiveFleetInventory([instance], json, latest({
+    expect(() => reconcile([instance], json, latest({
       ...instance, openAiTunnel: {
         tunnelId: 'tunnel_' + '0'.repeat(32), apiKeyEnv: 'FF_QA_KEY', oauth: false,
         state: 'stopped', updatedAt: instance.updatedAt, leaseId: 'lease_from_prior_fixture',
       },
     }))).toThrow('FLEET_RELOAD_ACTIVE_OR_UNCERTAIN');
-    expect(() => reconcilePassiveFleetInventory([instance], json, undefined))
+    expect(() => reconcile([instance], json, undefined))
       .toThrow('FLEET_INVENTORY_STALE_WRITER');
   });
 

@@ -1721,7 +1721,9 @@ export class FleetManager {
   reloadPassiveInventory(): { instances: FleetInstance[] } {
     this.assertEnabled();
     return this.profileTransaction.readInventoryForPassiveReload(raw => {
-      const next = reconcilePassiveFleetInventory(this.instances, this.persistedInventorySnapshot, raw);
+      const next = reconcilePassiveFleetInventory(this.instances, this.persistedInventorySnapshot, raw, {
+        toolsPresets: FLEET_TOOLS_PRESETS, policyModes: FLEET_POLICY_MODES, authModes: FLEET_AUTH_MODES,
+      });
       const instances = next.instances.map(record => publicFleetInstance(cloneInstance(record)));
       this.instances = next.instances;
       this.persistedInventorySnapshot = next.observedSnapshot;
