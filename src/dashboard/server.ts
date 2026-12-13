@@ -160,6 +160,30 @@ function fleetPortError(error: unknown): { error: string; message: string } {
   }
 }
 
+function fleetRuntimeRecoveryError(error: unknown): { error: string; message: string } {
+  const code = error instanceof Error ? error.message : '';
+  switch (code) {
+    case 'FLEET_RUNTIME_BOOT_WITNESS_RECORDED':
+      return { error: code, message: 'Fleet retained. A host boot observation was recorded. Retry Recover after this same host’s next normal reboot; restarting only FolderForge is not sufficient.' };
+    case 'FLEET_RUNTIME_TEARDOWN_UNVERIFIED':
+      return { error: code, message: 'Fleet retained. Cannot verify that its earlier managed processes have ended.' };
+    case 'FLEET_PORT_CHANGED':
+    case 'FLEET_PROFILE_BUSY':
+    case 'FLEET_INVENTORY_STALE_WRITER':
+    case 'FLEET_PROFILE_STALE_WRITER':
+    case 'FLEET_AUTHORITY_STALE':
+      return { error: code, message: 'Fleet inventory changed or is busy. Reload and review before recovering again.' };
+    case 'FLEET_CLOUDFLARE_EXPOSURE_UNVERIFIED':
+      return { error: code, message: 'Fleet retained. A Cloudflare tunnel still references this MCP port.' };
+    case 'FLEET_RECOVERY_SCOPE_DENIED':
+      return { error: code, message: 'Fleet retained. Its workspace is not in the configured allowed directories.' };
+    case 'FLEET_WRITE_FROZEN':
+      return { error: code, message: 'Fleet changes are frozen.' };
+    default:
+      return { error: 'FLEET_RUNTIME_RECOVERY_UNAVAILABLE', message: 'Fleet retained. Cannot verify its saved runtime state.' };
+  }
+}
+
 /** Strict browser origin check for signed-owner mutations (no URL tokens). */
 function sameOriginOperatorMutation(req: IncomingMessage): boolean {
   const origin = req.headers.origin;
@@ -203,6 +227,7 @@ function authenticatedLoopbackDashboardOwner(req: IncomingMessage, opts: Dashboa
  *   POST /fleet/port/check         -> advisory check or suggestion (signed owner)
  *   POST /fleet/:id/port           -> guarded stopped-instance port edit (signed owner)
  *   POST /fleet/reload             -> passive inventory refresh, never retries writes
+ *   POST /fleet/:id/recover        -> evidence-gated runtime recovery (signed owner)
  *   POST /fleet/:id/auto-restart   -> toggle auto-restart (body: { enabled: boolean })
  *   POST /fleet/:id/preset         -> change tool preset (body: { toolsPreset }); applies on next start
  *   POST /fleet/:id/policy         -> change policy mode; danger mode is autonomous; applies on next start
@@ -1603,6 +1628,52 @@ async function handle(
       { id },
     );
     return sendJson(res, result.ok ? 200 : 409, result);
+  }
+
+  const recovery = /^\/fleet\/(flt_[a-f0-9]{8})\/recover$/.exec(path);
+  if (method === 'POST' && recovery) {
+    res.setHeader('cache-control', 'no-store');
+    const isOwner = () => authenticatedLoopbackDashboardOwner(req, opts) && sameOriginOperatorMutation(req);
+    const ownerRequired = { error: 'SIGNED_OWNER_REQUIRED', message: 'Open the signed Dashboard link in this browser.' };
+    if (!isOwner()) return sendJson(res, 403, ownerRequired);
+    if ((req.headers['content-type'] ?? '').toString().split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+      return sendJson(res, 415, { error: 'INVALID_CONTENT_TYPE' });
+    }
+    const body = await readJsonBody(req);
+    if (req.aborted || res.destroyed) return;
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
+        Object.keys(body).length !== 1 || !validFleetPort(body.expectedPort)) {
+      return sendJson(res, 400, { error: 'INVALID_FLEET_RECOVERY_REQUEST' });
+    }
+    if (!isOwner()) return sendJson(res, 403, ownerRequired);
+    if (container.missionControl.isWriteFreezeActive()) {
+      return sendJson(res, 409, fleetRuntimeRecoveryError(new Error('FLEET_WRITE_FROZEN')));
+    }
+    const id = recovery[1]!;
+    const { expectedPort } = body;
+    try {
+      // This cached record is used only for extra denials. The manager must
+      // independently verify durable state and evidence under the writer lock.
+      const current = container.fleet.get(id);
+      if (current.port !== expectedPort) throw new Error('FLEET_PORT_CHANGED');
+      const project = canonicalCandidatePath(current.projectPath);
+      if (!container.config.workspace.allowedDirectories.some(root =>
+        isPathWithin(canonicalCandidatePath(resolve(root)), project))) {
+        throw new Error('FLEET_RECOVERY_SCOPE_DENIED');
+      }
+      if (container.tunnels.list().some(tunnel => tunnel.targetPort === expectedPort)) {
+        throw new Error('FLEET_CLOUDFLARE_EXPOSURE_UNVERIFIED');
+      }
+      if (container.processes.list().some(session => session.command.includes(id + '.yaml') &&
+            (session.status === 'running' || (session.pid !== undefined && defaultPidAlive(session.pid))))) {
+        throw new Error('FLEET_RUNTIME_TEARDOWN_UNVERIFIED');
+      }
+      container.audit.record({ type: 'dashboard_action', summary: 'fleet_runtime_recovery_requested',
+        detail: { actorId: principal.id, id, expectedPort } }, { required: true });
+      return sendJson(res, 200, { ok: true, data: publicFleetInstance(container.fleet.recoverRuntime(id, expectedPort)) });
+    } catch (error) {
+      return sendJson(res, 409, fleetRuntimeRecoveryError(error));
+    }
   }
 
   const portEdit = /^\/fleet\/(flt_[a-f0-9]{8})\/port$/.exec(path);
