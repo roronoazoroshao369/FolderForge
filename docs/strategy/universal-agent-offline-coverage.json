@@ -1,0 +1,191 @@
+{
+  "schemaVersion": 1,
+  "reviewedRevision": "05cc89d2a07b9c5146a81d6b320ff0f71f620545",
+  "purpose": "Representative source and test entrypoints for offline engineering triage, not exhaustive coverage or acceptance receipts. Passing the checker only validates traceability.",
+  "focus": {
+    "baseline": "Source baseline; operational qualification is separate.",
+    "partial": "Local contract exists; a remaining or independent source-level behavior requires verification.",
+    "external": "Local source or fixtures exist; real-client or pilot evidence is separate.",
+    "platform": "Target OS, native runtime or independent-principal qualification is separate.",
+    "design": "Additional design or explicit owner review is required.",
+    "operator": "An authorized release or operator action is separate."
+  },
+  "entries": [
+    {
+      "id": "UA-001",
+      "capability": "Source+contract baseline/risk",
+      "focus": "baseline",
+      "source": "src/tools/registry.ts",
+      "test": "tests/unit/unmetered-tool-calls.test.ts",
+      "limit": "Recheck the unmetered source contract on the revision being shipped. Operational C0 is separate."
+    },
+    {
+      "id": "UA-002",
+      "capability": "Immutable context + persisted owner grants",
+      "focus": "partial",
+      "source": "src/workspace/workspace-context.ts",
+      "test": "tests/unit/workspace-context.test.ts",
+      "limit": "Exercise grant persistence and context continuity; managed move, host fencing and recovery are not proven by this test."
+    },
+    {
+      "id": "UA-003",
+      "capability": "Authenticated MCP stdio/HTTP request scope",
+      "focus": "partial",
+      "source": "src/server/managed-authority.ts",
+      "test": "tests/integration/managed-dispatch-authority.test.ts",
+      "limit": "Check request-bound authority across applicable transport and queued-work paths; one SDK transport is not conformance."
+    },
+    {
+      "id": "UA-004",
+      "capability": "Verified OS capsule or unavailable",
+      "focus": "platform",
+      "source": "src/capsule/workspace-capsule-manager.ts",
+      "test": "tests/unit/workspace-capsule-manager.test.ts",
+      "limit": "Keep unsupported platforms explicitly unavailable; unit policy is not OS-level qualification."
+    },
+    {
+      "id": "UA-005",
+      "capability": "Two-principal OS negative suite/revoke",
+      "focus": "platform",
+      "source": "src/operator/trusted-host-monitor.ts",
+      "test": "tests/unit/trusted-host-revocation-monitor.test.ts",
+      "limit": "Verify defensive revocation behavior; independent OS principals and platform qualification require separate evidence."
+    },
+    {
+      "id": "UA-006",
+      "capability": "Actual chat-web connect → discovery → first action",
+      "focus": "external",
+      "source": "src/chatgpt/lifecycle.ts",
+      "test": "tests/unit/chatgpt-lifecycle.test.ts",
+      "limit": "Exercise connection state and first-action reporting. Real-client onboarding is deferred."
+    },
+    {
+      "id": "UA-007",
+      "capability": "Real browser observe/input + client sees screenshot",
+      "focus": "external",
+      "source": "src/tools/browser-tools.ts",
+      "test": "tests/unit/browser-tools.test.ts",
+      "limit": "Check screenshot-result handling; actual client display is deferred."
+    },
+    {
+      "id": "UA-008",
+      "capability": "Live app process/port/preview",
+      "focus": "partial",
+      "source": "src/managers/process-manager.ts",
+      "test": "tests/unit/process-list-reporting.test.ts",
+      "limit": "Process state is not a verified preview URL. Check managed endpoint readiness separately from PID or open port."
+    },
+    {
+      "id": "UA-009",
+      "capability": "API/browser E2E + evidence",
+      "focus": "external",
+      "source": "src/workflows/workflow-manager.ts",
+      "test": "tests/integration/workflow-proof-browser-order.test.ts",
+      "limit": "Check ordered browser evidence. Retain the distinction between fixture evidence and client-visible proof."
+    },
+    {
+      "id": "UA-010",
+      "capability": "Golden A: seeded Web bug detected/repaired/retested by real AI",
+      "focus": "external",
+      "source": "src/proof/proof-pack-manager.ts",
+      "test": "tests/integration/native-browser-golden.test.ts",
+      "limit": "The seeded browser fixture tests repair/retest behavior; an external-agent repair is a separate gate."
+    },
+    {
+      "id": "UA-011",
+      "capability": "Native Blender discovery and editable operation",
+      "focus": "external",
+      "source": "src/adapters/child-mcp/registry.ts",
+      "test": "tests/integration/blender-editable-export.test.ts",
+      "limit": "Exercise disposable editable Blender operations where Blender is installed. Actual client operation is deferred."
+    },
+    {
+      "id": "UA-012",
+      "capability": "Blender .blend/render/revise/export GLB",
+      "focus": "external",
+      "source": "src/tools/artifact-tools.ts",
+      "test": "tests/integration/blender-editable-export.test.ts",
+      "limit": "Check render/revision/export in the fixture; client-visible revisions and handoff are separate."
+    },
+    {
+      "id": "UA-013",
+      "capability": "Owner UI status/evidence parity",
+      "focus": "partial",
+      "source": "packages/mission-control/src/screens/Fleet.tsx",
+      "test": "tests/unit/mission-control-fleet-connect-observations.test.ts",
+      "limit": "Reconcile displayed observations and state freshness; the pinned visual environment is a separate check."
+    },
+    {
+      "id": "UA-014",
+      "capability": "Ten verified slots, safe capacity/admission",
+      "focus": "platform",
+      "source": "src/multiproject/fair-scheduler.ts",
+      "test": "tests/unit/multiproject-fair-scheduler.test.ts",
+      "limit": "Check queue fairness; this does not establish ten independently isolated principals."
+    },
+    {
+      "id": "UA-015",
+      "capability": "Scoped host capability broker",
+      "focus": "design",
+      "source": "src/operator/trusted-host-scope.ts",
+      "test": "tests/unit/trusted-host-scope.test.ts",
+      "limit": "Current scope checks are adjacent contracts only; an approved host-capability broker design is still required."
+    },
+    {
+      "id": "UA-016",
+      "capability": "Cross-app/agent artifact handoff",
+      "focus": "partial",
+      "source": "src/distributed/worker-runtime.ts",
+      "test": "tests/unit/worker-output-integrity.test.ts",
+      "limit": "Content identity is narrower than producer/consumer acknowledgement; test an unambiguous round-trip receipt."
+    },
+    {
+      "id": "UA-017",
+      "capability": "Neutral benchmark/pilot",
+      "focus": "external",
+      "source": "scripts/run-benchmarks.mjs",
+      "test": "tests/unit/benchmark-runner.test.ts",
+      "limit": "Exercise benchmark harness accounting separately from a neutral pilot and representative workload."
+    },
+    {
+      "id": "UA-018",
+      "capability": "Release attestation, canary/rollback",
+      "focus": "operator",
+      "source": "scripts/verify-release-bundle.mjs",
+      "test": "tests/unit/release-integrity.test.ts",
+      "limit": "Verify disposable bundle integrity locally; do not publish, deploy or treat it as a canary/rollback."
+    },
+    {
+      "id": "UA-019",
+      "capability": "Actual external-agent Full Access conformance across installed/granted tool groups",
+      "focus": "external",
+      "source": "src/tools/adaptive-surface.ts",
+      "test": "tests/integration/adaptive-surface.test.ts",
+      "limit": "Check declared versus allowed surface; real-client conformance across installed groups remains separate."
+    },
+    {
+      "id": "UA-020",
+      "capability": "Native/desktop computer use + before/after screenshot",
+      "focus": "platform",
+      "source": "src/adapters/child-mcp/result.ts",
+      "test": "tests/unit/child-mcp-result.test.ts",
+      "limit": "A structured result alone cannot prove desktop observation and input; require a disposable native environment."
+    },
+    {
+      "id": "UA-021",
+      "capability": "Golden B: Blender → Godot real asset/playtest/build",
+      "focus": "external",
+      "source": "packages/adapter-godot/src/runtime.ts",
+      "test": "tests/unit/godot-managed-sdk-game-flow.test.ts",
+      "limit": "Exercise managed fixture flow separately from actual managed Godot viewport/input/build."
+    },
+    {
+      "id": "UA-022",
+      "capability": "Free/local editable 2D asset + export/revision",
+      "focus": "external",
+      "source": "src/tools/creative-2d-tools.ts",
+      "test": "tests/unit/creative-2d-tools.test.ts",
+      "limit": "Exercise editable asset operations; client receipt of the revision is distinct."
+    }
+  ]
+}
