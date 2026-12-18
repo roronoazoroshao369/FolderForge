@@ -5,6 +5,18 @@ type Result = { ok: true; text: string; itemCount: number } | { ok: false; error
 const unsupported = (detail: string): Result => ({ ok: false, error: 'Unsupported offline MeshLibrary scene: ' + detail });
 const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 
+// TSCN comments start at an unquoted semicolon, including after a declaration.
+function sceneLine(raw: string): string {
+  if (!raw.includes(';')) return raw.trim();
+  let quoted = false;
+  for (let i = 0; i < raw.length; i++) {
+    if (quoted && raw[i] === '\\') i++;
+    else if (raw[i] === '"') quoted = !quoted;
+    else if (!quoted && raw[i] === ';') return raw.slice(0, i).trim();
+  }
+  return raw.trim();
+}
+
 function parseTag(line: string): { tag: string; fields: Map<string, string> } | null {
   const header = /^\[(gd_scene|sub_resource|node)([ \t].*)\]$/.exec(line);
   if (!header) return null;
@@ -36,8 +48,8 @@ export function serializeMeshLibrary(scene: string): Result {
   let item: Item | undefined;
 
   for (const raw of scene.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line || line.startsWith(';')) continue;
+    const line = sceneLine(raw);
+    if (!line) continue;
     if (line.startsWith('[')) {
       const section = parseTag(line);
       if (!section) return unsupported('unrecognized scene section or attributes.');
