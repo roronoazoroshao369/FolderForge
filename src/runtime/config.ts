@@ -413,8 +413,8 @@ export function validateConfig(cfg: FolderForgeConfig): void {
   if (!['stdio', 'http'].includes(cfg.server.transport)) {
     errors.push(`server.transport must be "stdio" or "http" (got "${cfg.server.transport}")`);
   }
-  if (cfg.server.http.port <= 0 || cfg.server.http.port > 65535) {
-    errors.push(`server.http.port must be 1-65535 (got ${cfg.server.http.port})`);
+  if (!Number.isInteger(cfg.server.http.port) || cfg.server.http.port < 1 || cfg.server.http.port > 65535) {
+    errors.push(`server.http.port must be an integer from 1 to 65535 (got ${cfg.server.http.port})`);
   }
   if (
     cfg.server.http.sessionTtlMs !== undefined &&
@@ -425,8 +425,8 @@ export function validateConfig(cfg: FolderForgeConfig): void {
   if (typeof cfg.server.dashboard.enabled !== 'boolean') {
     errors.push('server.dashboard.enabled must be a boolean');
   }
-  if (cfg.server.dashboard.port <= 0 || cfg.server.dashboard.port > 65535) {
-    errors.push(`server.dashboard.port must be 1-65535 (got ${cfg.server.dashboard.port})`);
+  if (!Number.isInteger(cfg.server.dashboard.port) || cfg.server.dashboard.port < 1 || cfg.server.dashboard.port > 65535) {
+    errors.push(`server.dashboard.port must be an integer from 1 to 65535 (got ${cfg.server.dashboard.port})`);
   }
   const httpAuth = cfg.server.http.auth;
   if (httpAuth) {
