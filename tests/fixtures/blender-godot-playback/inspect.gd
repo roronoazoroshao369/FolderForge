@@ -7,7 +7,14 @@ func probe():
     var args = OS.get_cmdline_user_args()
     if not args.is_empty():
         var v = Engine.get_version_info()
-        if [v.major, v.minor, v.patch] != [4, 7, 2] or args.size() != 2 or args[1] not in ["stock", "uncompressed"]:
+        if [v.major, v.minor, v.patch] != [4, 7, 2] or args.size() != 2:
+            quit(2)
+            return
+        if args[0] == "editor" and args[1] in ["original", "revised"]:
+            var ok = await inspect_clip(args[1], false, true)
+            quit(0 if ok else 1)
+            return
+        if args[1] not in ["stock", "uncompressed"]:
             quit(2)
             return
         if args[0] == "pack":
@@ -80,9 +87,30 @@ func face_uvs(node):
             rows.append_array(tri)
     return rows
 
-func inspect_clip(stem, packed):
+func inspect_clip(stem, packed, editor_import = false):
     var scene
-    if packed:
+    var metadata = {}
+    if editor_import:
+        # Load the unchanged host scene, not the GLB or the import cache directly.
+        var cfg = ConfigFile.new()
+        if cfg.load("res://ff.glb.import") != OK:
+            return false
+        var uid = ResourceLoader.get_resource_uid("res://ff.glb")
+        if uid < 0 or ResourceUID.get_id_path(uid) != "res://ff.glb":
+            return false
+        var sub = cfg.get_value("params", "_subresources", {})
+        var player_options = sub.get("nodes", {}).get("PATH:AnimationPlayer", {})
+        metadata = {
+            "uid": ResourceUID.id_to_text(uid),
+            "fps": cfg.get_value("params", "animation/fps"),
+            "optimizer": player_options.get("optimizer/enabled", true),
+            "disableCompression": cfg.get_value("params", "meshes/force_disable_compression"),
+        }
+        var host = load("res://main.tscn")
+        if not host is PackedScene:
+            return false
+        scene = host.instantiate()
+    elif packed:
         var path = "res://" + stem + ".scn"
         if not ResourceLoader.get_dependencies(path).is_empty():
             return false
@@ -127,7 +155,9 @@ func inspect_clip(stem, packed):
         "clip": clips[0], "length": player.get_animation(clips[0]).length,
         "samples": samples
     }
-    if packed:
+    if editor_import:
+        report.importOptions = metadata
+    if packed or editor_import:
         if not material is BaseMaterial3D:
             return false
         var color = material.albedo_color.srgb_to_linear()

@@ -62,3 +62,36 @@ does not qualify stock precision or promise generally lossless output.
 Without opt-in, record NOT_RUN. With opt-in, missing tools, namespace failure
 or an unexpected result fail the diagnostic. No display, SDK, real-client or
 standalone executable result is implied.
+
+## Optional editor reimport at the same path
+
+This standalone diagnostic uses the pack test's Linux, namespace, version
+and non-root prerequisites. Set only the reimport flag:
+
+```sh
+unset FF_NATIVE_BLENDER_GODOT_PLAYBACK FF_NATIVE_BLENDER_GODOT_PACK
+FF_NATIVE_BLENDER_GODOT_REIMPORT=1 FOLDERFORGE_TEST_GODOT=/absolute/path/to/godot \
+  node --test tests/fixtures/blender-godot-playback/playback.mjs
+```
+
+Two private projects import the original, then the revised GLB as
+`res://ff.glb` via `godot --headless --import`. Neither the host scene,
+the sidecar nor the import cache is reset between revisions. A fresh
+process instantiates the unchanged host scene after each import. Check
+the same resource UID, scene binding and sidecar, changed GLB and compiled
+scene SHA-256, width 1 → 2, red → green, and world X at 0, 0.5, 0.75 and 1 s.
+
+- **Stock negative control:** Godot 4.7.2's 30 fps bake and AnimationPlayer
+  optimizer give X near [0, 0.875, 0.5, 0] and [0, 28/23, 42/23, 0].
+  Only 5/8 samples match the authored positions. Both compressed meshes
+  miss the UV tolerance. The diagnostic requires these failures specifically.
+- **Controlled import:** only in the second disposable project, use 24 fps,
+  disable the fixture AnimationPlayer's import optimizer, and set
+  `meshes/force_disable_compression=true` for this asset. Require all 8/8
+  authored positions within 1e-4 and both UV sets within 1e-5.
+  These settings are not production defaults or general import advice.
+
+The log reports exact fixture, binding and artifact hashes for this run.
+A reproduced comparison does not qualify stock fidelity, viewport pixels,
+a release build, managed SDK operation or delivery to an external user.
+Without opt-in, record NOT_RUN. Missing prerequisites with opt-in fail.
