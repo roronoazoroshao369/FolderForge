@@ -82,10 +82,21 @@ describe('config loading + validation', () => {
     expect(() => validateConfig(cfg)).toThrow(/policy.defaultMode/);
   });
 
-  it('rejects out-of-range ports', () => {
-    const cfg = loadConfig({ projectRoot: TS_FIXTURE });
-    cfg.server.http.port = 0;
-    expect(() => validateConfig(cfg)).toThrow(/http.port/);
+  it.each(['http', 'dashboard'] as const)('rejects invalid %s ports before startup', (listener) => {
+    const cfg = defaultConfig(TS_FIXTURE);
+    for (const port of [NaN, 7331.5, '7331', true, 0, 65536]) {
+      // Unvalidated YAML values can violate the static number type.
+      Reflect.set(cfg.server[listener], 'port', port);
+      expect(() => validateConfig(cfg)).toThrow(`server.${listener}.port must be an integer`);
+    }
+  });
+
+  it.each(['http', 'dashboard'] as const)('accepts the integer boundaries for %s ports', (listener) => {
+    const cfg = defaultConfig(TS_FIXTURE);
+    for (const port of [1, 65535]) {
+      cfg.server[listener].port = port;
+      expect(() => validateConfig(cfg)).not.toThrow();
+    }
   });
 
   it('defaults and validates the HTTP session lifetime', () => {
