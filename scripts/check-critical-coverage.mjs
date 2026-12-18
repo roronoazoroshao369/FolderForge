@@ -76,7 +76,11 @@ export function checkCriticalCoverage(coverage, projectRoot = process.cwd()) {
     ]),
   );
   const failures = [];
-  if (selected.length === 0) failures.push('No critical-path source files were found in coverage data.');
+  if (selected.length === 0) {
+    failures.push('No critical-path source files were found in coverage data.');
+  } else if (aggregate.statements.total === 0) {
+    failures.push('No executable statements were found across the selected critical-path files.');
+  }
   for (const [name, threshold] of Object.entries(AGGREGATE_THRESHOLDS)) {
     if (aggregate[name].pct + Number.EPSILON < threshold) {
       failures.push(
