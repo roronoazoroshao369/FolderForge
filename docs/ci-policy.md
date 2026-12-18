@@ -57,9 +57,11 @@ report is a hold, never a green gate.
 3. Authorized maintainer only: **Settings → Secrets and variables → Actions →
    Variables → New repository variable**. Set `FF_CI_REVIEWED_SHA` to that exact
    40-character lowercase SHA. After the storage approval below, configure
-   `FF_CI_EVIDENCE_DIR` with the pre-existing private directory. Do not put
-   credentials in either variable. Under **Actions → Run workflow** select the
-   exact branch, supply the same SHA as `reviewed_sha` for each gate, and verify
+   `FF_CI_EVIDENCE_DIR` with the pre-existing private directory. The core Node
+   22 lane alone can also use [an explicitly configured runner service
+   path](ci-runner-inventory.md#private-evidence); this does not configure visual
+   failure or VSIX retention. Do not put credentials in these variables.
+   Under **Actions → Run workflow** select the exact branch, supply the same SHA as `reviewed_sha` for each gate, and verify
    the resolved commit. The workflow rejects tags and stale or mismatched SHA
    values before checkout. Clear the review variable after verifying all runs;
    apply the same independent review/approval procedure to post-merge main

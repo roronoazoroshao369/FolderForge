@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
@@ -41,6 +42,39 @@ describe('trusted manual workflow routing', () => {
     }
   });
 
+  it('preflights Node 22 before setup and binds all seven captures without changing their producer gates', () => {
+    const steps = workflows[0].jobs.compatibility.steps;
+    const check = steps[2];
+    expect(check.id).toBe('evidence_preflight');
+    expect(check.if).toBe("matrix.os == 'ubuntu-latest' && matrix.node == 22");
+    expect(check.env?.FF_CI_EVIDENCE_DIR).toBe('${{ vars.FF_CI_EVIDENCE_DIR }}');
+    expect(check.run).toContain('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"');
+    expect(check.run).toContain('python3 -I .github/scripts/ci-evidence.py --preflight >> "$GITHUB_OUTPUT"');
+    const receipts = steps.filter(s => s.env?.PRODUCER_RAN !== undefined);
+    expect(receipts).toHaveLength(7);
+    for (const receipt of receipts) {
+      expect(receipt.if).toMatch(/^always\(\) && /);
+      expect(receipt.env?.FF_CI_EVIDENCE_PIN).toBe('${{ steps.evidence_preflight.outputs.spool_sha256 }}');
+      expect(receipt.run).toContain('test "$PRODUCER_RAN" = true');
+    }
+  });
+
+  it('only attempts Linux retention after successful storage preflight, including when a producer fails', () => {
+    const steps = workflows[0].jobs.compatibility.steps;
+    const receipts = steps.filter(s => s.env?.PRODUCER_RAN !== undefined);
+    expect(receipts).toHaveLength(7);
+    for (const receipt of receipts) {
+      for (const outcome of ['success', 'failure', 'skipped', 'cancelled', '']) {
+        const guard = runInNewContext(receipt.if!, {
+          matrix: { os: 'ubuntu-latest', node: 22 }, always: () => true,
+          steps: { evidence_preflight: { outcome } },
+        }, { timeout: 100 });
+        expect(guard).toBe(outcome === 'success');
+      }
+      expect(receipt.env?.PRODUCER_RAN).toContain(".outcome == 'failure'");
+    }
+  });
+
   it('keeps every explicit scope and every evidence producer', () => {
     const [ci, owner, vscode] = workflows;
     expect(ci.on.push).toEqual({ branches: ['main'] });
@@ -55,7 +89,7 @@ describe('trusted manual workflow routing', () => {
       'vscode-remote-ssh-runtime.test.ts', 'ssh-dashboard-launcher.test.ts', 'vsce package --no-dependencies', 'VSIX_VERIFY_PASS'])
       expect(vs).toContain(required);
     const evidence = workflows.flatMap(w => Object.values(w.jobs).flatMap(j =>
-      j.steps.filter(s => s.run?.includes('.github/scripts/ci-evidence.py'))));
+      j.steps.filter(s => s.id !== 'evidence_preflight' && s.run?.includes('.github/scripts/ci-evidence.py'))));
     expect(evidence).toHaveLength(9);
     expect(evidence.map(s => s.run?.trim().split(' ').pop()).sort()).toEqual([
       'audit', 'child', 'governance', 'integrity', 'soak', 'third-party', 'visual', 'volume', 'vsix',
@@ -102,6 +136,72 @@ describe.skipIf(process.platform !== 'linux')('Linux preflight & bounded runner-
     } finally { t.cleanup(); }
   });
 
+  it('fails closed before producers on missing, conflicting, unsafe or stale storage without logging paths', () => {
+    const t = tmp();
+    try {
+      const unset = { FF_CI_EVIDENCE_DIR: '' };
+      const missing = join(t.temp, 'not-provisioned');
+      const absent = t.record('--preflight', unset);
+      expect(absent.status).not.toBe(0);
+      expect(absent.stderr).toContain('FF_CI_EVIDENCE_DIR');
+      expect(absent.stderr).toContain('FF_CI_RUNNER_EVIDENCE_DIR');
+      for (const extra of [
+        { FF_CI_EVIDENCE_DIR: '   ' },
+        { FF_CI_RUNNER_EVIDENCE_DIR: missing },
+        { ...unset, FF_CI_RUNNER_EVIDENCE_DIR: missing },
+        { ...unset, FF_CI_RUNNER_EVIDENCE_DIR: t.workspace },
+        { ...unset, FF_CI_RUNNER_EVIDENCE_DIR: t.temp },
+      ]) {
+        const invalid = t.record('--preflight', extra);
+        expect(invalid.status).not.toBe(0);
+        expect(invalid.stdout).toBe('');
+        expect(invalid.stderr).not.toContain(t.temp);
+      }
+      expect(existsSync(missing)).toBe(false);
+      expect(readdirSync(t.output)).toEqual([]);
+      const stale = join(t.output, sha + '-1234-1-audit');
+      mkdirSync(stale, { mode: 0o700 });
+      utimesSync(stale, 1, 1);
+      expect(t.record('--preflight').status).not.toBe(0);
+      expect(readdirSync(t.output)).toEqual([sha + '-1234-1-audit']);
+    } finally { t.cleanup(); }
+  });
+
+  it('uses only a pinned operator spool when Actions supplies an empty value; a changed service env cannot redirect receipts', () => {
+    const t = tmp();
+    try {
+      const action = { GITHUB_ACTIONS: 'true' };
+      const service = { ...action, FF_CI_EVIDENCE_DIR: '', FF_CI_RUNNER_EVIDENCE_DIR: t.output };
+      const preflight = t.record('--preflight', service);
+      expect(preflight.status).toBe(0);
+      expect(preflight.stdout).toMatch(/^spool_sha256=[a-f0-9]{64}\n$/);
+      expect(t.record('--preflight', action).stdout).toBe(preflight.stdout);
+      expect(t.record('--preflight', { ...action, FF_CI_RUNNER_EVIDENCE_DIR: t.output }).stdout).toBe(preflight.stdout);
+      expect(readdirSync(t.output)).toEqual([]);
+      const pin = preflight.stdout.trim().split('=')[1];
+      const redirect = join(t.output, '..', 'other-spool');
+      mkdirSync(redirect, { mode: 0o700 });
+      const dir = join(t.workspace, '.folderforge-ci');
+      mkdirSync(dir);
+      writeFileSync(join(dir, 'audit-durability.json'), 'private evidence');
+      for (const extra of [
+        action, service, { ...service, FF_CI_EVIDENCE_PIN: '' }, { ...service, FF_CI_EVIDENCE_PIN: '0'.repeat(64) },
+        { ...service, FF_CI_EVIDENCE_PIN: pin, FF_CI_RUNNER_EVIDENCE_DIR: redirect },
+        { ...service, FF_CI_EVIDENCE_PIN: pin, FF_CI_EVIDENCE_DIR: redirect },
+      ]) expect(t.record('audit', extra).status).not.toBe(0);
+      expect(readdirSync(redirect)).toEqual([]);
+      expect(readdirSync(t.output)).toEqual([]);
+      expect(t.record('audit', { ...service, FF_CI_EVIDENCE_PIN: pin }).status).toBe(0);
+      expect(readFileSync(join(t.output, sha + '-12345-2-audit', 'audit-durability.json'), 'utf8')).toBe('private evidence');
+      renameSync(t.output, t.output + '-original');
+      mkdirSync(t.output, { mode: 0o700 });
+      expect(t.record('audit', { ...service, FF_CI_EVIDENCE_PIN: pin }).status).not.toBe(0);
+      expect(readdirSync(t.output)).toEqual([]);
+      writeFileSync(join(t.temp, 'folderforge-remote-ssh-0.1.0.vsix'), 'fixture');
+      expect(t.record('vsix', { ...service, FF_CI_EVIDENCE_PIN: pin }).status).not.toBe(0);
+    } finally { t.cleanup(); }
+  });
+
   it('retains the actual allowlist, never emits bodies, rejects replay, loose paths, oversize and stale data', () => {
     const t = tmp();
     try {
@@ -138,7 +238,7 @@ describe.skipIf(process.platform !== 'linux')('Linux preflight & bounded runner-
     } finally { t.cleanup(); }
   });
 
-  it('retains every report group and the verified VSIX without unrelated files', () => {
+  it.each(['manual', 'actions', 'service'])('retains every report group and the verified VSIX without unrelated files (%s)', mode => {
     const t = tmp();
     try {
       const ciDir = join(t.workspace, '.folderforge-ci');
@@ -151,9 +251,12 @@ describe.skipIf(process.platform !== 'linux')('Linux preflight & bounded runner-
         vsix: ['folderforge-remote-ssh-0.1.0.vsix'],
       };
       writeFileSync(join(ciDir, 'unrelated.json'), 'unrelated');
+      const settings = mode === 'service' ? { FF_CI_EVIDENCE_DIR: '', FF_CI_RUNNER_EVIDENCE_DIR: t.output } : {};
+      const pin = t.record('--preflight', settings).stdout.trim().split('=')[1];
+      const bound = { ...settings, GITHUB_ACTIONS: 'true', FF_CI_EVIDENCE_PIN: pin };
       for (const [scope, paths] of Object.entries(groups)) {
         for (const file of paths) writeFileSync(join(scope === 'vsix' ? t.temp : ciDir, file), file);
-        expect(t.record(scope).status).toBe(0);
+        expect(t.record(scope, mode === 'manual' || scope === 'vsix' ? {} : bound).status).toBe(0);
         const dir = join(t.output, sha + '-12345-2-' + scope);
         expect(readdirSync(dir).sort()).toEqual(['manifest.json', ...paths.map(file => file.split('/').pop())].sort());
         for (const file of paths) expect(readFileSync(join(dir, file.split('/').pop()!), 'utf8')).toBe(file);

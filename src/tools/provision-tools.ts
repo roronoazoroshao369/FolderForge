@@ -145,10 +145,10 @@ export function provisionTools(): ToolDefinition[] {
       handler: async (args, ctx) =>
         guardAsync(async () => {
           const projectPath = resolveFolder(String(args.projectPath), ctx);
-          const created = ctx.container.fleet.create({
+          const created = await ctx.container.fleet.createWithAvailablePort({
             projectPath,
             name: args.name !== undefined ? String(args.name) : undefined,
-            port: args.port !== undefined ? Number(args.port) : await ctx.container.fleet.availablePort(),
+            port: args.port !== undefined ? Number(args.port) : undefined,
             toolsPreset: args.toolsPreset !== undefined ? String(args.toolsPreset) : undefined,
             policyMode: args.policyMode !== undefined ? String(args.policyMode) : undefined,
             terminalExecution: args.terminalExecution as FleetTerminalExecution | undefined,
@@ -157,7 +157,12 @@ export function provisionTools(): ToolDefinition[] {
             apiKey: args.apiKey !== undefined ? String(args.apiKey) : undefined,
             oauth: oauthFromArgs(args.oauth),
             actor: actorOf(ctx),
-          });
+          }, () => {
+            if (ctx.control?.signal?.aborted) throw new Error('FLEET_REQUEST_CANCELLED');
+            if (ctx.container.missionControl.isWriteFreezeActive()) throw new Error('FLEET_WRITE_FROZEN');
+            resolveFolder(projectPath, ctx);
+          }, (candidate: number) =>
+            ctx.container.tunnels.list().some((tunnel: TunnelRecord) => tunnel.targetPort === candidate));
           ctx.container.audit.record({
             type: 'provision_event',
             summary: `create ${created.instance.id} (${created.instance.projectPath}:${created.instance.port}, auth=${created.instance.authMode}, preset=${created.instance.toolsPreset}, policy=${created.instance.policyMode})`,
@@ -283,11 +288,13 @@ export function provisionTools(): ToolDefinition[] {
           const id = String(args.id);
           const container = ctx.container;
           const operator = ctx.control?.principal;
-          if (args.stopFirst === true && (operator?.role !== 'admin' ||
-              !operator.roles?.includes(MISSION_CONTROL_OPERATOR_ROLE))) {
+          const signedOwner = operator?.role === 'admin' &&
+            operator.roles?.includes(MISSION_CONTROL_OPERATOR_ROLE) === true;
+          if (args.stopFirst === true && !signedOwner) {
             throw new Error('SIGNED_DASHBOARD_OPERATOR_REQUIRED');
           }
           const assertNoExposure = () => {
+            if (ctx.control?.signal?.aborted) throw new Error('FLEET_REQUEST_CANCELLED');
             const instance = container.fleet.get(id);
             if (container.missionControl.isWriteFreezeActive()) throw new Error('FLEET_WRITE_FROZEN');
             // Legacy tunnel stops may erase the original PID, and named
@@ -296,33 +303,41 @@ export function provisionTools(): ToolDefinition[] {
             if (container.tunnels.list().some((tunnel: TunnelRecord) => tunnel.targetPort === instance.port)) {
               throw new Error('Cloudflare exposure teardown is not verified; Fleet retained.');
             }
-            if (instance.openAiTunnel) {
+            const recovered = signedOwner && container.fleet.hasVerifiedRuntimeRecovery(id);
+            if (instance.openAiTunnel && !recovered) {
               throw new Error('OpenAI tunnel teardown is not verified; Fleet retained.');
             }
+            return recovered;
           };
-          assertNoExposure();
+          const initiallyRecovered = assertNoExposure();
           container.fleet.assertDeletionInventoryCurrent();
           container.audit.record({ type: 'provision_event', summary: `destroy requested ${id}` }, { required: true });
-          if (args.stopFirst === true) await container.fleet.stopForTrustedHostTransition(id, { verifyInventory: true });
-          assertNoExposure();
+          if (args.stopFirst === true && !initiallyRecovered) {
+            await container.fleet.stopForTrustedHostTransition(id, { verifyInventory: true });
+          }
+          const recovered = assertNoExposure();
           const instance = container.fleet.get(id);
-          // A legacy stop can erase the Fleet PID before its listener exits.
-          // Test the exact loopback port without contacting the MCP instance
-          // and reject live managed sessions even if marked killed/exited.
-          const portFree = await new Promise<boolean>(resolvePort => {
+          // Without recovery proof, retain the existing conservative port
+          // check. Verified local termination is independent of an unrelated
+          // listener; recovery never probes, connects to or signals that app.
+          const portFree = recovered || await new Promise<boolean>(resolvePort => {
             const server = createServer();
             server.once('error', () => resolvePort(false));
             server.listen({ host: '127.0.0.1', port: instance.port, exclusive: true }, () => {
               server.close(error => resolvePort(!error));
             });
           });
-          if (!portFree || container.processes.list().some((session: ProcessSession) =>
-              session.command.includes(`${id}.yaml`) &&
-              (session.status === 'running' || (session.pid !== undefined && defaultPidAlive(session.pid))))) {
-            throw new Error('Fleet listener or managed process may still be active; Fleet retained.');
-          }
-          assertNoExposure();
+          const hasManagedProcess = () => container.processes.list().some((session: ProcessSession) =>
+            session.command.includes(`${id}.yaml`) &&
+            (session.status === 'running' || (session.pid !== undefined && defaultPidAlive(session.pid))));
+          const retained = 'Fleet listener or managed process may still be active; Fleet retained.';
+          if (!portFree || hasManagedProcess()) throw new Error(retained);
           const result = container.fleet.destroy(id, () => {
+            // This callback runs in the same exclusive inventory write as
+            // deletion, before grant revocation, state or credential changes.
+            const stillRecovered = assertNoExposure();
+            if ((recovered && !stillRecovered) || hasManagedProcess() ||
+                container.fleet.get(id).port !== instance.port) throw new Error(retained);
             if (container.fleet.get(id).terminalExecution === 'trusted-host') {
               if (operator?.role !== 'admin' || !operator.roles?.includes(MISSION_CONTROL_OPERATOR_ROLE)) {
                 throw new Error('SIGNED_DASHBOARD_OPERATOR_REQUIRED');
@@ -540,12 +555,16 @@ export function provisionTools(): ToolDefinition[] {
         additionalProperties: false,
       },
       handler: async (args, ctx) =>
-        guard(() => {
-          const instance = ctx.container.fleet.startOpenAiTunnel(String(args.id), {
+        guardAsync(async () => {
+          const instance = await ctx.container.fleet.startOpenAiTunnelWithAvailablePort(String(args.id), {
             tunnelId: String(args.tunnelId),
             apiKeyEnv: args.apiKeyEnv !== undefined ? String(args.apiKeyEnv) : undefined,
             apiKey: args.apiKey !== undefined ? String(args.apiKey) : undefined,
             oauth: typeof args.oauth === 'boolean' ? args.oauth : undefined,
+          }, (projectPath: string) => {
+            if (ctx.control?.signal?.aborted) throw new Error('FLEET_REQUEST_CANCELLED');
+            if (ctx.container.missionControl.isWriteFreezeActive()) throw new Error('FLEET_WRITE_FROZEN');
+            resolveFolder(projectPath, ctx);
           });
           ctx.container.audit.record({
             type: 'provision_event',

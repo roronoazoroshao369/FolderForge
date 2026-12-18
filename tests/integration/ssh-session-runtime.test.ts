@@ -154,12 +154,48 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')(
       expect(existsSync(join(h.root, 'ssh-sessions'))).toBe(false);
     });
 
+    it('keeps concurrent independently rooted broker sessions tied to their own runtime', async () => {
+      const h1 = harness();
+      const h2 = harness();
+      const first = await startSshOperatorRuntime({
+        ...h1.options, installationId: 'test-instance-a', projectRoots: [h1.root + '-project'],
+      });
+      try {
+        const second = await startSshOperatorRuntime({
+          ...h2.options, installationId: 'test-instance-b', projectRoots: [h2.root + '-project'],
+        });
+        try {
+          expect(second.socketPath).not.toBe(first.socketPath);
+          const [one, two] = await Promise.all([
+            openSshOperatorIpcClient(first.socketPath, h1.options.serviceUid),
+            openSshOperatorIpcClient(second.socketPath, h2.options.serviceUid),
+          ]);
+          const proof1 = one.openFromHost(h1.options.serviceUid);
+          const proof2 = two.openFromHost(h2.options.serviceUid);
+          const session1 = first.broker.exchangeBootstrap(proof1.bootstrapSecret);
+          const session2 = second.broker.exchangeBootstrap(proof2.bootstrapSecret);
+          expect(first.broker.assertLiveSession(session1.sessionId).installationId).toBe('test-instance-a');
+          expect(second.broker.assertLiveSession(session2.sessionId).installationId).toBe('test-instance-b');
+          await first.close();
+          expect(second.broker.assertLiveSession(session2.sessionId).installationId).toBe('test-instance-b');
+          two.revokeLease(proof2.leaseId);
+        } finally {
+          await second.close();
+        }
+      } finally {
+        await first.close();
+      }
+    });
+
     it('fails closed on a second competing Dashboard broker, without taking over its socket', async () => {
       const h = harness();
       const first = await startSshOperatorRuntime(h.options);
       try {
         await expect(startSshOperatorRuntime(h.options))
-          .rejects.toThrow('SSH_OPERATOR_IPC_ALREADY_BOUND');
+          .rejects.toMatchObject({
+            code: 'SSH_OPERATOR_IPC_ALREADY_BOUND',
+            message: expect.stringContaining('Use the Dashboard that already owns this endpoint'),
+          });
         expect(existsSync(first.socketPath)).toBe(true);
       } finally {
         await first.close();

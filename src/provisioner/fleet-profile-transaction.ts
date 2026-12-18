@@ -193,14 +193,14 @@ export class FleetProfileTransaction {
     }
   }
 
-  private withLock<T>(fn: () => T): T {
+  private withLock<T>(fn: () => T, allowReclaim = true): T {
     mkdirSync(this.folder, { recursive: true, mode: 0o700 });
     let fd: number;
     const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
     try {
       fd = openSync(this.lockFile, flags, 0o600);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error('FLEET_PROFILE_BUSY');
+      if (!allowReclaim || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error('FLEET_PROFILE_BUSY');
       this.reclaimDeadOwnerLock();
       try { fd = openSync(this.lockFile, flags, 0o600); }
       catch { throw new Error('FLEET_PROFILE_BUSY'); }
@@ -270,6 +270,23 @@ export class FleetProfileTransaction {
       this.recoverLocked();
       return action();
     });
+  }
+
+  /** Observe under the shared writer lock without touching a pending journal,
+   * reclaiming a lock, or writing any inventory/configuration files. */
+  readInventoryForPassiveReload<T>(observe: (raw: string | undefined) => T): T {
+    return this.withLock(() => {
+      if (lstatSync(`${this.lockFile}.reclaim`, { throwIfNoEntry: false })) {
+        throw new Error('FLEET_PROFILE_BUSY');
+      }
+      if (lstatSync(this.journalFile, { throwIfNoEntry: false })) throw new Error('RECOVERY_REQUIRED');
+      let raw: string | undefined;
+      try { raw = safeRead(this.stateFile); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      return observe(raw);
+    }, false);
   }
 
   recoverBeforeReadOrStart(): void {
@@ -344,6 +361,55 @@ export class FleetProfileTransaction {
     });
   }
 
+  /** Change only the loopback port. This operation cannot issue, replace or
+   * upgrade an operator grant. The caller checks the exact generated config,
+   * signed owner and quiescence synchronously under the same writer lock. */
+  commitPort(
+    instanceId: string, expectedInventory: string, expectedPort: number, port: number, updatedAt: string,
+    verify: (record: FleetInstance, yaml: string) => boolean,
+  ): FleetInstance {
+    return this.runGuardedMutation(() => {
+      if (!/^flt_[a-f0-9]{8}$/.test(instanceId)) throw new Error('INVALID_FLEET_ID');
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('INVALID_FLEET_PORT');
+      const beforeState = safeRead(this.stateFile);
+      const state = JSON.parse(beforeState) as FleetState;
+      if (state.schemaVersion !== 1 || !Array.isArray(state.instances) ||
+          JSON.stringify(state.instances) !== expectedInventory) throw new Error('FLEET_INVENTORY_STALE_WRITER');
+      const matches = state.instances.filter(row => row.id === instanceId);
+      const record = matches[0];
+      if (!record || matches.length !== 1 || record.port !== expectedPort) throw new Error('FLEET_INVENTORY_STALE_WRITER');
+      if (state.instances.some(row => row.id !== instanceId && row.port === port)) throw new Error('FLEET_PORT_BUSY');
+      const yamlPath = join(this.folder, 'fleet', instanceId + '.yaml');
+      const beforeYaml = safeRead(yamlPath);
+      const binding = /^ {4}port: [0-9]+$/gm;
+      if (beforeYaml.match(binding)?.length !== 1 || !beforeYaml.includes('    port: ' + expectedPort + '\n')) {
+        throw new Error('UNMANAGED_FLEET_YAML');
+      }
+      if (verify(structuredClone(record), beforeYaml) !== true) throw new Error('FLEET_PORT_REFUSED');
+      if (safeRead(this.stateFile) !== beforeState || safeRead(yamlPath) !== beforeYaml) {
+        throw new Error('FLEET_INVENTORY_STALE_WRITER');
+      }
+      const updated = { ...record, port, updatedAt };
+      const afterYaml = beforeYaml.replace(binding, '    port: ' + port);
+      const afterState = JSON.stringify({ ...state,
+        instances: state.instances.map(row => row.id === instanceId ? updated : row),
+      }, null, 2);
+      // Audit identity of this approved port request only, not a profile grant.
+      const approvedDigest = sha(JSON.stringify(['fleet-port', instanceId, expectedPort, port]));
+      try {
+        this.writeJournaled({ instanceId, yamlPath, beforeYaml, afterYaml, beforeState, afterState, approvedDigest });
+      } catch {
+        // Settle under the lock before reporting failure. PREPARED rolls back;
+        // an interrupted COMMITTED cleanup must not falsely report a rollback.
+        this.recoverLocked();
+        if (safeRead(this.stateFile) !== afterState || safeRead(yamlPath) !== afterYaml) {
+          throw new Error('FLEET_PORT_WRITE_FAILED');
+        }
+      }
+      return updated;
+    });
+  }
+
   private writeJournaled(input: Omit<ProfileJournal, 'schemaVersion' | 'phase' | 'checksums'>): void {
     const { yamlPath, beforeYaml, afterYaml, beforeState, afterState } = input;
     const journal: ProfileJournal = {
@@ -414,3 +480,6 @@ export class FleetProfileTransaction {
     });
   }
 }
+
+// Reuse the same protected-file and durability contract for runtime witnesses.
+export { safeRead as readPrivateFleetFile, durableWrite as writePrivateFleetFile, syncDir as syncFleetDirectory };

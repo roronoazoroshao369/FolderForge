@@ -19,4 +19,13 @@ describe('Mission Control high-risk API requests', () => {
     expect((opts.headers as Record<string, string>).authorization).toBe('Bearer dashboard-secret');
     expect(opts.method).toBe('POST');
   });
+  it('retains a stable recovery refusal code without replacing the operator message', async () => {
+    vi.stubGlobal('location', { origin: 'http://127.0.0.1:7410', search: '' });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      error: 'FLEET_RUNTIME_BOOT_WITNESS_RECORDED',
+      message: 'Fleet retained.',
+    }), { status: 409 })));
+    await expect(api('/fleet/flt_fixture/recover', { method: 'POST', body: { expectedPort: 7410 }, sensitive: true }))
+      .rejects.toMatchObject({ message: 'Fleet retained.', code: 'FLEET_RUNTIME_BOOT_WITNESS_RECORDED' });
+  });
 });

@@ -61,6 +61,10 @@ export class PathPolicy {
   isDenied(abs: string, projectRoot: string): boolean {
     const rel = relative(projectRoot, abs).split(sep).join('/');
     const candidates = [rel, abs.split(sep).join('/')];
+    // Owner-only control files must not become workspace data when an
+    // installation replaces default deniedGlobs (including between boots).
+    const reserved = /(?:^|\/)\.folderforge\/(?:fleet(?:\/|$)|(?:fleet|control-auth)\.json(?:$|\.[^/]+\.tmp$)|fleet-profile\.(?:journal|lock)(?:$|\.))/i;
+    if (candidates.some(path => reserved.test(path))) return true;
     return this.deniedGlobs.some((g) => candidates.some((c) => picomatchLite(g, c)));
   }
 

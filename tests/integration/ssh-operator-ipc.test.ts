@@ -118,6 +118,10 @@ describe('real Unix-socket SSH host broker transport', () => {
     const winner = fulfilled[0];
     if (!winner || winner.status !== 'fulfilled') return;
     try {
+      const loser = [first, second].find(result => result.status === 'rejected');
+      expect(loser).toMatchObject({
+        reason: { code: 'SSH_OPERATOR_IPC_ALREADY_BOUND' },
+      });
       const st = lstatSync(h.socketPath);
       expect(st.isSocket()).toBe(true);
       const client = await openSshOperatorIpcClient(h.socketPath, h.uid);

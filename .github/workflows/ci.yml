@@ -152,6 +152,16 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Validate private evidence spool before setup
+        id: evidence_preflight
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
+        env:
+          FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -I .github/scripts/ci-evidence.py --preflight >> "$GITHUB_OUTPUT"
+
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -200,9 +210,10 @@ jobs:
           npx vitest run tests/unit/audit-durability.test.ts --reporter=json --outputFile=.folderforge-ci/audit-durability.json
 
       - name: Preserve audit durability evidence
-        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22 && steps.evidence_preflight.outcome == 'success'
         env:
           FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
           PRODUCER_RAN: ${{ steps.receipt_audit.outcome == 'success' || steps.receipt_audit.outcome == 'failure' }}
         shell: bash
         run: |
@@ -217,9 +228,10 @@ jobs:
         run: npx vitest run tests/unit/evidence-store.test.ts tests/unit/release-integrity.test.ts tests/unit/release-provenance.test.ts --reporter=json --outputFile=.folderforge-ci/evidence-integrity.json
 
       - name: Preserve evidence integrity results
-        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22 && steps.evidence_preflight.outcome == 'success'
         env:
           FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
           PRODUCER_RAN: ${{ steps.receipt_integrity.outcome == 'success' || steps.receipt_integrity.outcome == 'failure' }}
         shell: bash
         run: |
@@ -270,9 +282,10 @@ jobs:
         run: node scripts/child-mcp-compatibility.mjs --output .folderforge-ci/child-mcp-compatibility.json
 
       - name: Preserve child MCP compatibility evidence
-        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22 && steps.evidence_preflight.outcome == 'success'
         env:
           FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
           PRODUCER_RAN: ${{ steps.receipt_child.outcome == 'success' || steps.receipt_child.outcome == 'failure' }}
         shell: bash
         run: |
@@ -287,9 +300,10 @@ jobs:
         run: node scripts/child-mcp-third-party.mjs --output .folderforge-ci/child-mcp-third-party.json
 
       - name: Preserve third-party child MCP evidence
-        if: always() && matrix.node == 22
+        if: always() && matrix.node == 22 && (matrix.os == 'windows-latest' || steps.evidence_preflight.outcome == 'success')
         env:
           FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
           PRODUCER_RAN: ${{ steps.receipt_third_party.outcome == 'success' || steps.receipt_third_party.outcome == 'failure' }}
         shell: bash
         run: |
@@ -312,9 +326,10 @@ jobs:
         run: node scripts/runtime-soak.mjs --output-dir .folderforge-ci/runtime-soak-smoke --duration-ms 5000 --interval-ms 250 --fault-every 5
 
       - name: Preserve runtime soak smoke evidence
-        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22 && steps.evidence_preflight.outcome == 'success'
         env:
           FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
           PRODUCER_RAN: ${{ steps.receipt_soak.outcome == 'success' || steps.receipt_soak.outcome == 'failure' }}
         shell: bash
         run: |
@@ -329,9 +344,10 @@ jobs:
         run: node scripts/test-runtime-soak-volume.mjs --output .folderforge-ci/runtime-soak-volume.json
 
       - name: Preserve soak volume evidence
-        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22 && steps.evidence_preflight.outcome == 'success'
         env:
           FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
           PRODUCER_RAN: ${{ steps.receipt_volume.outcome == 'success' || steps.receipt_volume.outcome == 'failure' }}
         shell: bash
         run: |
@@ -354,9 +370,10 @@ jobs:
         run: node scripts/run-governance-benchmarks.mjs --output .folderforge-ci/local-governance.json
 
       - name: Preserve governance benchmark evidence
-        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22 && steps.evidence_preflight.outcome == 'success'
         env:
           FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
           PRODUCER_RAN: ${{ steps.receipt_governance.outcome == 'success' || steps.receipt_governance.outcome == 'failure' }}
         shell: bash
         run: |

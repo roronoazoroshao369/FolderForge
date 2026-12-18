@@ -1,4 +1,3 @@
-import { createServer } from 'node:net';
 /**
  * Per-folder MCP fleet provisioner (ADR-0012).
  *
@@ -25,6 +24,7 @@ import { createServer } from 'node:net';
  */
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createServer, type Server } from 'node:net';
 import {
   closeSync,
   fchmodSync,
@@ -42,6 +42,8 @@ import {
 import { basename, dirname, resolve } from 'node:path';
 import { canonicalCandidatePath, canonicalExistingPath, samePath } from '../core/path-identity.js';
 import { FleetProfileTransaction } from './fleet-profile-transaction.js';
+import { FleetRuntimeProof, linuxFleetRuntimeEpoch, type FleetRuntimeEpoch } from './fleet-runtime-proof.js';
+import { reconcilePassiveFleetInventory } from './fleet-passive-reconcile.js';
 import { FleetIpcAuthority, FLEET_MANAGED_IPC_FLAG, type FleetAuthorizeManaged } from './fleet-ipc.js';
 import type { ChildProcess } from 'node:child_process';
 import type { ManagedWorkspaceLaunch } from '../workspace/workspace-context.js';
@@ -56,6 +58,11 @@ import { logger } from '../core/logger.js';
 
 const RESTART_STOP_UNVERIFIED = 'FLEET_PROFILE_STOP_UNVERIFIED_AFTER_RESTART';
 const TUNNEL_STOP_UNVERIFIED = 'OPENAI_TUNNEL_STOP_UNVERIFIED';
+const TUNNEL_CHILD_EXIT_UNVERIFIED = 'OpenAI tunnel child exit could not be verified.';
+const TUNNEL_CHILD_EXIT_RETAINED = 'OpenAI tunnel supervisor exited unexpectedly: ' + TUNNEL_CHILD_EXIT_UNVERIFIED;
+function reportsUnverifiedTunnelChildExit(output: string): boolean {
+  return output.slice(-65_536).split('\n').some(line => line.trim() === '✗ ' + TUNNEL_CHILD_EXIT_UNVERIFIED);
+}
 
 export type FleetInstanceState = 'stopped' | 'starting' | 'running' | 'stopping' | 'failed';
 export type FleetAuthMode = 'none' | 'token' | 'api-key' | 'oauth';
@@ -134,6 +141,8 @@ export interface FleetInstance {
   lastError?: string;
   /** Reattached workspaces always require an exact owner grant, not legacy startup opt-in. */
   workspaceReattached?: true;
+  /** Derived owner-visible status, never accepted as durable evidence. */
+  runtimeRecovered?: true;
 }
 
 export interface FleetSpawnResult {
@@ -181,6 +190,10 @@ export interface FleetManagerOptions {
   peekTunnelSession?: FleetLogReader;
   probe?: FleetHealthProbe;
   isAlive?: FleetPidAlive;
+  /** Trusted constructor dependency for host evidence; never a request or environment option. */
+  runtimeEpoch?: () => FleetRuntimeEpoch | undefined;
+  /** Runtime must attest effective control-state exclusions; absence refuses recovery. */
+  runtimeProofProtected?: (id: string) => boolean;
   onExit?: FleetExitSubscribe;
   /** Entrypoint of the built runtime; defaults to <dist>/main.js. */
   mainJs?: string;
@@ -222,7 +235,8 @@ function normalizeRestartState(state: FleetInstanceState): FleetInstanceState {
 
 /** A supervisor's recorded STOPPING state or refusal marker is not termination proof. */
 function tunnelStopUnverified(tunnel: FleetOpenAiTunnel | undefined): boolean {
-  return tunnel?.state === 'stopping' || tunnel?.lastError === TUNNEL_STOP_UNVERIFIED;
+  return tunnel?.state === 'stopping' ||
+    tunnel?.lastError === TUNNEL_STOP_UNVERIFIED || tunnel?.lastError === TUNNEL_CHILD_EXIT_RETAINED;
 }
 
 function tunnelMayBeExecuting(tunnel: FleetOpenAiTunnel | undefined): boolean {
@@ -293,11 +307,31 @@ export function publicFleetInstance(instance: FleetInstance): FleetInstance {
 }
 
 function tunnelCrashMessage(output: string, port: number): string {
+  if (output === TUNNEL_CHILD_EXIT_RETAINED || reportsUnverifiedTunnelChildExit(output)) return TUNNEL_CHILD_EXIT_RETAINED;
   const busy = `Port ${port} is already in use by a process this control plane does not manage. Free the port (or assign another) and start the tunnel again.`;
   // The supervisor checks an explicit --port before spawning the MCP server.
   const portRefusal = `✗ Port ${port} is already in use`;
   if (EADDRINUSE_RE.test(output) || output === busy ||
       output.split('\n').some(line => line.trim() === portRefusal)) return busy;
+  // Only persist a fixed operator-facing diagnosis. The raw timeout or binary
+  // error can contain local paths, endpoint details, or credentials.
+  const prefix = 'OpenAI tunnel supervisor exited unexpectedly: ';
+  const knownFailures = [
+    ['Tunnel-client is not executable:', 'Tunnel-client is not executable. Check the configured binary and its permissions.'],
+    ['tunnel-client not found (PATH, saved receipt,', 'Tunnel-client was not found. Install or select the managed binary.'],
+    ['Incompatible tunnel-client at ', 'Tunnel-client is incompatible. Install a supported version.'],
+    ['Built FolderForge CLI not found at ', 'FolderForge build was not found. Rebuild the installed version.'],
+    ['Secure MCP Tunnel readiness timed out', 'Secure MCP Tunnel readiness timed out. Check connectivity and retry.'],
+    ['FolderForge health check timed out (', 'The local MCP server did not become ready. Check its configuration and retry.'],
+  ] as const;
+  for (const [, message] of knownFailures) {
+    if (output === prefix + message) return output; // Revalidate stored diagnoses.
+  }
+  const fatal = output.slice(-65_536).split('\n').map(line => line.trim()).reverse().find(line => line.startsWith('✗ '));
+  if (fatal) {
+    const diagnosis = knownFailures.find(([start]) => fatal.startsWith('✗ ' + start));
+    if (diagnosis) return prefix + diagnosis[1];
+  }
   const reasons = [
     'control plane API key is malformed',
     'No runtime API key found. Export CONTROL_PLANE_API_KEY or use --api-key-file.',
@@ -487,6 +521,7 @@ export class FleetManager {
   private persistedInventorySnapshot = '[]';
   private readonly allowTrustedHostExecution: boolean;
   private readonly profileTransaction: FleetProfileTransaction;
+  private readonly runtimeProof: FleetRuntimeProof;
   private activeProfileAuthorization: ((id: string, tuple: FleetProfileTuple, digest: string) => void) | undefined;
   private trustedHostConsent: TrustedHostConsentService | undefined;
   private readonly consentResolver: (() => TrustedHostConsentService | null) | undefined;
@@ -496,6 +531,9 @@ export class FleetManager {
     const stateDir = resolve(projectRoot, '.folderforge');
     this.statePath = resolve(stateDir, 'fleet.json');
     this.fleetDir = resolve(stateDir, 'fleet');
+    this.runtimeProof = new FleetRuntimeProof(this.fleetDir,
+      options.runtimeEpoch ?? (() => linuxFleetRuntimeEpoch(this.fleetDir)),
+      options.runtimeProofProtected ?? (() => false));
     this.mainJs = options.mainJs ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', 'main.js');
     this.portRange = options.portRange;
     this.spawnFn = options.spawn;
@@ -535,11 +573,78 @@ export class FleetManager {
   list(): FleetInstance[] {
     if (this.disabled) return [];
     this.recoverPendingProfile();
-    return this.instances.map(cloneInstance);
+    return this.instances.map(record => this.runtimeView(record));
   }
 
   get(id: string): FleetInstance {
-    return cloneInstance(this.mutable(id));
+    return this.runtimeView(this.mutable(id));
+  }
+
+  /** Recovery evidence is server-derived and is never a field of the durable
+   * Fleet record. A stale inventory or undecidable proof is a refusal. */
+  private runtimeView(record: FleetInstance): FleetInstance {
+    const copy = cloneInstance(record);
+    delete copy.runtimeRecovered;
+    if (this.hasVerifiedRuntimeRecovery(record.id)) copy.runtimeRecovered = true;
+    return copy;
+  }
+
+  hasVerifiedRuntimeRecovery(id: string): boolean {
+    if (this.disabled || this.managedAuthorities.has(id)) return false;
+    const row = this.instances.find(value => value.id === id);
+    if (!row || row.state !== 'stopped' || row.pid !== undefined || row.leaseId !== undefined ||
+        row.sessionId !== undefined || normalStopUnverified(row) || tunnelMayBeExecuting(row.openAiTunnel) ||
+        (row.openAiTunnel && (row.openAiTunnel.state !== 'stopped' || row.openAiTunnel.leaseId !== undefined)) ||
+        !this.runtimeProof.verified(row)) return false;
+    try {
+      this.assertDeletionInventoryCurrent();
+      const matches = (JSON.parse(this.persistedInventorySnapshot) as FleetInstance[]).filter(value => value.id === id);
+      return matches.length === 1 && JSON.stringify(matches[0]) === JSON.stringify(row);
+    } catch { return false; }
+  }
+
+  /** Owner-only legacy migration. The old supervisor may have forgotten a
+   * still-running descendant. Neither a stopped status nor the occupant of a
+   * TCP port proves anything about it. Never signal a PID, probe a foreign
+   * listener, discard credentials or alter workspace grants here. */
+  recoverRuntime(id: string, expectedPort: number): FleetInstance {
+    this.assertEnabled();
+    this.validatePortNumber(expectedPort);
+    return this.withDeletionInventoryLock(() => {
+      const cached = this.mutable(id);
+      const matches = (JSON.parse(this.persistedInventorySnapshot) as FleetInstance[]).filter(item => item.id === id);
+      const original = matches[0];
+      if (!original || matches.length !== 1 || !/^flt_[0-9a-f]{8}$/.test(id)) {
+        throw new Error('FLEET_INVENTORY_STALE_WRITER');
+      }
+      if (original.port !== expectedPort || cached.port !== expectedPort) throw new Error('FLEET_PORT_CHANGED');
+      const eligible = (value: FleetInstance | FleetOpenAiTunnel) =>
+        ['stopped', 'failed', 'stopping'].includes(value.state) &&
+        value.pid === undefined && value.sessionId === undefined;
+      if (this.managedAuthorities.has(id) || !eligible(cached) ||
+          (cached.openAiTunnel && !eligible(cached.openAiTunnel)) ||
+          original.projectPath !== cached.projectPath || original.openAiTunnel?.tunnelId !== cached.openAiTunnel?.tunnelId ||
+          original.runtimeRecovered !== undefined || this.portAssigned(expectedPort, id)) {
+        throw new Error('FLEET_RUNTIME_TEARDOWN_UNVERIFIED');
+      }
+      if (this.hasVerifiedRuntimeRecovery(id)) return this.runtimeView(cached);
+      const next = cloneInstance(cached);
+      const timestamp = new Date(this.now()).toISOString();
+      for (const item of [next, next.openAiTunnel]) {
+        if (!item) continue;
+        item.state = 'stopped';
+        item.updatedAt = timestamp;
+        delete item.lastError;
+        delete item.pid;
+        delete item.sessionId;
+        delete item.leaseId;
+      }
+      this.runtimeProof.recover(this.persistedInventorySnapshot, original, cached, next);
+      this.instances[this.instances.indexOf(cached)] = next;
+      this.recordProfileCommit(next);
+      if (!this.hasVerifiedRuntimeRecovery(id)) throw new Error('FLEET_RUNTIME_TEARDOWN_UNVERIFIED');
+      return this.runtimeView(next);
+    });
   }
 
   /** Point-in-time read for a live executor. Never recover a journal or adopt another writer's state. */
@@ -1023,6 +1128,7 @@ export class FleetManager {
     }
     // Reconnect recovery: a pid left over from a previous plane life is either
     // a fingerprint-verified orphan to reap or a foreign process to refuse.
+    this.runtimeProof.invalidate(id);
     this.reapInstanceOrphan(record);
     const leaseId = `lse_${randomUUID().slice(0, 12)}`;
     record.leaseId = leaseId;
@@ -1336,6 +1442,33 @@ export class FleetManager {
     return this.withFleetProfileLock(id, () => this.startOpenAiTunnelUnlocked(id, input));
   }
 
+  /** Network-facing start checks the assigned loopback port before creating a
+   * tunnel intent. Once the probe socket is released, another process can still
+   * win the bind; the existing supervisor/termination fences handle that case. */
+  async startOpenAiTunnelWithAvailablePort(
+    id: string,
+    input: Parameters<FleetManager['startOpenAiTunnel']>[1],
+    revalidateScope: (projectPath: string) => void,
+  ): Promise<FleetInstance> {
+    const observed = this.withFleetProfileLock(id, () => {
+      const record = this.mutable(id);
+      revalidateScope(record.projectPath);
+      return { port: record.port, projectPath: record.projectPath, inventory: this.persistedInventorySnapshot };
+    });
+    if (!await this.checkPortAvailability(observed.port, id)) {
+      throw new Error(`FLEET_PORT_BUSY: MCP port ${observed.port} is in use. Choose another MCP port before starting the tunnel. No listener was stopped.`);
+    }
+    return this.withFleetProfileLock(id, () => {
+      const record = this.mutable(id);
+      if (this.persistedInventorySnapshot !== observed.inventory ||
+          record.port !== observed.port || record.projectPath !== observed.projectPath) {
+        throw new Error('FLEET_INVENTORY_STALE_WRITER');
+      }
+      revalidateScope(observed.projectPath);
+      return this.startOpenAiTunnelUnlocked(id, input);
+    });
+  }
+
   private startOpenAiTunnelUnlocked(
     id: string,
     input: { tunnelId: string; apiKeyEnv?: string; oauth?: boolean; apiKey?: string },
@@ -1390,6 +1523,7 @@ export class FleetManager {
     this.assertSpawnReady();
     // Reap a fingerprint-verified orphan supervisor from a previous plane life
     // before minting the new tunnel record (the fingerprint needs the old one).
+    this.runtimeProof.invalidate(id);
     this.reapTunnelOrphan(record);
     const previousTunnel = record.openAiTunnel;
     const previousUpdatedAt = record.updatedAt;
@@ -1482,6 +1616,10 @@ export class FleetManager {
     if (!tunnel || (tunnel.state === 'stopped' && !tunnelMayBeExecuting(tunnel))) {
       return cloneInstance(record);
     }
+    if (tunnel.lastError === TUNNEL_CHILD_EXIT_RETAINED) {
+      // The supervisor PID alone cannot certify its children terminated.
+      throw new Error(TUNNEL_CHILD_EXIT_RETAINED);
+    }
     if (tunnelMayBeExecuting(tunnel)) {
       // Persist the fence before the signal, so a crash cannot turn the old
       // supervisor into a falsely stopped or reusable record.
@@ -1548,6 +1686,11 @@ export class FleetManager {
     try {
       this.withDeletionInventoryLock(() => {
         for (const record of this.instances) {
+          // Do not erase the observed generation by manufacturing a stop
+          // during normal plane shutdown. No session or PID is skipped.
+          if (!this.managedAuthorities.has(record.id) && record.pid === undefined &&
+              record.sessionId === undefined && record.openAiTunnel?.pid === undefined &&
+              record.openAiTunnel?.sessionId === undefined && this.runtimeProof.pending(record)) continue;
           try {
             this.stop(record.id);
           } catch {
@@ -1578,6 +1721,7 @@ export class FleetManager {
     const record = this.mutable(id);
     const tunnel = record.openAiTunnel;
     if (!tunnel) return '';
+    if (tunnel.lastError === TUNNEL_CHILD_EXIT_RETAINED) return TUNNEL_CHILD_EXIT_RETAINED;
     if (!tunnel.sessionId) {
       if (tunnel.state !== 'failed' || !tunnel.lastError) return '';
       const diagnosis = tunnelCrashMessage(tunnel.lastError, record.port);
@@ -1602,6 +1746,9 @@ export class FleetManager {
         record.lastError?.includes('STOP_UNVERIFIED') || record.lastError?.includes('STOP_UNCERTAIN') || record.lastError?.includes('EXECUTION_UNCERTAIN') ||
         tunnelMayBeExecuting(record.openAiTunnel)) {
       throw new Error('Fleet termination has not been verified; Fleet retained.');
+    }
+    if (record.openAiTunnel && !this.hasVerifiedRuntimeRecovery(id)) {
+      throw new Error('OpenAI tunnel teardown is not verified; Fleet retained.');
     }
   }
 
@@ -1653,6 +1800,7 @@ export class FleetManager {
         throw error;
       }
       try {
+        this.runtimeProof.invalidate(id);
         unlinkManaged(this.openAiTunnelKeyPathFor(id));
         unlinkManaged(this.configPathFor(id));
       } catch (error) {
@@ -1713,6 +1861,78 @@ export class FleetManager {
       this.assertDeletionInventoryCurrent();
       return action();
     });
+  }
+
+  /** Explicitly refresh an inactive controller before the operator retries.
+   * Never run a mutation or reauthorize an action on the operator's behalf. */
+  reloadPassiveInventory(): { instances: FleetInstance[] } {
+    this.assertEnabled();
+    return this.profileTransaction.readInventoryForPassiveReload(raw => {
+      const next = reconcilePassiveFleetInventory(this.instances, this.persistedInventorySnapshot, raw, {
+        toolsPresets: FLEET_TOOLS_PRESETS, policyModes: FLEET_POLICY_MODES, authModes: FLEET_AUTH_MODES,
+      });
+      const instances = next.instances.map(record => publicFleetInstance(cloneInstance(record)));
+      this.instances = next.instances;
+      this.persistedInventorySnapshot = next.observedSnapshot;
+      return { instances };
+    });
+  }
+
+  /** Hold the requested socket across the synchronous, journaled commit.
+   * Never signal or contact a listener occupying the previous endpoint. */
+  async updatePort(
+    id: string, port: number, expectedPort: number, revalidateOwner: () => boolean,
+  ): Promise<FleetInstance> {
+    this.assertEnabled();
+    this.validatePortNumber(port);
+    this.validatePortNumber(expectedPort);
+    const current = this.getCurrentForAuthorization(id);
+    if (current.port !== expectedPort) throw new Error('FLEET_INVENTORY_STALE_WRITER');
+    if (this.portAssigned(port, id)) throw new Error('FLEET_PORT_BUSY');
+    const reservation = await this.reserveLoopbackPort(port);
+    if (!reservation) throw new Error('FLEET_PORT_BUSY');
+    try {
+      const cached = this.instances.find(item => item.id === id);
+      if (!cached || JSON.stringify(cached) !== JSON.stringify(current)) throw new Error('FLEET_AUTHORITY_STALE');
+      const updatedAt = new Date(this.now()).toISOString();
+      const updated = this.profileTransaction.commitPort(
+        id, this.persistedInventorySnapshot, expectedPort, port, updatedAt,
+        (record, yaml) => {
+          if (JSON.stringify(record) !== JSON.stringify(cached)) throw new Error('FLEET_AUTHORITY_STALE');
+          // A legacy supervisor's stopped/failed status does not attest the
+          // exit of its children. Do not move that endpoint or erase evidence.
+          const recovered = this.hasVerifiedRuntimeRecovery(id);
+          if (record.openAiTunnel !== undefined && !recovered) throw new Error('FLEET_TUNNEL_TEARDOWN_UNVERIFIED');
+          if (record.state !== 'stopped' || record.pid !== undefined || record.sessionId !== undefined ||
+              record.leaseId !== undefined || this.managedAuthorities.has(id) ||
+              /UNVERIFIED|UNCERTAIN|STOP_PENDING|RECOVERY_REQUIRED/.test(record.lastError ?? '')) {
+            throw new Error('FLEET_PORT_NOT_QUIESCENT');
+          }
+          // Reject customized YAML instead of rewriting or logging credentials.
+          // A legacy policy change can leave a prior valid default in the file.
+          let credential: string | undefined;
+          if (record.authMode === 'token' || record.authMode === 'api-key') {
+            const match = record.authMode === 'token'
+              ? /^ {4}token: ("(?:[^"\\]|\\.)*")$/m.exec(yaml)
+              : /^ {6}- ("(?:[^"\\]|\\.)*")$/m.exec(yaml);
+            try { credential = match ? JSON.parse(match[1]!) as string : undefined; }
+            catch { throw new Error('UNMANAGED_FLEET_YAML'); }
+            if (!credential || sha256(credential) !== record.tokenSha256) throw new Error('UNMANAGED_FLEET_YAML');
+          }
+          if (!FLEET_POLICY_MODES.some(policyMode => instanceConfigYaml({ ...record, policyMode }, credential) === yaml)) {
+            throw new Error('UNMANAGED_FLEET_YAML');
+          }
+          if (!revalidateOwner()) return false;
+          if (recovered) this.runtimeProof.preparePort(record, yaml, port, updatedAt);
+          return true;
+        },
+      );
+      Object.assign(cached, updated);
+      this.recordProfileCommit(updated);
+      return this.runtimeView(updated);
+    } finally {
+      await this.releaseLoopbackPort(reservation);
+    }
   }
 
   setAutoRestart(id: string, enabled: boolean): FleetInstance {
@@ -1876,6 +2096,26 @@ export class FleetManager {
     // Lease fencing: an exit callback from a previous start generation must
     // never touch the state of the current one.
     if (leaseId !== undefined && tunnel.leaseId !== leaseId) return;
+    const output = this.readExitOutput(sessionId);
+    if ((tunnel.state === 'running' || tunnel.state === 'stopping') && reportsUnverifiedTunnelChildExit(output)) {
+      const retain = () => {
+        tunnel.state = 'stopping';
+        tunnel.lastError = TUNNEL_CHILD_EXIT_RETAINED;
+        tunnel.updatedAt = new Date(this.now()).toISOString();
+        this.touch(record);
+        this.persist();
+      };
+      try {
+        if (this.profileTransaction.mutationLockHeld) retain();
+        else this.withDeletionInventoryLock(retain);
+      } catch {
+        // Keep uncertainty in memory, even if another writer prevents persistence.
+        tunnel.state = 'stopping';
+        tunnel.lastError = TUNNEL_CHILD_EXIT_RETAINED;
+        logger.warn({ id }, 'OpenAI tunnel child exit uncertainty could not persist');
+      }
+      return;
+    }
     if (tunnel.state === 'stopping') {
       // ProcessManager.stop signals asynchronously. The matching exit event
       // can settle only the recorded supervisor PID, not its descendants.
@@ -1894,7 +2134,7 @@ export class FleetManager {
     if (tunnel.state !== 'running') return;
     tunnel.state = 'failed';
     // Never copy arbitrary child output into fleet.json or public status.
-    tunnel.lastError = tunnelCrashMessage(this.readExitOutput(sessionId), record.port);
+    tunnel.lastError = tunnelCrashMessage(output, record.port);
     delete tunnel.sessionId;
     delete tunnel.pid;
     delete tunnel.leaseId;
@@ -2081,24 +2321,93 @@ export class FleetManager {
     return record;
   }
 
-  async availablePort(): Promise<number> {
+  /**
+   * Network-facing creation owns a temporary loopback reservation until the
+   * synchronous inventory commit finishes. Stopped records reserve an
+   * inventory port, not a permanent OS socket: startup must still bind it.
+   */
+  async createWithAvailablePort(
+    input: Parameters<FleetManager['createUnlocked']>[0],
+    revalidateScope: () => void,
+    isTunnelTarget: (port: number) => boolean,
+  ): Promise<ReturnType<FleetManager['createUnlocked']>> {
+    this.assertEnabled();
+    const busy = new Set<number>();
+    for (;;) {
+      revalidateScope();
+      const port = input.port ?? this.allocatePort(busy);
+      if (input.port !== undefined) this.assertPort(port);
+      // A stopped/failed mapping is not proof that external exposure ended.
+      // Consult the current host inventory again after asynchronous bind.
+      const excluded = () => {
+        if (!isTunnelTarget(port)) return false;
+        if (input.port !== undefined) {
+          throw new Error(`Port ${port} is already referenced by a Cloudflare tunnel. Choose a different port.`);
+        }
+        busy.add(port);
+        return true;
+      };
+      if (excluded()) continue;
+      const reservation = await this.reserveLoopbackPort(port);
+      if (!reservation) {
+        if (input.port !== undefined) {
+          throw new Error(`Port ${port} is already in use by another loopback listener. Choose a different port.`);
+        }
+        busy.add(port);
+        continue;
+      }
+      try {
+        // Another request may have committed while this probe awaited the
+        // kernel. Re-read the local inventory, then apply the durable writer
+        // guard in create(); never retry a stale/uncertain inventory mutation.
+        if (input.port === undefined && this.portAssigned(port)) {
+          busy.add(port);
+          continue;
+        }
+        revalidateScope();
+        if (excluded()) continue;
+        return this.create({ ...input, port });
+      } finally {
+        await this.releaseLoopbackPort(reservation);
+      }
+    }
+  }
+
+  /** An advisory point-in-time probe, not a lease or a startup guarantee. */
+  async checkPortAvailability(port: number, exceptId?: string): Promise<boolean> {
+    this.assertEnabled();
+    this.validatePortNumber(port);
+    this.assertInventoryBeforePersist();
+    if (this.portAssigned(port, exceptId)) return false;
+    const reservation = await this.reserveLoopbackPort(port);
+    if (!reservation) return false;
+    await this.releaseLoopbackPort(reservation);
+    this.assertInventoryBeforePersist();
+    return !this.portAssigned(port, exceptId);
+  }
+
+  async availablePort(excluded: (port: number) => boolean = () => false): Promise<number> {
     const busy = new Set<number>();
     for (;;) {
       const port = this.allocatePort(busy);
-      const free = await new Promise<boolean>((resolve, reject) => {
-        const probe = createServer();
-        probe.once('error', (error: NodeJS.ErrnoException) => {
-          if (error.code === 'EADDRINUSE') resolve(false);
-          else reject(error);
-        });
-        probe.listen({ host: '127.0.0.1', port, exclusive: true }, () => {
-          probe.close(error => error ? reject(error) : resolve(true));
-        });
-      });
-      // Advisory only. create() checks inventory again and startup still owns the final bind.
-      if (free && !this.instances.some(instance => instance.port === port)) return port;
+      if (!excluded(port) && await this.checkPortAvailability(port) && !excluded(port)) return port;
       busy.add(port);
     }
+  }
+
+  private reserveLoopbackPort(port: number): Promise<Server | undefined> {
+    return new Promise((resolvePort, reject) => {
+      const probe = createServer(socket => socket.destroy());
+      probe.once('error', (error: NodeJS.ErrnoException) => {
+        if (error.code === 'EADDRINUSE') resolvePort(undefined);
+        else reject(error);
+      });
+      probe.listen({ host: '127.0.0.1', port, exclusive: true }, () => resolvePort(probe));
+    });
+  }
+
+  private releaseLoopbackPort(reservation: Server): Promise<void> {
+    return new Promise(resolveClose => reservation.close(() => resolveClose()));
   }
 
   private allocatePort(busy = new Set<number>()): number {
@@ -2116,13 +2425,19 @@ export class FleetManager {
     throw new Error('No unassigned fleet port in the configured allocation range.');
   }
 
-  private assertPort(port: number): void {
+  private validatePortNumber(port: number): void {
     if (!Number.isInteger(port) || port < 1024 || port > 65535) {
       throw new Error(`Invalid port: ${port} (expected an integer in 1024-65535).`);
     }
-    if (this.instances.some((instance) => instance.port === port)) {
-      throw new Error(`Port ${port} is already assigned to another fleet instance.`);
-    }
+  }
+
+  private portAssigned(port: number, exceptId?: string): boolean {
+    return this.instances.some(instance => instance.port === port && instance.id !== exceptId);
+  }
+
+  private assertPort(port: number): void {
+    this.validatePortNumber(port);
+    if (this.portAssigned(port)) throw new Error(`Port ${port} is already assigned to another fleet instance.`);
   }
 
   private assertSpawnReady(managed = false): void {
@@ -2284,6 +2599,7 @@ export class FleetManager {
       if (instance.oauth) normalized.oauth = cloneOauth(instance.oauth)!;
       // Accept legacy state but ensure JSON persistence omits the retired field.
       normalized.allowCriticalInDanger = undefined;
+      delete normalized.runtimeRecovered;
       // Sessions belong to the previous plane process and are never actionable.
       delete normalized.sessionId;
       if (wasActive) {
@@ -2340,7 +2656,12 @@ export class FleetManager {
             'Control plane restarted while OpenAI tunnel supervisor state was active.';
         }
         const tunnel = normalized.openAiTunnel;
-        if (tunnelStopUnverified(instance.openAiTunnel) ||
+        if (instance.openAiTunnel.lastError === TUNNEL_CHILD_EXIT_RETAINED) {
+          // The stored diagnostic means the supervisor could not prove child exit.
+          // Do not replace that evidence with supervisor PID absence on restart.
+          tunnel.state = 'stopping';
+          tunnel.lastError = TUNNEL_CHILD_EXIT_RETAINED;
+        } else if (tunnelStopUnverified(instance.openAiTunnel) ||
             ((tunnelWasActive || instance.openAiTunnel.sessionId !== undefined) &&
               tunnel.pid === undefined)) {
           if (tunnel.pid !== undefined && !this.isAliveFn(tunnel.pid)) {
