@@ -9,29 +9,35 @@ import {
   stableJson,
 } from './release-provenance-lib.mjs';
 
+function missingPath(option) {
+  return new Error([
+    `Missing required ${option} path`,
+    '',
+    'Usage:',
+    '  npm run release:bundle:verify -- --bundle-dir <dir> [--root <repo>] [--registry]',
+    '',
+    'Create a bundle first with:',
+    '  node scripts/create-release-bundle.mjs --root <repo> --tag <vX.Y.Z> --commit <sha> ' +
+      '--tarball <tgz> --sbom <json> --notes <md> --pack-json <npm-pack.json> --output-dir <dir>',
+  ].join('\n'));
+}
+
 function parseArgs(argv) {
   let bundleDir = '';
   let root = '';
   let registry = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === '--bundle-dir') bundleDir = argv[++index] ?? '';
-    else if (arg === '--root') root = argv[++index] ?? '';
-    else if (arg === '--registry') registry = true;
+    if (arg === '--bundle-dir' || arg === '--root') {
+      const path = argv[++index];
+      // Only omitting --root entirely may opt out of local source verification.
+      if (!path?.trim() || path.startsWith('-')) throw missingPath(arg);
+      if (arg === '--bundle-dir') bundleDir = path;
+      else root = path;
+    } else if (arg === '--registry') registry = true;
     else throw new Error(`Unknown argument: ${arg}`);
   }
-  if (!bundleDir) {
-    throw new Error(
-      [
-        'Missing required --bundle-dir path',
-        '',
-        'Usage:',
-        '  npm run release:bundle:verify -- --bundle-dir <dir> [--root <repo>] [--registry]',
-        '',
-        'Create a bundle first with: npm run release:bundle',
-      ].join('\n')
-    );
-  }
+  if (!bundleDir) throw missingPath('--bundle-dir');
   return {
     bundleDir: resolve(bundleDir),
     root: root ? resolve(root) : '',
@@ -59,6 +65,13 @@ function git(root, args) {
   }).trim();
 }
 
+// Match the v1 writer's exact declaration, not the current runtime's version.
+function verifyNodeEngine(metadata, manifest, label) {
+  if ((metadata.engines?.node ?? null) !== (manifest.package.nodeEngine ?? null)) {
+    throw new Error(`${label} Node engine does not match release-bundle.json`);
+  }
+}
+
 function verifyLocalSource(root, manifest) {
   const tagRef = `refs/tags/${manifest.source.tag}`;
   const tagType = git(root, ['cat-file', '-t', tagRef]);
@@ -74,6 +87,7 @@ function verifyLocalSource(root, manifest) {
   ) {
     throw new Error('Tagged source package metadata does not match release bundle');
   }
+  verifyNodeEngine(packageJson, manifest, 'Tagged source');
 }
 
 function verifyRegistry(manifest, tarballFile) {
@@ -159,6 +173,7 @@ async function main() {
   ) {
     throw new Error('Tarball package metadata does not match release-bundle.json');
   }
+  verifyNodeEngine(packedPackage, manifest, 'Tarball');
   const tarballDescription = describeFile(tarballFile);
   if (manifest.npmPack.integrity !== sha512Integrity(tarballDescription.sha512)) {
     throw new Error('Manifest npm integrity does not match the tarball');

@@ -13,6 +13,7 @@ interface WorkflowStep {
   name?: string;
   if?: string;
   uses?: string;
+  run?: string;
 }
 
 interface Workflow {
@@ -68,6 +69,12 @@ export function runsOn(condition: string | undefined, os: string, node: number):
     if (source.startsWith('always()', index)) {
       index += 'always()'.length;
       return true;
+    }
+    // Linux-only preflight is skipped by the historical Windows matrix.
+    const preflight = "steps.evidence_preflight.outcome == 'success'";
+    if (os === WINDOWS && source.startsWith(preflight, index)) {
+      index += preflight.length;
+      return false;
     }
     const comparison = /^(matrix\.(?:os|node))\s*(==|!=)\s*(\S+)/.exec(source.slice(index));
     if (!comparison) {
@@ -138,7 +145,7 @@ describe('Windows CI claim reconciliation', () => {
     const preserveThirdParty = byName.get('Preserve third-party child MCP evidence');
     expect(runsOn(thirdParty?.if, WINDOWS, 22)).toBe(true);
     expect(runsOn(thirdParty?.if, WINDOWS, 24)).toBe(false);
-    expect(preserveThirdParty?.uses).toContain('actions/upload-artifact');
+    expect(preserveThirdParty?.run).toContain('python3 -I .github/scripts/ci-evidence.py third-party');
     expect(runsOn(preserveThirdParty?.if, WINDOWS, 22)).toBe(true);
     expect(runsOn(preserveThirdParty?.if, WINDOWS, 24)).toBe(false);
   });

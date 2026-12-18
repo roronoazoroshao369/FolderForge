@@ -92,12 +92,20 @@ describe('production release workflow contracts', () => {
     expect(source).toContain('"${RUNNER_TEMP}/folderforge-remote-ssh-0.1.0.vsix"');
   });
 
-  it('builds verified VSIX artifacts on integrated main commits, not only draft PRs', () => {
+  it('retains the verified VSIX on reviewed candidate and integrated main dispatches', () => {
     const workflow = parsed('vscode') as {
-      on: { push?: { branches: string[] }; pull_request?: object };
+      on: Record<string, unknown>;
+      jobs: { 'vscode-ui': { steps: Array<{ run?: string }> } };
     };
-    expect(workflow.on.push?.branches).toEqual(['main']);
-    expect(workflow.on.pull_request).toBeDefined();
+    // Never schedule unreviewed PR code on self-hosted machines. Test the actual
+    // guard for both branch types in ci-private-runner.test.ts.
+    expect(Object.keys(workflow.on)).toEqual(['workflow_dispatch']);
+    const commands = workflow.jobs['vscode-ui'].steps.map(step => step.run ?? '').join('\n');
+    expect(commands).toContain('vsce package --no-dependencies');
+    expect(commands).toContain('VSIX_VERIFY_PASS');
+    expect(commands.indexOf('python3 -I .github/scripts/ci-evidence.py vsix'))
+      .toBeGreaterThan(commands.indexOf('VSIX_VERIFY_PASS'));
+    expect(readFileSync('docs/ci-policy.md', 'utf8')).toContain('exact post-merge main SHA');
   });
 
   it('still attests and publishes the immutable npm tarball, SBOM and manifest', () => {

@@ -62,6 +62,22 @@ describe('package and CI compatibility contract', () => {
     expect(smoke).not.toContain('commandInvocation');
   });
 
+  it('keeps the PNG artifact decoder in production-only installs', () => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+      dependencies: Record<string, string>;
+      devDependencies: Record<string, string>;
+    };
+    const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')) as {
+      packages: Record<string, { dev?: boolean; devDependencies?: Record<string, string> }>;
+    };
+    // The artifact store imports pngjs at startup, before any MCP transport runs.
+    expect(pkg.dependencies.pngjs).toBeTruthy();
+    expect(pkg.devDependencies.pngjs).toBeUndefined();
+    expect(lock.packages[''].devDependencies?.pngjs).toBeUndefined();
+    expect(lock.packages['node_modules/pngjs']).toBeDefined();
+    expect(lock.packages['node_modules/pngjs'].dev).not.toBe(true);
+  });
+
   it('pins patched runtime dependencies in both manifest and lockfile', () => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
       dependencies?: Record<string, string>;
@@ -128,9 +144,10 @@ describe('package and CI compatibility contract', () => {
       }
     }
     expect(probe!.run).toBe('node scripts/child-mcp-third-party.mjs --output .folderforge-ci/child-mcp-third-party.json');
-    expect(upload!.uses).toMatch(/^actions\/upload-artifact@[a-f0-9]{40}$/);
-    expect(upload!.with?.path).toBe('.folderforge-ci/child-mcp-third-party.json');
-    expect(upload!.with?.name).toContain('child-mcp-third-party-${{ matrix.os }}-');
+    expect(upload!.run).toContain('python3 -I .github/scripts/ci-evidence.py third-party');
+    const collector = readFileSync(join(root, '.github/scripts/ci-evidence.py'), 'utf8');
+    expect(collector).toContain('"third-party": ["child-mcp-third-party.json"]');
+    expect(collector).toContain('f"{sha}-{run}-{attempt}-{scope}"');
   });
 
   it('keeps Dependabot from proposing unsupported TypeScript minor or major upgrades', () => {
@@ -147,10 +164,10 @@ describe('package and CI compatibility contract', () => {
     });
   });
 
-  it('tests both supported LTS lines on Linux, macOS, and Windows', () => {
+  it('tests both supported LTS lines on Linux during the Windows pause', () => {
     const workflow = parseYaml(readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8')) as WorkflowMatrix;
     const matrix = workflow.jobs?.compatibility?.strategy?.matrix;
     expect(matrix?.node).toEqual([22, 24]);
-    expect(matrix?.os).toEqual(['ubuntu-latest', 'macos-latest', 'windows-latest']);
+    expect(matrix?.os).toEqual(['ubuntu-latest']);
   });
 });

@@ -79,9 +79,11 @@ server into a skipped pass.
 
 ## CI evidence
 
-Node 22 jobs on Ubuntu, macOS, and Windows run the matrix and retain one JSON
-artifact per operating system. Compatibility evidence belongs only to the exact
-commit and workflow attempt recorded by those artifacts. A configured CI step is
+During the Linux-only pause, the Ubuntu Node 22 job runs the matrix. The
+[private runner proposal](ci-runner-inventory.md#private-evidence) preserves
+the actual JSON artifact in local operator storage, not the Actions artifact
+service. Windows and macOS are NOT_RUN. Compatibility evidence belongs only
+to the exact commit and workflow attempt recorded by those artifacts. A configured CI step is
 not itself evidence; the artifacts must exist and pass before making a
 cross-platform claim.
 

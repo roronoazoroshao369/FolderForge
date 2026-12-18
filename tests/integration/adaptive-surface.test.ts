@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 
 import { loadConfig } from '../../src/runtime/config.js';
 import { Container } from '../../src/runtime/container.js';
@@ -382,6 +383,31 @@ describe('adaptive surface over MCP', () => {
       expect(manifest.structuredContent).toMatchObject({ total: 65, nextOffset: null, truncated: false });
       const manifestData = manifest.structuredContent as { manifests: Array<{ name: string }> };
       expect(manifestData.manifests.map(item => item.name)).toEqual(requested);
+
+      const textData = (raw: unknown): unknown => {
+        const result = CallToolResultSchema.parse(raw);
+        expect(result.isError).not.toBe(true);
+        const first = result.content[0];
+        if (first?.type !== 'text') throw new Error('Expected a leading text receipt');
+        return JSON.parse(first.text).data;
+      };
+      // Both output forms describe routing, not permission to use the target.
+      const routes = await client.callTool({
+        name: 'tool_manifest', arguments: { names: ['file_read', 'artifact_get'] },
+      });
+      expect(textData(routes)).toEqual(routes.structuredContent);
+      expect(routes.structuredContent).toMatchObject({
+        total: 2, offset: 0, nextOffset: null, truncated: false,
+        manifests: [
+          { name: 'file_read', group: 'file', mutates: false, availability: 'direct',
+            inputSchema: { required: ['path'], properties: { path: { type: 'string' } } } },
+          { name: 'artifact_get', group: 'artifact', mutates: false, availability: 'gateway',
+            gatewayTool: 'call_runtime_tool',
+            inputSchema: { required: ['id'], properties: { id: { type: 'string' } } } },
+        ],
+      });
+      const read = await client.callTool({ name: 'file_read', arguments: { path: 'hello.txt' } });
+      expect(textData(read)).toEqual({ content: 'adaptive\n', size: 9 });
 
       // Gateway dispatch over the wire: a read-only target passes the scope gate.
       const okCall = await client.callTool({

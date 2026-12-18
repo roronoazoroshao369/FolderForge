@@ -48,6 +48,8 @@ import {
   type ChatGptConnectionReceipt,
 } from "./cli.js";
 
+import { settleOwnedTunnelChildren } from "./tunnel-child.js";
+
 const RELEASE_API =
   "https://api.github.com/repos/openai/tunnel-client/releases/latest";
 const TUNNELS_URL = "https://platform.openai.com/settings/organization/tunnels";
@@ -1719,16 +1721,6 @@ function startLoggedProcess(
   }
 }
 
-async function terminateChild(child: ChildProcess | undefined): Promise<void> {
-  if (!child || child.exitCode !== null || child.killed) return;
-  child.kill("SIGTERM");
-  await Promise.race([
-    new Promise<void>((resolveExit) => child.once("exit", () => resolveExit())),
-    new Promise<void>((resolveTimeout) => setTimeout(resolveTimeout, 3_000)),
-  ]);
-  if (child.exitCode === null) child.kill("SIGKILL");
-}
-
 function waitForExit(
   child: ChildProcess,
 ): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
@@ -1918,6 +1910,7 @@ export async function executeOpenAiTunnelCli(
 
   let server: ChildProcess | undefined;
   let tunnel: ChildProcess | undefined;
+  let result: OpenAiTunnelCliResult;
   let stopping = false;
   let signalHandler: (() => void) | undefined;
   let paths = statePaths(options.projectRoot);
@@ -2128,29 +2121,31 @@ export async function executeOpenAiTunnelCli(
     );
 
     const exit = await waitForExit(tunnel);
-    if (stopping || exit.signal === "SIGINT" || exit.signal === "SIGTERM") {
-      return { exitCode: 0, output: sink.output(), receipt };
-    }
-    if (exit.code !== 0) {
+    if (!stopping && exit.signal !== "SIGINT" && exit.signal !== "SIGTERM" && exit.code !== 0) {
       throw new Error(
         `tunnel-client exited unexpectedly with code ${exit.code}`,
       );
     }
-    return { exitCode: 0, output: sink.output(), receipt };
+    result = { exitCode: 0, output: sink.output(), receipt };
   } catch (error) {
     sink.line(`✗ ${error instanceof Error ? error.message : String(error)}`);
-    return { exitCode: 1, output: sink.output() };
+    result = { exitCode: 1, output: sink.output() };
   } finally {
     if (signalHandler) {
       process.removeListener("SIGINT", signalHandler);
       process.removeListener("SIGTERM", signalHandler);
     }
-    await terminateChild(tunnel);
-    await terminateChild(server);
-    try {
-      unlinkSync(paths.healthUrl);
-    } catch {
-      // Best-effort per-run cleanup.
+    const stopped = await settleOwnedTunnelChildren([tunnel, server]);
+    if (stopped) {
+      try {
+        unlinkSync(paths.healthUrl);
+      } catch {
+        // Best-effort per-run cleanup after both direct children are gone.
+      }
+    } else {
+      sink.line("✗ OpenAI tunnel child exit could not be verified.");
+      result = { exitCode: 1, output: sink.output() };
     }
   }
+  return result;
 }

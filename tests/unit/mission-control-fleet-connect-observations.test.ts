@@ -44,7 +44,7 @@ describe.skipIf(!installed && !required)('Fleet connection setup observations', 
 
   it.each([
     ['starting', undefined, 'starting'],
-    ['running', undefined, 'running'],
+    ['running', undefined, 'Supervisor spawned; tunnel readiness not verified'],
     ['stopped', undefined, 'stopped'],
     ['failed', undefined, 'failed'],
     ['stopping', undefined, 'termination unverified'],
@@ -60,6 +60,7 @@ describe.skipIf(!installed && !required)('Fleet connection setup observations', 
     expect(text).toContain('Configured ChatGPT Secure MCP Tunnel ID: tunnel_fixture');
     expect(text).toContain('Supervisor state in the selected Fleet snapshot: ' + summary);
     expect(text).toContain('A ChatGPT connection is not verified here.');
+    expect(text).not.toMatch(/\bReady\b|\bConnected\b/);
     expect(config.mcpServers['folderforge-fixture']?.url).toBe('http://127.0.0.1:7410/mcp');
   });
 

@@ -70,6 +70,58 @@ describe("F15 fair per-project admission (TDD)", () => {
     expect(scheduler.snapshot()).toMatchObject({ active: 0, queued: 0, queuedBytes: 0 });
   });
 
+  it("starts an independent project without charging its body to another project's backlog", async () => {
+    const scheduler = new FairProjectScheduler({
+      globalConcurrency: 2, perProjectConcurrency: 1, maxQueuedBytes: 128,
+    }, 2);
+    const first = await scheduler.acquire("a");
+    const queued = scheduler.acquire("a", 61);
+    try {
+      // B needs no queue space even though 72 exceeds its 64-byte waiting allowance.
+      const release = await scheduler.acquire("b", 72);
+      expect(scheduler.snapshot()).toMatchObject({ active: 2, queued: 1, queuedBytes: 61 });
+      await expect(scheduler.acquire("b", 72)).rejects.toMatchObject({ code: "queue_full" });
+      const controller = new AbortController();
+      const waiting = scheduler.acquire("b", 64, controller.signal);
+      expect(scheduler.snapshot().queuedBytes).toBe(125);
+      controller.abort();
+      await expect(waiting).rejects.toMatchObject({ code: "queue_cancelled" });
+      release();
+      release();
+      expect(scheduler.snapshot()).toMatchObject({ active: 1, queued: 1, queuedBytes: 61 });
+    } finally {
+      first();
+      (await queued)();
+      scheduler.close();
+    }
+    expect(scheduler.snapshot()).toEqual({ active: 0, queued: 0, queuedBytes: 0, accepted: 4, rejected: 2 });
+  });
+
+  it("preserves older eligible work and same-project FIFO when slots reopen", async () => {
+    const scheduler = new FairProjectScheduler({
+      globalConcurrency: 2, perProjectConcurrency: 1, maxQueuedBytes: 192,
+    }, 3);
+    const a = await scheduler.acquire("a");
+    const b = await scheduler.acquire("b");
+    const order: string[] = [];
+    const wait = (id: string, tag: string) => scheduler.acquire(id, 8).then(release => {
+      order.push(tag);
+      return release;
+    });
+    const a2 = wait("a", "a2");
+    const a3 = wait("a", "a3");
+    const c = wait("c", "c");
+    b(); // C is the only waiting project with capacity.
+    const b2 = wait("b", "b2");
+    (await c)();
+    (await b2)();
+    a();
+    (await a2)();
+    (await a3)();
+    expect(order).toEqual(["c", "b2", "a2", "a3"]);
+    expect(scheduler.snapshot()).toMatchObject({ active: 0, queued: 0, queuedBytes: 0 });
+  });
+
   it("bounds the queue, removes cancelled waiters and reuses capacity", async () => {
     const scheduler = new FairProjectScheduler({
       globalConcurrency: 1, perProjectConcurrency: 1,

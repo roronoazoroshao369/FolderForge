@@ -83,16 +83,21 @@ export function detectProject(root: string): ProjectInfo {
   };
 }
 
+function nodePackageManager(root: string): string {
+  if (isRegularFile(join(root, 'pnpm-lock.yaml'))) return 'pnpm';
+  if (isRegularFile(join(root, 'yarn.lock'))) return 'yarn';
+  return 'npm';
+}
+
 export function detectCommands(root: string): DetectedCommands {
   const pkg = readJson(join(root, 'package.json'));
   if (pkg && typeof pkg.scripts === 'object' && pkg.scripts) {
-    const scripts = pkg.scripts as Record<string, string>;
-    let pm = 'npm';
-    if (isRegularFile(join(root, 'pnpm-lock.yaml'))) pm = 'pnpm';
-    else if (isRegularFile(join(root, 'yarn.lock'))) pm = 'yarn';
+    const scripts = pkg.scripts as Record<string, unknown>;
+    const pm = nodePackageManager(root);
     const norm: Record<string, string> = {};
     for (const key of ['dev', 'start', 'test', 'build', 'lint', 'typecheck']) {
-      if (scripts[key]) norm[key] = `${pm} run ${key}`;
+      const script = scripts[key];
+      if (typeof script === 'string' && script.trim().length > 0) norm[key] = `${pm} run ${key}`;
     }
     let testFramework: string | undefined;
     const deps = {
@@ -120,6 +125,11 @@ export function detectCommands(root: string): DetectedCommands {
   }
   if (isRegularFile(join(root, 'Makefile'))) {
     return { packageManager: 'make', scripts: { test: 'make test', build: 'make build' } };
+  }
+  // A manifest without scripts still identifies a manager, but must not
+  // displace a different toolchain's commands in a mixed project.
+  if (pkg && typeof pkg === 'object' && !Array.isArray(pkg) && pkg.scripts === undefined) {
+    return { packageManager: nodePackageManager(root), scripts: {} };
   }
   return { packageManager: null, scripts: {} };
 }

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
-import type { Server } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -335,6 +335,71 @@ describe('SSH-verified one-click Fleet enrollment', () => {
       toolsPreset: 'full', policyMode: 'danger', terminalExecution: 'trusted-host',
     })).not.toThrow();
     expect(JSON.stringify(h.container.fleet.list())).not.toContain(data.data.token);
+  });
+
+  it('quickstarts on the exact user-selected available MCP port', async () => {
+    const h = await setup();
+    const projectPath = join(h.root, 'custom-port-project');
+    mkdirSync(projectPath);
+    const start = vi.spyOn(h.container.fleet, 'start').mockImplementation(id => h.container.fleet.get(id));
+    const reservation = createServer();
+    reservation.listen({ host: '127.0.0.1', port: 0 });
+    await once(reservation, 'listening');
+    const port = (reservation.address() as AddressInfo).port;
+    await new Promise<void>((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
+
+    const reply = await fetch(h.base + '/fleet/quickstart', {
+      method: 'POST',
+      headers: {
+        origin: h.base, 'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json', cookie: h.cookie,
+        'x-folderforge-operator-csrf': h.view!.csrfToken,
+        [SSH_BROWSER_CHANNEL_HEADER]: h.browserChannel,
+      },
+      body: JSON.stringify({ projectPath, port }),
+    });
+    expect(reply.status).toBe(201);
+    const result = await reply.json() as { data: { id: string; instance: { port: number } } };
+    expect(result.data.instance.port).toBe(port);
+    expect(h.container.fleet.get(result.data.id)).toMatchObject({ projectPath, port });
+    expect(start).toHaveBeenCalledExactlyOnceWith(result.data.id);
+  });
+
+  it('does not provision on an occupied quickstart port or fall back for an invalid explicit value', async () => {
+    const h = await setup();
+    const projectPath = join(h.root, 'conflicting-port-project');
+    mkdirSync(projectPath);
+    const start = vi.spyOn(h.container.fleet, 'start').mockImplementation(id => h.container.fleet.get(id));
+    const foreign = createServer((_request, response) => response.end('separate-application'));
+    foreign.listen({ host: '127.0.0.1', port: 0 });
+    await once(foreign, 'listening');
+    servers.push(foreign);
+    const port = (foreign.address() as AddressInfo).port;
+    const request = (candidate: unknown) => fetch(h.base + '/fleet/quickstart', {
+      method: 'POST',
+      headers: {
+        origin: h.base, 'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json', cookie: h.cookie,
+        'x-folderforge-operator-csrf': h.view!.csrfToken,
+        [SSH_BROWSER_CHANNEL_HEADER]: h.browserChannel,
+      },
+      body: JSON.stringify({ projectPath, port: candidate }),
+    });
+
+    for (const invalid of [1023, 65536, 7410.5, '7410', null]) {
+      const reply = await request(invalid);
+      expect(reply.status).toBe(400);
+      expect(await reply.json()).toMatchObject({ error: 'INVALID_QUICKSTART_REQUEST' });
+    }
+    const occupied = await request(port);
+    expect(occupied.status).toBe(409);
+    expect(await occupied.json()).toMatchObject({
+      error: 'FLEET_PORT_BUSY', message: expect.stringContaining('MCP port is in use'),
+    });
+    expect(h.container.fleet.list().map(instance => instance.id)).toEqual([h.instance.id]);
+    expect(start).not.toHaveBeenCalled();
+    const health = await fetch(`http://127.0.0.1:${port}/`);
+    expect(await health.text()).toBe('separate-application');
   });
 
   it('quickstart refuses unauthenticated, out-of-root or stale owner access before provisioning', async () => {

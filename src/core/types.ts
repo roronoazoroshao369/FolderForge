@@ -505,6 +505,8 @@ export type ToolContentBlock =
       title?: string;
       description?: string;
       mimeType?: string;
+      /** Advertised raw resource size in bytes, not a measurement by FolderForge. */
+      size?: number;
     };
 
 export interface ToolResult {

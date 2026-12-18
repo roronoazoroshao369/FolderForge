@@ -2,40 +2,59 @@ name: ci
 
 on:
   push:
-    branches: [main, 'feat/**']
-  pull_request:
     branches: [main]
+  # Dispatch a reviewed candidate branch explicitly; do not run unreviewed PR code on persistent hosts.
   workflow_dispatch:
     inputs:
-      include_macos_node22:
-        description: Also run the optional macOS Node 22 compatibility diagnostic
-        type: boolean
-        default: false
-        required: false
+      reviewed_sha:
+        description: Independently approved branch tip (full 40-character lowercase SHA)
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  # A manual diagnostic must not cancel a required push/PR verification.
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.include_macos_node22 || false }}
+  # A reviewed manual dispatch must not cancel a main push run.
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
   visual-pixels:
     name: Pinned Chromium visual baseline and responsive layout
-    runs-on: ubuntu-24.04
+    if: github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true
+    runs-on: [self-hosted, linux, x64, org-ci-linux]
     timeout-minutes: 20
     env:
-      PLAYWRIGHT_BROWSERS_PATH: /tmp/folderforge-ci-chromium
       FF_VISUAL_REQUIRE_BROWSER: '1'
       FF_VISUAL_SNAPSHOTS: '1'
     steps:
+      - name: Validate reviewed branch and private runner before checkout
+        shell: bash
+        env:
+          EXPECTED: ${{ inputs.reviewed_sha }}
+          REVIEWED: ${{ vars.FF_CI_REVIEWED_SHA }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          EXECUTOR: ${{ runner.environment }}
+          PUSH_SHA: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          [[ "$EXECUTOR" = self-hosted && "$RUNNER_OS" = Linux && "$RUNNER_ARCH" = X64 ]]
+          [[ "$GITHUB_REF" = refs/heads/* && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$WORKFLOW_SHA" = "$GITHUB_SHA" ]]
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch) [[ "$EXPECTED" = "$GITHUB_SHA" && "$REVIEWED" = "$GITHUB_SHA" ]] ;;
+            push) [[ "$GITHUB_REF" = refs/heads/main && "$PUSH_SHA" = "$GITHUB_SHA" ]] ;;
+            *) exit 1 ;;
+          esac
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
-          cache: npm
+          package-manager-cache: false
       - name: Install exact lockfile dependencies
         run: |
           npm ci --ignore-scripts
@@ -45,80 +64,109 @@ jobs:
           npm run build:adapter-godot
           npm run build:mission-control
           test -s packages/mission-control/dist/index.html
-      - name: Install lockfile Playwright Chromium and system dependencies
-        run: node node_modules/playwright-core/cli.js install --with-deps chromium
+      - name: Verify Ubuntu 24.04 visual baseline host
+        run: |
+          . /etc/os-release
+          test "$ID" = ubuntu
+          test "$VERSION_ID" = 24.04
+      - name: Install lockfile Playwright Chromium without changing host packages
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-ci-chromium
+        run: node node_modules/playwright-core/cli.js install chromium
       - name: Run strict pixel diff and 390px viewport assertions
-        run: npx vitest run tests/visual/spa-visual.test.ts --reporter=verbose
+        id: receipt_visual
+        env:
+          FF_VISUAL_FONT_DIAGNOSTICS: '1'
+          FF_VISUAL_FAILURE_DIR: ${{ runner.temp }}/folderforge-visual-${{ github.run_id }}-${{ github.run_attempt }}
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-ci-chromium
+          FONTCONFIG_FILE: ${{ github.workspace }}/tests/visual/ci-fonts.conf
+        run: |
+          set -euo pipefail
+          test -r "$FONTCONFIG_FILE"
+          test -s "$FONTCONFIG_FILE"
+          test -r /etc/fonts/fonts.conf
+          require_font() {
+            if [ "$(fc-match -f '%{family[0]}' "$1" 2>&1)" != "$2" ] || [ ! -r "$(fc-match -f '%{file}' "$1")" ]; then
+              echo "::error::Visual baseline requires $2 for $1"
+              exit 1
+            fi
+          }
+          require_font 'system-ui:pixelsize=13' 'DejaVu Sans'
+          require_font 'sans-serif:pixelsize=13' 'DejaVu Sans'
+          require_font 'sans-serif:weight=bold:pixelsize=14' 'DejaVu Sans'
+          require_font 'monospace:weight=bold:pixelsize=13' 'DejaVu Sans Mono'
+          npx vitest run tests/visual/spa-visual.test.ts --reporter=verbose
       - name: Preserve visual failure artifacts
         if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: visual-failure-${{ github.run_id }}-${{ github.run_attempt }}
-          if-no-files-found: warn
-          retention-days: 14
-          path: |
-            /tmp/ff-visual-*.actual.png
-            /tmp/ff-visual-*.diff.png
-
-  # Real package-local browser/MCP SDK acceptance needs an otherwise idle
-  # sandbox-capable runner with sufficient genuine screenshot decode memory.
-  # The isolated macOS runner still failed the unmodified free-memory guard.
-  # Preserve the independent Ubuntu pinned pixel baseline and compatibility jobs.
-  native-golden:
-    name: Native Golden A browser repair and screenshot integrity
-    runs-on: windows-latest
-    timeout-minutes: 20
-    env:
-      FF_NATIVE_BROWSER_GOLDEN: '1'
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
-          cache: npm
-      - name: Install exact lockfile dependencies
-        run: npm ci --ignore-scripts
-      - name: Build actual adapter and runtime
-        run: npm run build
-      - name: Install exact package-local Playwright MCP Chromium
         env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-ci-mcp-chromium
-        run: node dist/main.js setup browser
-      - name: Inspect real available screenshot decode memory
+          FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          PRODUCER_RAN: ${{ steps.receipt_visual.outcome == 'success' || steps.receipt_visual.outcome == 'failure' }}
+        shell: bash
         run: |
-          node -e 'console.log(JSON.stringify({ availableBytes: process.availableMemory(), rssBytes: process.memoryUsage().rss }))'
-      - name: Native Golden A wrapper repair and retest over authenticated MCP SDK
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-ci-mcp-chromium
-        run: npx vitest run tests/integration/native-browser-golden.test.ts tests/integration/creative-2d.test.ts --reporter=verbose
+          set -euo pipefail
+          test "$PRODUCER_RAN" = true
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -I .github/scripts/ci-evidence.py visual
 
+  # Windows CI is temporarily paused; the prior native gate and Bash routing
+  # are retained in commit 7b9bf2d for a reviewed restoration.
   compatibility:
     name: ${{ matrix.os }} / Node ${{ matrix.node }}
-    runs-on: ${{ matrix.os }}
+    if: github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true
+    runs-on: [self-hosted, linux, x64, org-ci-linux]
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Preserve established check names; these values no longer choose GitHub-hosted machines.
+        os: [ubuntu-latest]
         node: [22, 24]
-        # Owner-approved default: five compatibility jobs plus both browser gates.
-        # Optional manual runs add Node 22 back; failures are never suppressed.
-        exclude:
-          - os: macos-latest
-            node: 22
-        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.include_macos_node22 && '[{"os":"macos-latest","node":22}]' || '[]') }}
 
     env:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
 
     steps:
+      - name: Validate reviewed branch and private runner before checkout
+        shell: bash
+        env:
+          EXPECTED: ${{ inputs.reviewed_sha }}
+          REVIEWED: ${{ vars.FF_CI_REVIEWED_SHA }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          EXECUTOR: ${{ runner.environment }}
+          PUSH_SHA: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          [[ "$EXECUTOR" = self-hosted && "$RUNNER_OS" = Linux && "$RUNNER_ARCH" = X64 ]]
+          [[ "$GITHUB_REF" = refs/heads/* && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$WORKFLOW_SHA" = "$GITHUB_SHA" ]]
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch) [[ "$EXPECTED" = "$GITHUB_SHA" && "$REVIEWED" = "$GITHUB_SHA" ]] ;;
+            push) [[ "$GITHUB_REF" = refs/heads/main && "$PUSH_SHA" = "$GITHUB_SHA" ]] ;;
+            *) exit 1 ;;
+          esac
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Validate private evidence spool before setup
+        id: evidence_preflight
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
+        env:
+          FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -I .github/scripts/ci-evidence.py --preflight >> "$GITHUB_OUTPUT"
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}
-          cache: npm
+          package-manager-cache: false
 
       - name: Install dependencies without lifecycle downloads
         run: |
@@ -151,40 +199,46 @@ jobs:
       - name: Sandbox smoke runtime selection (routing-only, not containment evidence)
         run: npx vitest run tests/unit/smoke-sandbox.test.ts
 
-      - name: macOS operator-state directory fsync feasibility (not power-loss evidence)
-        if: matrix.os == 'macos-latest'
-        run: node scripts/feasibility-macos-directory-durability.mjs
-
       - name: Fleet reconnect recovery (orphan reaping, lease fencing)
         run: npx vitest run tests/unit/provisioner.test.ts
 
       - name: Audit durability failure injection
+        id: receipt_audit
         if: matrix.os == 'ubuntu-latest' && matrix.node == 22
         run: |
           node -e "require('node:fs').mkdirSync('.folderforge-ci', { recursive: true })"
           npx vitest run tests/unit/audit-durability.test.ts --reporter=json --outputFile=.folderforge-ci/audit-durability.json
 
       - name: Preserve audit durability evidence
-        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: audit-durability-${{ github.run_id }}-${{ github.run_attempt }}
-          if-no-files-found: warn
-          retention-days: 14
-          path: .folderforge-ci/audit-durability.json
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22 && steps.evidence_preflight.outcome == 'success'
+        env:
+          FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
+          PRODUCER_RAN: ${{ steps.receipt_audit.outcome == 'success' || steps.receipt_audit.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PRODUCER_RAN" = true
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -I .github/scripts/ci-evidence.py audit
 
       - name: Evidence integrity and release provenance corpus
+        id: receipt_integrity
         if: matrix.os == 'ubuntu-latest' && matrix.node == 22
         run: npx vitest run tests/unit/evidence-store.test.ts tests/unit/release-integrity.test.ts tests/unit/release-provenance.test.ts --reporter=json --outputFile=.folderforge-ci/evidence-integrity.json
 
       - name: Preserve evidence integrity results
-        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: evidence-integrity-${{ github.run_id }}-${{ github.run_attempt }}
-          if-no-files-found: warn
-          retention-days: 14
-          path: .folderforge-ci/evidence-integrity.json
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22 && steps.evidence_preflight.outcome == 'success'
+        env:
+          FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
+          PRODUCER_RAN: ${{ steps.receipt_integrity.outcome == 'success' || steps.receipt_integrity.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PRODUCER_RAN" = true
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -I .github/scripts/ci-evidence.py integrity
 
       - name: Test
         if: matrix.os != 'windows-latest'
@@ -206,7 +260,7 @@ jobs:
         run: npm run test:fuzz
 
       - name: Child MCP heartbeat stress
-        if: matrix.node == 22 && matrix.os != 'windows-latest' || matrix.os == 'macos-latest'
+        if: matrix.node == 22 && matrix.os != 'windows-latest'
         env:
           FOLDERFORGE_STRESS_RUNS: '25'
         run: npm run test:stress
@@ -223,69 +277,87 @@ jobs:
           npm run smoke:sandbox
 
       - name: Child MCP compatibility corpus
-        if: matrix.node == 22 && matrix.os != 'windows-latest' || matrix.os == 'macos-latest'
+        id: receipt_child
+        if: matrix.node == 22 && matrix.os != 'windows-latest'
         run: node scripts/child-mcp-compatibility.mjs --output .folderforge-ci/child-mcp-compatibility.json
 
       - name: Preserve child MCP compatibility evidence
-        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: child-mcp-compatibility-${{ github.run_id }}-${{ github.run_attempt }}
-          if-no-files-found: warn
-          retention-days: 14
-          path: .folderforge-ci/child-mcp-compatibility.json
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22 && steps.evidence_preflight.outcome == 'success'
+        env:
+          FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
+          PRODUCER_RAN: ${{ steps.receipt_child.outcome == 'success' || steps.receipt_child.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PRODUCER_RAN" = true
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -I .github/scripts/ci-evidence.py child
 
       - name: Pinned third-party child MCP compatibility
-        if: matrix.node == 22 || matrix.os == 'macos-latest'
+        id: receipt_third_party
+        if: matrix.node == 22
         run: node scripts/child-mcp-third-party.mjs --output .folderforge-ci/child-mcp-third-party.json
 
       - name: Preserve third-party child MCP evidence
-        if: always() && matrix.node == 22 || always() && matrix.os == 'macos-latest'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: child-mcp-third-party-${{ matrix.os }}-node${{ matrix.node }}-${{ github.run_id }}-${{ github.run_attempt }}
-          if-no-files-found: warn
-          retention-days: 14
-          path: .folderforge-ci/child-mcp-third-party.json
+        if: always() && matrix.node == 22 && (matrix.os == 'windows-latest' || steps.evidence_preflight.outcome == 'success')
+        env:
+          FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
+          PRODUCER_RAN: ${{ steps.receipt_third_party.outcome == 'success' || steps.receipt_third_party.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PRODUCER_RAN" = true
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -I .github/scripts/ci-evidence.py third-party
 
       - name: Concurrent audit writer stress
-        if: matrix.node == 22 && matrix.os != 'windows-latest' || matrix.os == 'macos-latest'
+        if: matrix.node == 22 && matrix.os != 'windows-latest'
         run: npm run test:audit-concurrency
 
       - name: Evidence migration and tamper smoke
-        if: matrix.node == 22 && matrix.os != 'windows-latest' || matrix.os == 'macos-latest'
+        if: matrix.node == 22 && matrix.os != 'windows-latest'
         run: node scripts/smoke-evidence.mjs
 
       - name: Resumable runtime soak smoke
+        id: receipt_soak
         if: matrix.os == 'ubuntu-latest' && matrix.node == 22
         run: node scripts/runtime-soak.mjs --output-dir .folderforge-ci/runtime-soak-smoke --duration-ms 5000 --interval-ms 250 --fault-every 5
 
       - name: Preserve runtime soak smoke evidence
-        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: runtime-soak-smoke-${{ github.run_id }}-${{ github.run_attempt }}
-          if-no-files-found: warn
-          retention-days: 14
-          path: |
-            .folderforge-ci/runtime-soak-smoke/evidence.jsonl
-            .folderforge-ci/runtime-soak-smoke/summary.json
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22 && steps.evidence_preflight.outcome == 'success'
+        env:
+          FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
+          PRODUCER_RAN: ${{ steps.receipt_soak.outcome == 'success' || steps.receipt_soak.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PRODUCER_RAN" = true
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -I .github/scripts/ci-evidence.py soak
 
       - name: Full-day soak evidence volume gate
+        id: receipt_volume
         if: matrix.os == 'ubuntu-latest' && matrix.node == 22
         run: node scripts/test-runtime-soak-volume.mjs --output .folderforge-ci/runtime-soak-volume.json
 
       - name: Preserve soak volume evidence
-        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: runtime-soak-volume-${{ github.run_id }}-${{ github.run_attempt }}
-          if-no-files-found: warn
-          retention-days: 14
-          path: .folderforge-ci/runtime-soak-volume.json
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22 && steps.evidence_preflight.outcome == 'success'
+        env:
+          FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
+          PRODUCER_RAN: ${{ steps.receipt_volume.outcome == 'success' || steps.receipt_volume.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PRODUCER_RAN" = true
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -I .github/scripts/ci-evidence.py volume
 
       - name: Five-minute onboarding smoke
-        if: matrix.node == 22 && matrix.os != 'windows-latest' || matrix.os == 'macos-latest'
+        if: matrix.node == 22 && matrix.os != 'windows-latest'
         run: node scripts/smoke-onboarding.mjs
 
       - name: Godot adapter package smoke
@@ -293,17 +365,22 @@ jobs:
         run: npm run smoke:adapter-godot
 
       - name: Governance microbenchmark
+        id: receipt_governance
         if: matrix.os == 'ubuntu-latest' && matrix.node == 22
         run: node scripts/run-governance-benchmarks.mjs --output .folderforge-ci/local-governance.json
 
       - name: Preserve governance benchmark evidence
-        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: governance-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
-          if-no-files-found: warn
-          retention-days: 14
-          path: .folderforge-ci/local-governance.json
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.node == 22 && steps.evidence_preflight.outcome == 'success'
+        env:
+          FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          FF_CI_EVIDENCE_PIN: ${{ steps.evidence_preflight.outputs.spool_sha256 }}
+          PRODUCER_RAN: ${{ steps.receipt_governance.outcome == 'success' || steps.receipt_governance.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PRODUCER_RAN" = true
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -I .github/scripts/ci-evidence.py governance
 
       - name: MCP Inspector conformance
         if: matrix.node == 22 && matrix.os == 'ubuntu-latest'

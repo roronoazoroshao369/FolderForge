@@ -114,6 +114,93 @@ describe('browser composed flow', () => {
     }
   });
 
+  it.each([
+    { fill: '文', remainder: '界'.repeat(40_000) },
+    { fill: 'a', remainder: 'x'.repeat(90_000) },
+  ])('budgets structured flow diagnostics in UTF-8 bytes and preserves whole preview characters ($fill)', async ({ fill, remainder }) => {
+    const prefix = '{"diagnostic":"';
+    const repetitions = Math.floor((20_000 - 1 - Buffer.byteLength(prefix)) / Buffer.byteLength(fill));
+    const start = fill.repeat(repetitions) + 'a'.repeat(19_999 - Buffer.byteLength(prefix + fill.repeat(repetitions)));
+    const diagnostic = start + '🌱' + remainder;
+    const childData = { diagnostic };
+    const ctx = {
+      projectRoot: '/tmp/project',
+      config: {} as ToolContext['config'],
+      container: { registry: { callAgent: async () => ({ ok: true, data: childData }) }, audit: { record: vi.fn() } },
+    } as ToolContext;
+    const result = await flow.handler({ steps: [{ action: 'browser_console' }] }, ctx);
+    const { evidence } = result.data as { evidence: Array<{ result: { data: { truncated?: boolean; bytes?: number; preview?: string } } }> };
+    const data = evidence[0]!.result.data;
+    expect(data.truncated).toBe(true);
+    expect(data.bytes).toBe(Buffer.byteLength(JSON.stringify(childData)));
+    expect(data.preview).toBe(prefix + start);
+    expect(Buffer.byteLength(JSON.stringify(data))).toBeLessThanOrEqual(100_000);
+  });
+
+  async function consoleFlow(content: unknown[], isError = false) {
+    const byName = new Map(browserTools().map((tool) => [tool.name, tool]));
+    const ctx = {
+      projectRoot: '/tmp/project',
+      config: {} as ToolContext['config'],
+      container: {
+        registry: {
+          callAgent: async (name: string, args: Record<string, unknown>) => byName.get(name)!.handler(args, ctx),
+        },
+        adapters: {
+          isEnabled: () => true,
+          ensure: async () => ({ callTool: async () => ({ content, isError }) }),
+        },
+      },
+    } as ToolContext;
+    const response = await flow.handler({ steps: [{ action: 'browser_console' }] }, ctx);
+    const data = response.data as { evidence: Array<{ result: { content: unknown[]; contentTruncated?: boolean } }> };
+    return { response, step: data.evidence[0]!.result };
+  }
+
+  it.each([false, true])('bounds promoted child text without corrupting a UTF-8 preview (error=%s)', async (failed) => {
+    const prefix = '界'.repeat(6666) + 'a';
+    const text = prefix + '🌱' + '文'.repeat(40_000);
+    const { step, response } = await consoleFlow([
+      { type: 'text', text },
+      { type: 'resource_link', name: 'latest', uri: 'memory://fixture/notes', mimeType: 'text/plain', size: 0 },
+    ], failed);
+    expect(response.ok).toBe(!failed);
+    expect(Buffer.byteLength(JSON.stringify(step.content))).toBeLessThanOrEqual(100_000);
+    expect(step.contentTruncated).toBe(true);
+    expect(step.content).toEqual([
+      { kind: 'text', text: prefix, truncated: true, bytes: Buffer.byteLength(text) },
+      { kind: 'resource_link', name: 'latest', uri: 'memory://fixture/notes', mimeType: 'text/plain', size: 0 },
+    ]);
+    if (failed) {
+      expect(response.error).toContain('[truncated]');
+      expect(Buffer.byteLength(response.error!)).toBeLessThan(4200);
+      expect(response.error).not.toContain('\ufffd');
+    }
+  });
+
+  it('bounds the complete escaped rich array and never returns a partial resource URI', async () => {
+    const normal = { uri: 'memory://fixture/notes', mimeType: 'text/plain', text: 'valid' };
+    const { step } = await consoleFlow([
+      { type: 'resource', resource: normal },
+      { type: 'resource', resource: { ...normal, text: 'x'.repeat(110_000) } },
+      { type: 'resource_link', name: 'oversized', uri: 'memory://fixture/' + 's'.repeat(100_000) },
+      ...Array.from({ length: 50 }, () => ({ type: 'text', text: '\\'.repeat(2000) })),
+    ]);
+    expect(Buffer.byteLength(JSON.stringify(step.content))).toBeLessThanOrEqual(100_000);
+    expect(step.contentTruncated).toBe(true);
+    expect(step.content[0]).toEqual({ kind: 'resource', ...normal });
+    expect(step.content[1]).toEqual({ kind: 'resource', ...normal, text: 'x'.repeat(20_000), truncated: true, bytes: 110_000 });
+    expect(step.content).not.toContainEqual(expect.objectContaining({ kind: 'resource_link' }));
+  });
+
+  it('preserves promoted content on the exact serialized byte boundary', async () => {
+    const text = 'x'.repeat(100_000 - Buffer.byteLength(JSON.stringify([{ kind: 'text', text: '' }])));
+    const { step } = await consoleFlow([{ type: 'text', text }]);
+    expect(Buffer.byteLength(JSON.stringify(step.content))).toBe(100_000);
+    expect(step).not.toHaveProperty('contentTruncated');
+    expect(step.content).toEqual([{ kind: 'text', text }]);
+  });
+
   it('does not retain child-supplied artifact and comparison claims from an unrelated truncated action', async () => {
     const ctx = {
       projectRoot: '/tmp/project',
@@ -137,6 +224,77 @@ describe('browser composed flow', () => {
     expect(evidence[0]!.result.data).toMatchObject({ truncated: true });
     expect(evidence[0]!.result.data).not.toHaveProperty('artifact');
     expect(evidence[0]!.result.data).not.toHaveProperty('comparison');
+  });
+
+  describe('accessibility verification', () => {
+    const finding = { rule: 'image-alt', impact: 'critical', message: 'Image is missing an alt attribute.', selector: '#hero' };
+    const report = {
+      url: 'http://localhost/', title: 'Fixture',
+      scanned: { elements: 5, contrastTextNodes: 1 },
+      summary: { violations: 1, byImpact: { critical: 1 } },
+      violations: [finding],
+    };
+    const repaired = { ...report, violations: [], summary: { violations: 0, byImpact: {} } };
+
+    function fixture() {
+      const audit = browserTools().find((tool) => tool.name === 'browser_accessibility_audit')!;
+      const callTool = vi.fn();
+      const ctx = {
+        projectRoot: '/tmp/project',
+        config: {} as ToolContext['config'],
+        container: {
+          registry: { callAgent: async (name: string) => {
+            expect(name).toBe(audit.name);
+            return audit.handler({}, ctx);
+          } },
+          adapters: { isEnabled: () => true, ensure: async () => ({ callTool }) },
+        },
+      } as ToolContext;
+      return async (...texts: string[]) => {
+        callTool.mockResolvedValueOnce({ content: texts.map(text => ({ type: 'text', text })) });
+        return flow.handler({ steps: [{ action: audit.name }] }, ctx);
+      };
+    }
+
+    it.each([
+      ['wrong count', JSON.stringify({ ...report, summary: repaired.summary })],
+      ['wrong impact', JSON.stringify({ ...report, summary: { violations: 1, byImpact: { serious: 1 } } })],
+      ['unrelated JSON', '{"ok":true}'],
+      ['impossible scan counts', JSON.stringify({ ...repaired, scanned: { elements: 1, contrastTextNodes: 2 } })],
+      ['malformed result with unrelated JSON', '### Result\nundefined\n' + JSON.stringify(repaired)],
+      ['incomplete JSON envelope result', JSON.stringify({ result: 'invalid ' + JSON.stringify(repaired) })],
+      ['ambiguous result sections', '### Result\n' + JSON.stringify(repaired) + '\n### Result\n' + JSON.stringify(report)],
+      ['missing result', '### Result\nundefined\n### Page\n' + JSON.stringify(repaired)],
+    ])('rejects %s and allows a fresh valid verification on retry', async (_reason, invalid) => {
+      const verify = fixture();
+      const result = await verify(invalid);
+      expect(result.ok).toBe(false);
+      expect(toCallToolResult(result).isError).toBe(true);
+      expect(result.data).toMatchObject({ evidence: [{ result: { ok: false } }] });
+      expect(await verify(JSON.stringify(repaired))).toMatchObject({
+        ok: true, data: { evidence: [{ result: { data: repaired } }] },
+      });
+    });
+
+    it('does not rescue an invalid result from a second text block', async () => {
+      expect(await fixture()('undefined', JSON.stringify(repaired))).toMatchObject({ ok: false });
+    });
+
+    it.each(['markdown', 'json', 'raw'])('returns fresh findings before and after a fixture repair with Playwright %s output', async (format) => {
+      const verify = fixture();
+      // The fixed function returns a JSON string, then browser_evaluate stringifies that result.
+      const render = (value: unknown) => {
+        const result = JSON.stringify(JSON.stringify(value));
+        if (format === 'raw') return result;
+        return format === 'json'
+          ? JSON.stringify({ result, page: 'Fixture' })
+          : '### Result\n' + result + '\n### Ran Playwright code\n```js\nawait page.evaluate(() => {});\n```';
+      };
+      const before = await verify(render(report));
+      const after = await verify(render(repaired));
+      expect(before).toMatchObject({ ok: true, data: { evidence: [{ result: { data: report } }] } });
+      expect(after).toMatchObject({ ok: true, data: { evidence: [{ result: { data: repaired } }] } });
+    });
   });
 
   it('continues collecting diagnostics without reporting a failed step as flow success', async () => {

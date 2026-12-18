@@ -22,7 +22,7 @@ preflight from failing solely because the publisher's Linux desktop uses
 different fonts or Chrome from CI.
 
 Pixel tests are **mandatory**, not deleted: the `visual-pixels` job in
-`.github/workflows/ci.yml` runs them on every PR and main push using
+`.github/workflows/ci.yml` requires them on reviewed candidate dispatch and main push using
 Ubuntu 24.04, Node 22, and the Chromium revision pinned by `playwright-core`
 in `package-lock.json`. Its environment sets both
 `FF_VISUAL_REQUIRE_BROWSER=1` and `FF_VISUAL_SNAPSHOTS=1` so a missing
@@ -54,8 +54,9 @@ golden baseline.
 
 - Per-channel tolerance: 12 (absorbs anti-alias noise).
 - Fail when more than 0.2% of pixels differ, or on any dimension mismatch.
-- On failure the actual and heat-map PNGs land in `/tmp/ff-visual-*` and the
-  assertion message names them.
+- On failure the assertion names the actual and heat-map PNGs. The proposed
+  [private CI capture](../../docs/ci-runner-inventory.md#private-evidence)
+  collects these per attempt. Local runs use a temporary evidence directory.
 
 ## Stability mechanics
 

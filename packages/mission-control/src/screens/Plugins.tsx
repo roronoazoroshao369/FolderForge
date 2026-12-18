@@ -56,7 +56,16 @@ export function PluginsScreen() {
     entries?: unknown;
   }>('/marketplace');
   const action = useAction();
-  const installed = plugins.data?.plugins ?? [];
+  const reportedPlugins = plugins.data?.plugins;
+  const installed = Array.isArray(reportedPlugins) && reportedPlugins.every(p =>
+    record(p) && displayText(p.id) &&
+    (p.version === undefined || typeof p.version === 'string') &&
+    (p.enabled === undefined || typeof p.enabled === 'boolean'),
+  ) ? reportedPlugins : null;
+  const staleInstalled = installed !== null && plugins.error !== null;
+  const installedCount = installed === null
+    ? plugins.loading ? 'Loading installed plugins…' : 'Installed count unavailable'
+    : `${staleInstalled ? 'Last known: ' : ''}${installed.length} installed`;
   const reported = market.data?.plugins ?? market.data?.results ?? market.data?.entries;
   const entries = Array.isArray(reported) && reported.every(indexRow) ? reported.map(describeIndexEntry) : null;
   const staleIndex = entries !== null && market.error !== null;
@@ -65,9 +74,14 @@ export function PluginsScreen() {
     <div className="grid gap-6">
       <PageHeader title="Plugins & Marketplace" subtitle="Local plugins and the marketplace index." />
 
-      <Card title="Installed plugins" hint={`${installed.length} installed`}>
+      <Card title="Installed plugins" hint={<span role="status">{installedCount}</span>}>
+        {staleInstalled && installed.length > 0 ? (
+          <p className="mt-0 text-sm text-muted">Refresh failed. Plugin states may have changed.</p>
+        ) : null}
         {plugins.loading ? (
           <SkeletonRows rows={2} />
+        ) : installed === null ? (
+          <EmptyState icon={<Puzzle size={22} />} title="Installed plugin list unavailable" />
         ) : (
           <DataTable
             head={['Plugin', 'Version', 'State', 'Action']}
@@ -94,7 +108,7 @@ export function PluginsScreen() {
                 {p.enabled ? 'Disable' : 'Enable'}
               </Button>,
             ])}
-            empty={<EmptyState icon={<Puzzle size={22} />} title="No plugins installed" />}
+            empty={<EmptyState icon={<Puzzle size={22} />} title={staleInstalled ? 'Last known plugin list was empty' : 'No plugins installed'} />}
           />
         )}
         <ErrorNote message={action.error ?? plugins.error} />

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { simpleGit } from 'simple-git';
+import { isAbsolute } from 'node:path';
+import { simpleGit, type SimpleGit, type StatusResult } from 'simple-git';
 import type {
   ReadResourceResult,
   Resource,
@@ -7,7 +8,7 @@ import type {
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { Container } from '../runtime/container.js';
 import type { ToolPrincipal } from '../core/types.js';
-import { canonicalExistingPath } from '../core/path-identity.js';
+import { canonicalExistingPath, samePath } from '../core/path-identity.js';
 import { projectPrincipalId } from '../core/principal.js';
 import type { McpTaskManager, TaskAuthority } from './mcp-task-manager.js';
 
@@ -51,7 +52,8 @@ export class McpResourceCatalog {
       uri: 'folderforge://workspace/status',
       name: 'workspace-status',
       title: 'Workspace status',
-      description: 'Current and activated workspaces, policy mode, and visible tool counts.',
+      description: 'Current and activated workspaces, policy mode, and routed/total agent tools in the shared registry. ' +
+        'Counts do not indicate session-specific availability or permission to call.',
       mimeType: 'application/json',
       annotations: { audience: ['assistant'], priority: 1 },
       read: () => ({
@@ -61,7 +63,7 @@ export class McpResourceCatalog {
         policyMode: this.container.policy.getMode(),
         tools: {
           active: this.container.registry?.listAgentActive?.().length ?? 0,
-          total: this.container.registry?.listAll?.().length ?? 0,
+          total: this.container.registry?.listAll?.().filter(tool => tool.audience === 'agent').length ?? 0,
         },
       }),
     });
@@ -70,29 +72,56 @@ export class McpResourceCatalog {
       uri: 'folderforge://git/status',
       name: 'git-status',
       title: 'Git status',
-      description: 'Branch and bounded working-tree state for the active project.',
+      description: 'Branch and bounded working-tree state when the active project is the Git worktree root.',
       mimeType: 'application/json',
       annotations: { audience: ['assistant'], priority: 0.95 },
       read: async () => {
-        const status = await simpleGit({ baseDir: this.container.projectRoot() }).status();
+        let workspace: string;
+        let git: SimpleGit;
+        try {
+          workspace = canonicalExistingPath(this.container.projectRoot());
+          git = simpleGit({ baseDir: workspace, trimmed: false });
+        } catch {
+          throw new Error('GIT_STATUS_UNAVAILABLE');
+        }
+        const requireWorktreeRoot = async () => {
+          // Git can discover a containing worktree. Do not collect or deliver
+          // worktree-wide paths for a subdirectory or an ambiguous root.
+          try {
+            const output = await git.raw(['rev-parse', '--show-toplevel']);
+            // Preserve path whitespace; revparse() would trim the path itself.
+            const top = output.replace(process.platform === 'win32' ? /\r?\n$/ : /\n$/, '');
+            if (isAbsolute(top) && !/[\r\n]/.test(top) && samePath(top, workspace) &&
+                canonicalExistingPath(top) === workspace &&
+                canonicalExistingPath(this.container.projectRoot()) === workspace) return;
+          } catch {
+            // Do not forward Git diagnostics or other worktree paths.
+          }
+          throw new Error('GIT_STATUS_REQUIRES_WORKSPACE_ROOT');
+        };
+        await requireWorktreeRoot();
+        let status: StatusResult;
+        try {
+          status = await git.status(['--', '.']);
+        } catch {
+          throw new Error('GIT_STATUS_UNAVAILABLE');
+        }
+        await requireWorktreeRoot();
+        const limit = 200;
+        const categories = {
+          staged: status.staged, modified: status.modified, notAdded: status.not_added,
+          deleted: status.deleted, conflicted: status.conflicted,
+          // simple-git reports staged renames separately, not in staged or deleted.
+          renamed: status.renamed,
+        };
         return {
           branch: status.current,
           tracking: status.tracking,
           ahead: status.ahead,
           behind: status.behind,
           clean: status.isClean(),
-          staged: status.staged.slice(0, 200),
-          modified: status.modified.slice(0, 200),
-          notAdded: status.not_added.slice(0, 200),
-          deleted: status.deleted.slice(0, 200),
-          conflicted: status.conflicted.slice(0, 200),
-          truncated:
-            status.staged.length +
-              status.modified.length +
-              status.not_added.length +
-              status.deleted.length +
-              status.conflicted.length >
-            1000,
+          ...Object.fromEntries(Object.entries(categories).map(([key, paths]) => [key, paths.slice(0, limit)])),
+          truncated: Object.values(categories).some(paths => paths.length > limit),
         };
       },
     });
@@ -101,10 +130,13 @@ export class McpResourceCatalog {
       uri: 'folderforge://processes',
       name: 'managed-processes',
       title: 'Managed processes',
-      description: 'Current FolderForge-managed local process sessions without process output.',
+      description: 'Up to 200 managed process sessions without output. terminalObserved means supervisor exit or start failure, not pipe drain, descendant exit or app availability.',
       mimeType: 'application/json',
       annotations: { audience: ['assistant'], priority: 0.8 },
-      read: () => this.container.processes.list().slice(0, 200),
+      read: () => this.container.processes.list().slice(0, 200).map(session => ({
+        ...session,
+        terminalObserved: this.container.processes.hasObservedExit(session.sessionId),
+      })),
     });
 
     this.register({
@@ -228,7 +260,11 @@ export class McpResourceCatalog {
 }
 
 export class McpResourceSubscriptions {
-  private readonly subscribed = new Map<string, string>();
+  // Object identity distinguishes re-subscriptions to the same URI and snapshot.
+  private readonly subscribed = new Map<string, { fingerprint: string }>();
+  // An in-flight baseline must not restore an unsubscribed URI or overwrite a
+  // newer observation. Keep the live subscription until a replacement succeeds.
+  private readonly pending = new Map<string, symbol>();
   private timer: NodeJS.Timeout | null = null;
   private polling = false;
   private disposed = false;
@@ -242,15 +278,26 @@ export class McpResourceSubscriptions {
   async subscribe(uri: string): Promise<void> {
     if (this.disposed) throw new Error('MCP resource subscription session is closed.');
     if (!this.catalog.has(uri)) throw new Error(`Unknown resource URI: ${uri}`);
-    const fingerprint = await this.catalog.fingerprint(uri);
-    if (this.disposed) throw new Error('MCP resource subscription session is closed.');
-    await this.catalog.assertCurrentAuthority();
-    if (this.disposed) throw new Error('MCP resource subscription session is closed.');
-    this.subscribed.set(uri, fingerprint);
-    this.start();
+    const attempt = Symbol();
+    this.pending.set(uri, attempt);
+    const assertCurrent = () => {
+      if (this.disposed) throw new Error('MCP resource subscription session is closed.');
+      if (this.pending.get(uri) !== attempt) throw new Error('MCP resource subscription was superseded.');
+    };
+    try {
+      const fingerprint = await this.catalog.fingerprint(uri);
+      assertCurrent();
+      await this.catalog.assertCurrentAuthority();
+      assertCurrent();
+      this.subscribed.set(uri, { fingerprint });
+      this.start();
+    } finally {
+      if (this.pending.get(uri) === attempt) this.pending.delete(uri);
+    }
   }
 
   unsubscribe(uri: string): void {
+    this.pending.delete(uri);
     this.subscribed.delete(uri);
     if (this.subscribed.size === 0) this.stop();
   }
@@ -258,6 +305,7 @@ export class McpResourceSubscriptions {
   dispose(): void {
     this.disposed = true;
     this.stop();
+    this.pending.clear();
     this.subscribed.clear();
   }
 
@@ -277,18 +325,20 @@ export class McpResourceSubscriptions {
     if (this.polling) return;
     this.polling = true;
     try {
-      for (const [uri, previous] of this.subscribed) {
+      for (const [uri, subscription] of [...this.subscribed]) {
+        if (this.subscribed.get(uri) !== subscription) continue;
         try {
           const next = await this.catalog.fingerprint(uri);
-          if (next === previous || this.subscribed.get(uri) !== previous) continue;
+          if (next === subscription.fingerprint || this.subscribed.get(uri) !== subscription) continue;
           // A finite fingerprint read released its project pin. Revalidate
           // before notifying the session; an idle SSE stream never holds a pin.
           await this.catalog.assertCurrentAuthority();
-          if (this.disposed || this.subscribed.get(uri) !== previous) continue;
-          this.subscribed.set(uri, next);
+          if (this.disposed || this.subscribed.get(uri) !== subscription) continue;
           await this.server.sendResourceUpdated({ uri });
+          // A detached subscription cannot overwrite its replacement.
+          subscription.fingerprint = next;
         } catch {
-          // A transient resource read failure must not terminate other subscriptions.
+          // On read or send failure, re-observe and reauthorize at the next poll.
         }
       }
     } finally {

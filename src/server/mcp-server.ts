@@ -705,6 +705,7 @@ function appendRichContent(
         ...(block.name ? { name: block.name } : {}),
         ...(block.title ? { title: block.title } : {}),
         ...(block.description ? { description: block.description } : {}),
+        ...(block.size !== undefined ? { size: block.size } : {}),
         ...(block.mimeType ? { mimeType: block.mimeType } : {}),
       } as CallToolResult['content'][number]);
     }

@@ -76,7 +76,11 @@ export async function api<T = unknown>(
   }
   if (!response.ok) {
     const err = data as { message?: string; error?: string };
-    throw new Error(err.message || err.error || `${path} → HTTP ${response.status}`);
+    const error = new Error(err.message || err.error || `${path} → HTTP ${response.status}`);
+    // Keep existing operator-facing copy while letting callers handle an
+    // explicitly allowlisted refusal code without parsing that copy.
+    if (typeof err.error === 'string') Object.assign(error, { code: err.error });
+    throw error;
   }
   return data as T;
 }

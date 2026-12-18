@@ -84,6 +84,8 @@ export interface ChatGptDiagnostic {
   stage: ChatGptLifecycleStage;
   status: ChatGptDiagnosticStatus;
   checkedAt: string;
+  /** Latest matching attempt in the bounded project audit, not a receipt of delivery. */
+  attemptedAt?: string;
   evidence: string;
   autoRepair: boolean;
   repairAction?: string;
@@ -107,8 +109,12 @@ export interface ChatGptLifecycleSnapshot {
   updatedAt: string;
 }
 
+export const PREDEFINED_CLIENT_GUIDANCE =
+  "Ask the operator to verify the predefined OAuth client and the exact ChatGPT callback in Auth0. Secure mode does not use dynamic client registration.";
+
 export interface ChatGptLifecycleInput {
   receiptExists: boolean;
+  registration?: "dcr" | "predefined";
   serverAlive: boolean;
   tunnelRequired: boolean;
   tunnelAlive: boolean;
@@ -309,7 +315,7 @@ function timeline(
     ],
     [
       "WAITING_FOR_CHATGPT_CLIENT",
-      statusFor(input.checks, "chatgptClient") === "not_run"
+      input.receiptExists && statusFor(input.checks, "chatgptClient") === "not_run"
         ? "pending"
         : statusFor(input.checks, "chatgptClient"),
     ],
@@ -325,11 +331,10 @@ function timeline(
   ]);
   return CHATGPT_LIFECYCLE_STAGES.map((stage) => {
     const status = map.get(stage) ?? "not_run";
-    const matchCurrentStatus = stage === "LOCAL_SERVER_READY" || stage === "PUBLIC_ENDPOINT_READY";
+    // A recheck can retain earlier successes under different diagnostic IDs.
+    // Keep the history, but never explain a row with a contradictory result.
     const diagnostic = input.diagnostics?.find(
-      (item) =>
-        item.stage === stage &&
-        (!matchCurrentStatus || (status !== "not_run" && item.status === status)),
+      (item) => status !== "not_run" && item.stage === stage && item.status === status,
     );
     return {
       stage,
@@ -449,8 +454,10 @@ export function deriveChatGptLifecycle(
     if (diagnostic.status === "fail" && diagnostic.repairAction)
       actions.add(diagnostic.repairAction);
   }
+  // A predefined client is configured by the operator, never by DCR polling.
+  if (input.registration === "predefined") actions.delete("wait_for_dcr_client");
   if (state === "WAITING_FOR_CHATGPT_CLIENT")
-    actions.add("wait_for_dcr_client");
+    actions.add(input.registration === "predefined" ? "review_predefined_client" : "wait_for_dcr_client");
   if (state === "LOCAL_SERVER_STOPPED") actions.add("start_server");
   if (state === "TUNNEL_STOPPED") actions.add("restart_tunnel");
   actions.add("rerun_verification");

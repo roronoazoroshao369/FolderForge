@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import {
   readFileSync,
   writeFileSync,
@@ -187,8 +188,29 @@ function contextFailure(label: string, before: string, requested: string) {
 
 type FileEditPlan = { after?: string; result: ToolResult };
 
+function nonUtf8Edit(): ToolResult {
+  return { ok: false, error: 'Contextual edit requires valid UTF-8. No edit was applied.' };
+}
+
+// An ASCII-only SVG can pass isUtf8 while declaring a different encoding.
+// Check the proposed XML declaration, not comments or stylesheet instructions.
+// Contextual writes emit UTF-8; do not silently change how a reader sees a label.
+function svgEncodingRefusal(path: string, after: string): FileEditPlan | undefined {
+  if (!/\.svg$/i.test(path) || !/^\uFEFF?<\?xml[ \t\r\n]/.test(after)) return;
+  const end = after.indexOf('?>');
+  if (end < 0) return;
+  const encoding = /[ \t\r\n]encoding\s*=\s*(['"])([A-Za-z][A-Za-z0-9._-]*)\1/.exec(after.slice(0, end))?.[2];
+  if (encoding && !/^utf-?8$/i.test(encoding) && /[\u0080-\uFFFF]/.test(after)) {
+    return { result: { ok: false, error: 'Non-ASCII SVG edits require a UTF-8 declaration or no encoding declaration. No edit was applied.' } };
+  }
+}
+
 function planBlockEdit(before: string, args: Record<string, unknown>): FileEditPlan {
   const oldText = String(args.oldText);
+  // An empty separator splits UTF-16 code units, not occurrences of an exact block.
+  if (oldText.length === 0) {
+    return { result: { ok: false, error: 'oldText must be a non-empty string. No edit was applied.' } };
+  }
   const expected = args.expectedOccurrences !== undefined ? Number(args.expectedOccurrences) : 1;
   const count = before.split(oldText).length - 1;
   if (count === 0) return { result: contextFailure('oldText not found in file.', before, oldText) };
@@ -196,6 +218,8 @@ function planBlockEdit(before: string, args: Record<string, unknown>): FileEditP
     return { result: { ok: false, error: `Found ${count} occurrences, expected ${expected}. Refusing to edit.` } };
   }
   const after = before.split(oldText).join(String(args.newText));
+  const refusal = svgEncodingRefusal(String(args.path), after);
+  if (refusal) return refusal;
   return { after, result: { ok: true, diff: simpleDiff(before, after, String(args.path)), data: { replaced: count } } };
 }
 
@@ -212,6 +236,8 @@ function planFilePatch(before: string, args: Record<string, unknown>): FileEditP
     }
     // Replace only the first match; newText is literal content, not a replacement template.
     after = before.replace(String(args.oldText), () => String(args.newText));
+    const refusal = svgEncodingRefusal(String(args.path), after);
+    if (refusal) return refusal;
   } else {
     after = String(args.newText);
   }
@@ -266,7 +292,11 @@ async function managedFileEdit(
         await revalidate();
         return planEdit('', args).result;
       }
-      const plan = planEdit(edit.before, args);
+      // Full replacements do not reuse source text. Refusals still pass through
+      // the same live authority check before returning to the caller.
+      const plan: FileEditPlan = missing !== 'create' && !edit.beforeIsUtf8
+        ? { result: nonUtf8Edit() }
+        : planEdit(edit.before, args);
       await revalidate();
       if (plan.after !== undefined) {
         edit.commit(plan.after, () => { mutationStarted = true; });
@@ -591,8 +621,9 @@ export function fileTools(): ToolDefinition[] {
           return managedFileEdit(args, ctx, planBlockEdit);
         }
         const abs = ctx.container.policy.path.resolveSafe(String(args.path), ctx.projectRoot);
-        const before = readFileSync(abs, 'utf8');
-        const plan = planBlockEdit(before, args);
+        const bytes = readFileSync(abs);
+        if (!isUtf8(bytes)) return nonUtf8Edit();
+        const plan = planBlockEdit(bytes.toString('utf8'), args);
         if (plan.after !== undefined) writeFileSync(abs, plan.after, 'utf8');
         return plan.result;
       },
@@ -613,8 +644,9 @@ export function fileTools(): ToolDefinition[] {
           return managedFileEdit(args, ctx, planFilePatch, args.oldText ? 'context' : 'create');
         }
         const abs = ctx.container.policy.path.resolveSafe(String(args.path), ctx.projectRoot);
-        const before = existsSync(abs) ? readFileSync(abs, 'utf8') : '';
-        const plan = planFilePatch(before, args);
+        const bytes = existsSync(abs) ? readFileSync(abs) : undefined;
+        if (args.oldText && bytes && !isUtf8(bytes)) return nonUtf8Edit();
+        const plan = planFilePatch(bytes?.toString('utf8') ?? '', args);
         if (plan.after !== undefined) {
           mkdirSync(dirname(abs), { recursive: true });
           writeFileSync(abs, plan.after, 'utf8');

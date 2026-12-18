@@ -3,46 +3,42 @@
 **Audience:** Users, operators, and contributors.
 
 FolderForge supports Node.js 22 and 24. The required repository matrix covers the
-current GitHub-hosted Ubuntu, macOS, and Windows runners.
+Linux x64 self-hosted runners. Windows CI is paused and no macOS job is scheduled.
 
 ## Required matrix
 
 | Operating system | Node 22 | Node 24 |
 | --- | --- | --- |
 | Ubuntu latest | Required | Required |
-| macOS latest | Optional manual diagnostic | Required |
-| Windows latest | Required | Required |
+| Windows latest | NOT_RUN (paused) | NOT_RUN (paused) |
 
 A green job proves only the steps that ran. NOT_RUN is not a pass. Docker
 success is not Podman evidence, and a Windows success is not Ubuntu or macOS
 evidence.
 
-Ubuntu and macOS jobs install dependencies with lifecycle scripts disabled and
+Linux jobs install dependencies with lifecycle scripts disabled and
 run typecheck, lint, architecture and documentation checks, the full unit and
 integration suite, production build, packed-tarball CLI smoke, stdio MCP smoke,
 and authenticated HTTP MCP smoke. Ubuntu/Node 22 additionally runs coverage,
 property/fuzz, real Docker isolation, the containerized child-MCP boundary,
 heartbeat stress, MCP Inspector, and the Ubuntu-only evidence gates named in
-the workflow. Mandatory macOS/Node 24 retains heartbeat stress, directory fsync
-feasibility, child-MCP and pinned third-party compatibility, audit concurrency,
-evidence migration and onboarding checks formerly selected only on macOS/Node 22.
-The optional manual Node 22 lane runs these same checks without suppressing errors.
+the workflow on the dedicated Linux host.
 See the [CI acceptance policy](ci-policy.md) for exact gate names and invocation.
-A separate mandatory native Golden A job runs the exact package-local Chromium
-and authenticated SDK repair fixture on a fresh Windows Node 22 runner, independent
-from the Ubuntu strict pixel gate and five default compatibility jobs. This separate browser fixture does not establish
-full Windows, macOS or Linux native browser conformance beyond its exact assertions.
+The Windows native Golden A fixture is not scheduled during this pause. The
+Linux strict pixel gate remains required.
 
-Windows jobs install dependencies the same way and run typecheck, lint,
+When Windows CI is restored, its retained compatibility steps install dependencies the same way and run typecheck, lint,
 architecture and documentation checks, routing-only sandbox selection tests,
 Fleet reconnect recovery, the focused Windows danger-mode regression (including
 conservative tunnel exposure scanner tests), and the production build. Windows/Node 22 also runs the pinned third-party child-MCP
-probe and retains its artifact. Windows danger-mode regression is not the full unit and integration suite.
+probe and retains its artifact. The current host preflight and local retention helper target Linux;
+a reviewed platform equivalent is needed before any Windows restoration.
+Windows danger-mode regression is not the full unit and integration suite.
 The package, stdio, and authenticated HTTP smokes are not Windows evidence.
 In particular, heartbeat stress and MCP Inspector do not run on Windows.
 No Windows gate was removed to make this contract true.
 
-The table below is the Windows run/NOT_RUN contract for every named workflow
+The table below records Windows step selection **if Windows CI is restored** for every named workflow
 step except runner setup. `tests/unit/windows-ci-claims.test.ts` regenerates it
 from `.github/workflows/ci.yml` and fails if the document drifts or if a gate
 that already runs on Windows stops running.
@@ -50,6 +46,8 @@ that already runs on Windows stops running.
 <!-- windows-ci-contract:start -->
 | Step | Node 22 | Node 24 |
 | --- | --- | --- |
+| Validate reviewed branch and private runner before checkout | run | run |
+| Validate private evidence spool before setup | NOT_RUN | NOT_RUN |
 | Install dependencies without lifecycle downloads | run | run |
 | Typecheck | run | run |
 | Lint | run | run |
@@ -57,7 +55,6 @@ that already runs on Windows stops running.
 | Documentation and version checks | run | run |
 | Real container-runtime isolation (Docker, digest-pinned image) | NOT_RUN | NOT_RUN |
 | Sandbox smoke runtime selection (routing-only, not containment evidence) | run | run |
-| macOS operator-state directory fsync feasibility (not power-loss evidence) | NOT_RUN | NOT_RUN |
 | Fleet reconnect recovery (orphan reaping, lease fencing) | run | run |
 | Audit durability failure injection | NOT_RUN | NOT_RUN |
 | Preserve audit durability evidence | NOT_RUN | NOT_RUN |
@@ -92,7 +89,7 @@ that already runs on Windows stops running.
 | Full dependency audit | NOT_RUN | NOT_RUN |
 <!-- windows-ci-contract:end -->
 
-Every Node 22 operating-system job, including Windows, installs and exercises
+Linux Node 22, and Windows Node 22 once restored, install and exercise
 the exact-version/integrity-pinned third-party child MCP matrix and retains its
 JSON report. That probe audits its own temporary production dependency graph.
 FolderForge's own dependency audits run once on Ubuntu/Node 22.

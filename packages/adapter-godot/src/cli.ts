@@ -1,5 +1,5 @@
 import { execa } from 'execa';
-import { listSceneConnections } from './scene-connections.js';
+import { listSceneConnections, listSceneTags } from './scene-connections.js';
 import {
   existsSync,
   readFileSync,
@@ -122,18 +122,13 @@ export class GodotCli {
         timeout: timeoutMs,
         reject: false,
       });
-      if (sub.exitCode !== 0) {
-        // Some Godot builds print the version and exit non-zero in headless
-        // mode; trust stdout if it looks like a version string.
-        const v = parseVersion(sub.stdout) ?? parseVersion(sub.stderr);
-        if (v) return { ok: true, data: { available: true, version: v, path: bin } };
-        return {
-          ok: true,
-          data: { available: false, path: bin },
-        };
+      // Some builds report their version and exit non-zero. A partial line
+      // from an interrupted probe is never evidence of a completed launch.
+      if (sub.exitCode !== undefined && !sub.timedOut && !sub.isCanceled && !sub.isMaxBuffer) {
+        const version = parseVersion(sub.stdout) ?? parseVersion(sub.stderr);
+        if (version) return { ok: true, data: { available: true, version, path: bin } };
       }
-      const version = parseVersion(sub.stdout) ?? (sub.stdout.trim() || undefined);
-      return { ok: true, data: { available: true, ...(version ? { version } : {}), path: bin } };
+      return { ok: true, data: { available: false, path: bin } };
     } catch {
       // ENOENT / spawn failure -> not available, but this is a normal state.
       return { ok: true, data: { available: false, path: bin } };
@@ -162,15 +157,14 @@ export class GodotCli {
       };
     }
     const text = readFileSync(projectFile, 'utf8');
-    // A quoted display name can contain literal quotes and backslashes.
-    const encodedName = matchValue(text, /config\/name\s*=\s*"((?:\\[\s\S]|[^"\\])*)"/);
+    const { name, mainScene, configVersion } = projectFileMetadata(text);
     return {
       ok: true,
       data: {
         projectRoot: root,
-        name: encodedName?.replace(/\\(["\\])/g, '$1') ?? null,
-        configVersion: numberOrNull(matchValue(text, /config_version\s*=\s*(\d+)/)),
-        mainScene: matchValue(text, /run\/main_scene\s*=\s*"([^"]*)"/),
+        name,
+        configVersion,
+        mainScene,
         hasProjectFile: true,
       },
     };
@@ -197,27 +191,25 @@ export class GodotCli {
     if (!hasSceneDeclaration(text)) return { ok: false, error: 'Expected a leading [gd_scene] declaration.' };
 
     const resources: GodotSceneInfo['resources'] = [];
-    const extRe = /\[ext_resource\s+([^\]]*)\]/g;
-    for (let m = extRe.exec(text); m; m = extRe.exec(text)) {
-      const attrs = m[1] ?? '';
+    for (const tag of listSceneTags(text, 'ext_resource')) {
+      const fields = sceneFields(tag);
       resources.push({
-        type: matchValue(attrs, /type="([^"]*)"/),
-        path: matchValue(attrs, /path="([^"]*)"/),
-        id: extResourceId(attrs),
+        type: sceneDisplayValue(fields.get('type')),
+        path: sceneDisplayValue(fields.get('path')),
+        id: fields.get('id') ?? null,
       });
     }
 
     const nodes: GodotSceneNode[] = [];
-    const nodeRe = /\[node\s+([^\]]*)\]/g;
-    for (let m = nodeRe.exec(text); m; m = nodeRe.exec(text)) {
-      const attrs = m[1] ?? '';
-      const name = matchValue(attrs, /name="([^"]*)"/);
+    for (const tag of listSceneTags(text, 'node')) {
+      const fields = sceneFields(tag);
+      const name = sceneDisplayValue(fields.get('name'));
       if (name === null) continue;
       nodes.push({
         name,
-        type: matchValue(attrs, /type="([^"]*)"/),
-        parent: matchValue(attrs, /parent="([^"]*)"/),
-        instance: matchValue(attrs, /instance=ExtResource\(\s*"?([^")\s]+)"?\s*\)/),
+        type: sceneDisplayValue(fields.get('type')),
+        parent: sceneDisplayValue(fields.get('parent')),
+        instance: fields.get('instance') ?? null,
       });
     }
 
@@ -245,27 +237,7 @@ export class GodotCli {
       return { ok: false, error: 'No project.godot found in the project root.' };
     }
     const raw = readFileSync(projectFile, 'utf8');
-    const sections: string[] = [];
-    // A header can carry a comment, but header-like lines inside Variant values are data.
-    let quoted = false;
-    let depth = 0;
-    for (const line of raw.split(/\r?\n/)) {
-      const header = !quoted && depth === 0 && /^[ \t]*\[([^\]\r\n]+)\][ \t]*(?:;.*)?$/.exec(line);
-      if (header && header[1]) {
-        sections.push(header[1]);
-        continue;
-      }
-      for (let i = 0; i < line.length; i++) {
-        const c = line.charAt(i);
-        if (quoted && c === '\\') i++; // An escaped quote does not end the string.
-        else if (c === '"') quoted = !quoted;
-        else if (!quoted) {
-          if (c === ';') break;
-          if ('[{('.includes(c)) depth++;
-          else if (']})'.includes(c) && depth > 0) depth--;
-        }
-      }
-    }
+    const { sections } = projectFileMetadata(raw);
     return { ok: true, data: { raw, sections } };
   }
 
@@ -506,14 +478,14 @@ export class GodotCli {
     if (!loaded.ok) return { ok: false, error: loaded.error };
     let text = loaded.text;
     // Reuse an existing ext_resource for this script, else create one.
-    let id: string | null = matchValue(
-      text,
-      new RegExp(`\\[ext_resource[^\\]]*path="${escapeRe(scriptResPath)}"[^\\]]*id="?([^"\\s\\]]+)"?`)
-    );
+    let id = existingSceneResource(text, scriptResPath, 'Script');
+    if (id === false) return { ok: false, error: 'Existing resource type is incompatible with Script.' };
     if (id === null) {
       id = `${nextExtId(text)}_${randomTag()}`;
-      const extLine = `[ext_resource type="Script" path="${scriptResPath}" id="${id}"]\n`;
-      text = insertExtResource(text, extLine);
+      const extLine = `[ext_resource type="Script" path="${scriptResPath}" id="${id}"]`;
+      const inserted = insertExtResource(text, extLine);
+      if (!inserted) return { ok: false, error: 'Expected a leading [gd_scene] declaration on its own line.' };
+      text = inserted;
     }
     const updated = upsertNodeProperty(text, name, 'script', `ExtResource("${id}")`);
     if (updated === null) return { ok: false, error: `Node "${name}" not found in ${scenePath}.` };
@@ -633,19 +605,22 @@ export class GodotCli {
     if (existed && !opts.overwrite) {
       return { ok: false, error: `A project.godot already exists at ${targetDir} (pass overwrite=true).` };
     }
+    let mainLine = '';
+    if (opts.mainScene) {
+      const scene = mainSceneSetting(opts.mainScene);
+      if (!scene.ok) return scene;
+      mainLine = `run/main_scene="${scene.resPath}"\n`;
+    }
     mkdirSync(root, { recursive: true });
     const features = opts.features ?? '4.4';
-    const mainLine = opts.mainScene
-      ? `run/main_scene="${opts.mainScene.startsWith('res://') ? opts.mainScene : `res://${opts.mainScene.replace(/^\.?\//, '')}`}"\n`
-      : '';
     const body =
       `; Engine configuration file.\n` +
       `; Generated by FolderForge.\n\n` +
       `config_version=5\n\n` +
       `[application]\n\n` +
-      `config/name="${name}"\n` +
+      `config/name=${projectString(name)}\n` +
       mainLine +
-      `config/features=PackedStringArray("${features}")\n`;
+      `config/features=PackedStringArray(${projectString(features)})\n`;
     writeFileSync(projectFile, body, 'utf8');
     return { ok: true, data: { projectRoot: root, projectFile, created: !existed } };
   }
@@ -837,7 +812,11 @@ export class GodotCli {
     const fileResult = this.safeResolve(projectRoot, 'export_presets.cfg');
     if (!fileResult.ok) return { ok: false, error: fileResult.error };
     const file = fileResult.path;
-    const literal = looksLikeLiteral(value) ? value : JSON.stringify(value);
+    // Preset identifiers and paths are strings, even when a label such as
+    // Linux(Release) or 0012 resembles a Variant. Preserve prequoted input.
+    const textField = /^preset\.\d+$/.test(section) && ['name', 'platform', 'export_path'].includes(key);
+    const raw = textField ? /^"(?:[^"\\\r\n]|\\.)*"$/.test(value.trim()) : looksLikeLiteral(value);
+    const literal = raw ? value : JSON.stringify(value);
     const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
     writeFileSync(file, upsertIniKey(text, section, key, literal), 'utf8');
     return { ok: true, data: { section, key } };
@@ -862,9 +841,33 @@ export class GodotCli {
 
   /** Convenience: set `application/run/main_scene` in project.godot. */
   setMainScene(projectRoot: string, scenePath: string): GodotCliResult<{ mainScene: string }> {
-    const resPath = scenePath.startsWith('res://') ? scenePath : `res://${scenePath.replace(/^\.?\//, '')}`;
-    const res = this.modifyProjectSettings(projectRoot, 'application', 'run/main_scene', `"${resPath}"`);
-    if (!res.ok) return { ok: false, error: res.error ?? 'Failed to set main scene' };
+    const resolved = this.safeResolve(projectRoot, 'project.godot');
+    if (!resolved.ok) return { ok: false, error: resolved.error };
+    if (!existsSync(resolved.path)) return { ok: false, error: 'No project.godot found in the project root.' };
+    const scene = mainSceneSetting(scenePath);
+    if (!scene.ok) return scene;
+    const { resPath } = scene;
+    const raw = readFileSync(resolved.path, 'utf8');
+    const { mainSceneRange, applicationHeaderEnd } = projectFileMetadata(raw);
+    let updated: string;
+    if (mainSceneRange === 'unsupported') {
+      return { ok: false, error: 'The effective main scene is not a supported string; project.godot was not changed.' };
+    }
+    if (mainSceneRange) {
+      // Replace only the winning string, preserving comments, indentation and shadowed settings.
+      const [start, end] = mainSceneRange;
+      updated = raw.slice(0, start) + resPath + raw.slice(end);
+    } else {
+      const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+      const line = `run/main_scene="${resPath}"`;
+      updated = applicationHeaderEnd === null
+        ? `${raw}${eol}[application]${eol}${line}${eol}`
+        : raw.slice(0, applicationHeaderEnd) + eol + line + raw.slice(applicationHeaderEnd);
+    }
+    if (projectFileMetadata(updated).mainScene !== resPath) {
+      return { ok: false, error: 'Could not locate a complete main scene setting; project.godot was not changed.' };
+    }
+    writeFileSync(resolved.path, updated, 'utf8');
     return { ok: true, data: { mainScene: resPath } };
   }
 
@@ -885,14 +888,14 @@ export class GodotCli {
     const loaded = this.loadScene(projectRoot, scenePath);
     if (!loaded.ok) return { ok: false, error: loaded.error };
     let text = loaded.text;
-    let id: string | null = matchValue(
-      text,
-      new RegExp(`\\[ext_resource[^\\]]*path="${escapeRe(texturePath)}"[^\\]]*id="?([^"\\s\\]]+)"?`)
-    );
+    let id = existingSceneResource(text, texturePath, 'Texture2D');
+    if (id === false) return { ok: false, error: 'Existing resource type is incompatible with Texture2D.' };
     if (id === null) {
       id = `${nextExtId(text)}_${randomTag()}`;
-      const extLine = `[ext_resource type="Texture2D" path="${texturePath}" id="${id}"]\n`;
-      text = insertExtResource(text, extLine);
+      const extLine = `[ext_resource type="Texture2D" path="${texturePath}" id="${id}"]`;
+      const inserted = insertExtResource(text, extLine);
+      if (!inserted) return { ok: false, error: 'Expected a leading [gd_scene] declaration on its own line.' };
+      text = inserted;
     }
     const updated = upsertNodeProperty(text, nodeName, property, `ExtResource("${id}")`);
     if (updated === null) return { ok: false, error: `Node "${nodeName}" not found in ${scenePath}.` };
@@ -1095,10 +1098,98 @@ export class GodotCli {
   }
 }
 
+// These fields are string data, not preformatted Variant literals.
+function projectString(value: string): string {
+  return `"${value.replace(/["\\]/g, '\\$&')}"`;
+}
+
+function mainSceneSetting(scenePath: string): { ok: true; resPath: string } | { ok: false; error: string } {
+  const path = scenePath.replaceAll('\\', '/');
+  if (!path || /["\r\n]/.test(path) || path.includes('\0')) {
+    return { ok: false, error: 'Expected a single scene path without quotes or line breaks.' };
+  }
+  const resPath = path.startsWith('res://') ? path : `res://${path.replace(/^\.?\//, '')}`;
+  return { ok: true, resPath };
+}
+
 function parseVersion(s: string | undefined): string | undefined {
-  if (!s) return undefined;
-  const m = s.match(/\b(\d+\.\d+(?:\.\d+)?[^\s]*)\b/);
-  return m ? m[1] : undefined;
+  // Match a complete version line or engine banner, not a version mentioned
+  // inside launcher diagnostics (e.g. "requires Godot 4.7.2").
+  return s?.match(/^[ \t]*(?:Godot(?: Engine)?[ \t]+v?)?(\d+\.\d+(?:[.+_~-][a-z0-9]+)*)(?:[ \t]+-[ \t]+https:\/\/godotengine\.org\/?)?[ \t]*$/im)?.[1];
+}
+
+/** Read the format version, sections and application metadata without opening a scene. */
+function projectFileMetadata(raw: string): Pick<GodotProjectInfo, 'configVersion' | 'name' | 'mainScene'> & {
+  sections: string[];
+  mainSceneRange: [number, number] | 'unsupported' | null;
+  applicationHeaderEnd: number | null;
+} {
+  // Ignore only a file-leading BOM for metadata; callers still receive the original raw text.
+  const text = raw.replace(/^\uFEFF/, '');
+  const rawOffset = raw.length - text.length;
+  const sections: string[] = [];
+  let mainSceneRange: [number, number] | 'unsupported' | null = null;
+  let applicationHeaderEnd: number | null = null;
+  let name: string | null = null;
+  let mainScene: string | null = null;
+  let configVersion: number | null = null;
+  let awaitingValue = false;
+  let quoted = false;
+  let depth = 0;
+  // Only a root declaration describes the format. A comment may separate the key and value.
+  const versionSetting = /[ \t]*(?:config_version|"config_version")[ \t]*=(?:[ \t\r\n]|;[^\r\n]*[\r\n])*(\d+)[ \t]*(?:;[^\r\n]*)?(?=[\r\n]|$)/y;
+  // Godot accepts quoted keys and comments between '=' and a string Variant.
+  const settingKey = /[ \t]*("?)([a-z_/]+)\1\s*=/y;
+  const stringValue = /(?:[ \t\r\n]|;[^\r\n]*[\r\n])*&?"((?:\\[\s\S]|[^"\\])*)"[ \t]*(?:;[^\r\n]*)?(?=[\r\n]|$)/dy;
+  for (const { 0: line, index } of text.matchAll(/[^\r\n]+/g)) {
+    // After a bare '=' the next token is a Variant value (even if it looks like a header).
+    if (awaitingValue && /^[ \t]*(?:;.*)?$/.test(line)) continue;
+    const settingStart = !quoted && depth === 0 && !awaitingValue;
+    awaitingValue = false;
+    const header = settingStart && /^[ \t]*\[([^\]\r\n]+)\][ \t]*(?:;.*)?$/.exec(line);
+    if (header && header[1]) {
+      sections.push(header[1]);
+      if (header[1].trim() === 'application') applicationHeaderEnd = rawOffset + index + line.length;
+      continue;
+    }
+    if (settingStart) {
+      const section = sections.at(-1)?.trim() ?? '';
+      if (sections.length === 0 && configVersion === null) {
+        versionSetting.lastIndex = index;
+        const version = versionSetting.exec(text);
+        if (version) configVersion = numberOrNull(version[1]!);
+      }
+      settingKey.lastIndex = index;
+      const setting = settingKey.exec(text);
+      if (setting) {
+        // Root, [application] and nested sections can assign the same setting.
+        const key = section ? section + '/' + setting[2] : setting[2];
+        stringValue.lastIndex = settingKey.lastIndex;
+        if (key === 'application/config/name') {
+          name = stringValue.exec(text)?.[1]?.replace(/\\(["\\])/g, '$1') ?? null;
+        }
+        if (key === 'application/run/main_scene') {
+          const value = stringValue.exec(text);
+          mainScene = value?.[1] ?? null;
+          // Retain raw string offsets for the setter. A non-string override is not an absent key.
+          const span = value?.indices?.[1];
+          mainSceneRange = span ? [rawOffset + span[0], rawOffset + span[1]] : 'unsupported';
+        }
+      }
+    }
+    for (let i = 0; i < line.length; i++) {
+      const c = line.charAt(i);
+      if (quoted && c === '\\') i++; // An escaped quote does not end the string.
+      else if (c === '"') quoted = !quoted;
+      else if (!quoted) {
+        if (c === ';') break;
+        if (c === '=' && settingStart && depth === 0 && /^[ \t]*(?:;.*)?$/.test(line.slice(i + 1))) awaitingValue = true;
+        if ('[{('.includes(c)) depth++;
+        else if (']})'.includes(c) && depth > 0) depth--;
+      }
+    }
+  }
+  return { sections, mainScene, name, configVersion, mainSceneRange, applicationHeaderEnd };
 }
 
 /** Recognize the complete first tag, not engine-level validity of all scene fields or nodes. */
@@ -1119,22 +1210,47 @@ function hasSceneDeclaration(text: string): boolean {
   return false;
 }
 
-/** Read only the ID field inside the already-extracted ext_resource header. */
-function extResourceId(attrs: string): string | null {
-  // Godot tokenizes the field name, '=' and value independently. Quoted strings
-  // and semicolon comments must be consumed whole, even without separating spaces.
-  // Keep the original numeric spelling so it agrees with the node's ExtResource reference.
-  const tokens = attrs.matchAll(/;[^\n]*|"(?:\\[\s\S]|[^"\\])*(?:"|$)|[A-Za-z_]\w*|((?:[+-]?\d+(?:\.\d*)?|-\.\d+)(?:[eE][+-]?\d+)?)|[^\s]/g);
-  let state: 'field' | 'equals' | 'value' = 'field';
-  for (const [token, number] of tokens) {
-    if (token.startsWith(';')) continue;
-    if (state === 'value') {
-      return number ?? matchValue(token, /^"((?:\\[\s\S]|[^"\\])+)"$/);
+/** Decode scalar Unicode escapes in read-only scene labels, not IDs or filesystem lookups. */
+function sceneDisplayValue(raw: string | undefined): string | null {
+  return raw?.replace(/\\\\|\\u[\da-fA-F]{4}|\\U[\da-fA-F]{6}/g, escape => {
+    if (escape === '\\\\') return '\\'; // A literal backslash must not start a second escape.
+    const point = Number.parseInt(escape.slice(2), 16);
+    return point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) ? escape : String.fromCodePoint(point);
+  }) ?? null;
+}
+
+/** Read top-level scene attributes only. Whitespace and comments can separate any two tokens. */
+function sceneFields(tag: string): Map<string, string> {
+  // Keep quoted text intact and numeric ID spelling unchanged for legacy ExtResource references.
+  const tokens = tag.slice(1, -1).matchAll(/;[^\r\n]*|"((?:\\[\s\S]|[^"\\])*)"|[A-Za-z_]\w*|((?:[+-]?\d+(?:\.\d*)?|-\.\d+)(?:[eE][+-]?\d+)?)|[^\s]/g);
+  const fields = new Map<string, string>();
+  const next = () => {
+    let item = tokens.next();
+    while (!item.done && item.value[0].startsWith(';')) item = tokens.next();
+    return item.value;
+  };
+  let depth = 0;
+  let key = '';
+  for (let entry = next(); entry; entry = next()) {
+    const token = entry[0];
+    if ('[{('.includes(token)) depth++;
+    else if (']})'.includes(token)) depth--;
+    else if (depth === 0 && token === '=') {
+      const value = next();
+      if (!value) break;
+      if ('[{('.includes(value[0])) depth++;
+      else if (key === 'instance' && value[0] === 'ExtResource' && next()?.[0] === '(') {
+        const ref = next();
+        const id = ref?.[1] ?? ref?.[2];
+        if (id && next()?.[0] === ')') fields.set(key, id);
+      } else if (key === 'id') {
+        const id = value[1] ?? value[2];
+        if (id) fields.set(key, id);
+      } else if (key !== 'instance' && value[1] !== undefined) fields.set(key, value[1]);
     }
-    if (state === 'equals' && token === '=') state = 'value';
-    else state = token === 'id' ? 'equals' : 'field';
+    key = token;
   }
-  return null;
+  return fields;
 }
 
 function matchValue(text: string, re: RegExp): string | null {
@@ -1168,6 +1284,28 @@ function randomTag(): string {
   return Math.random().toString(36).slice(2, 8);
 }
 
+/**
+ * Match the same raw path the caller supplied. Preserve subtype aliases and
+ * only reject explicit conflicts between the supported script/texture kinds.
+ * null means absent; false means there is a conflict and no reusable ID.
+ */
+function existingSceneResource(text: string, path: string, kind: 'Script' | 'Texture2D'): string | null | false {
+  const opposite = kind === 'Script' ? ['Texture', 'Texture2D', 'GradientTexture1D'] : ['Script', 'GDScript'];
+  let alternate: string | undefined;
+  let conflict = false;
+  for (const tag of listSceneTags(text, 'ext_resource')) {
+    const fields = sceneFields(tag);
+    if (fields.get('path') !== path) continue;
+    const id = fields.get('id');
+    if (!id) continue;
+    const declared = fields.get('type') ?? '';
+    if (declared === kind) return id;
+    if (opposite.includes(declared)) conflict = true;
+    else alternate ??= id;
+  }
+  return alternate ?? (conflict ? false : null);
+}
+
 /** Next free ext_resource integer id (max existing leading int + 1). */
 function nextExtId(text: string): number {
   let max = 0;
@@ -1179,20 +1317,19 @@ function nextExtId(text: string): number {
   return max + 1;
 }
 
-/** Insert an ext_resource line after the gd_scene header (or other ext lines). */
-function insertExtResource(text: string, line: string): string {
-  const lastExt = [...text.matchAll(/\[ext_resource[^\]]*\]\n/g)].pop();
-  if (lastExt && lastExt.index !== undefined) {
-    const at = lastExt.index + lastExt[0].length;
-    return `${text.slice(0, at)}${line}${text.slice(at)}`;
-  }
-  // No ext_resources yet: place right after the gd_scene header line.
-  const header = text.match(/\[gd_scene[^\]]*\]\n/);
-  if (header && header.index !== undefined) {
-    const at = header.index + header[0].length;
-    return `${text.slice(0, at)}\n${line}${text.slice(at)}`;
-  }
-  return `${line}${text}`;
+/** Insert only in the leading resource block, preserving its line endings. */
+function insertExtResource(text: string, line: string): string | null {
+  if (!hasSceneDeclaration(text)) return null;
+  const header = /^[ \t\uFEFF]*\[gd_scene\b[^\]]*\][ \t]*(?:;[^\r\n]*)?(\r?\n)/m.exec(text);
+  if (!header) return null;
+  let at = header.index + header[0].length;
+  const eol = header[1];
+  // Stop at the first non-resource block, ignoring blank and comment lines.
+  const resource = /(?:[ \t]*(?:;[^\r\n]*)?\r?\n)*[ \t]*\[ext_resource\b[^\r\n]*\][ \t]*(?:;[^\r\n]*)?\r?\n/y;
+  resource.lastIndex = at;
+  while (resource.test(text)) at = resource.lastIndex;
+  const gap = at === header.index + header[0].length ? eol : '';
+  return text.slice(0, at) + gap + line + eol + text.slice(at);
 }
 
 /** Keep the gd_scene `load_steps` in sync with the ext_resource count. */
@@ -1224,12 +1361,13 @@ function upsertNodeProperty(
   const nextHeader = rest.search(/\n\[/);
   const blockEnd = nextHeader === -1 ? text.length : blockStart + nextHeader;
   const block = text.slice(blockStart, blockEnd);
-  const propRe = new RegExp(`(^|\\n)${escapeRe(property)}\\s*=\\s*[^\\n]*`);
+  const propRe = new RegExp(`(^|\\n)${escapeRe(property)}\\s*=\\s*[^\\r\\n]*`);
   let newBlock: string;
   if (propRe.test(block)) {
     newBlock = block.replace(propRe, `$1${property} = ${value}`);
   } else {
-    newBlock = `\n${property} = ${value}${block.startsWith('\n') ? '' : '\n'}${block}`;
+    const eol = rest.match(/\r?\n/)?.[0] ?? text.match(/\r?\n/)?.[0] ?? '\n';
+    newBlock = eol + property + ' = ' + value + block;
   }
   return text.slice(0, blockStart) + newBlock + text.slice(blockEnd);
 }

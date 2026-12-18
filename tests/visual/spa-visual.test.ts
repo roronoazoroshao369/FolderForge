@@ -13,23 +13,22 @@
  * locally installed Chromium/fonts to Linux CI golden images.
  * FF_VISUAL_REQUIRE_BROWSER=1 fails closed when the pinned browser is missing.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { once } from 'node:events';
-import type { AddressInfo } from 'node:net';
+import { createServer, type AddressInfo, type Server as NetServer } from 'node:net';
 import type { Server } from 'node:http';
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium, type Browser, type BrowserContext } from 'playwright-core';
+import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { execFileSync } from 'node:child_process';
 
 import { defaultConfig } from '../../src/runtime/config.js';
@@ -37,8 +36,10 @@ import { Container } from '../../src/runtime/container.js';
 import { startDashboard } from '../../src/dashboard/server.js';
 import { buildRegistry } from '../../src/tools/index.js';
 import { FleetManager } from '../../src/provisioner/fleet-manager.js';
-import { stoppedFleetPorts } from '../fixtures/fleet-ports.js';
+import { stoppedFleetPorts, withLoopbackListener } from '../fixtures/fleet-ports.js';
+import { resolveChromiumExecutable } from './lib/chromium-executable.js';
 import { diffPngs, MAX_DIFF_RATIO } from './lib/pixel-diff.js';
+import { reportSnapshotFailure } from './lib/sidebar-diagnostics.js';
 
 const UPDATE = process.env.FF_VISUAL_UPDATE === '1';
 const SNAPSHOTS = process.env.FF_VISUAL_SNAPSHOTS === '1' || UPDATE;
@@ -60,44 +61,14 @@ const ROUTES: ReadonlyArray<{ name: string; path: string }> = [
 /** Responsive spot-checks (the two screens audited at 390px in #17). */
 const MOBILE_ROUTES: ReadonlySet<string> = new Set(['overview', 'fleet']);
 
-/** playwright-core's registry resolves the cached chromium build offline;
- * fall back to the newest cached chromium-* (e.g. when the packaged
- * playwright version and the cached revision drift apart).
- *
- * tests/setup.ts sandboxes $HOME to a temp dir (probe evidence 2026-09-09),
- * so playwright-core's default cache (~/.cache/ms-playwright) points into
- * the void inside vitest. Pin the REAL user cache — resolved from the OS
- * password entry via userInfo(), not $HOME — before any registry call. */
-function resolveChromiumExecutable(): string | undefined {
-  process.env.PLAYWRIGHT_BROWSERS_PATH ??= join(userInfo().homedir, '.cache', 'ms-playwright');
-  const cache = process.env.PLAYWRIGHT_BROWSERS_PATH;
-  try {
-    const p = chromium.executablePath();
-    if (existsSync(p)) return p;
-  } catch {
-    // Registry lookup failed — scan the cache directly.
-  }
-  if (!existsSync(cache)) return undefined;
-  const builds = readdirSync(cache)
-    .filter((d) => /^chromium(?:_headless_shell)?-\d+$/.test(d))
-    .sort((a, b) => Number(b.match(/\d+$/)![0]) - Number(a.match(/\d+$/)![0]));
-  for (const build of builds) {
-    for (const rel of [
-      'chrome-linux/chrome',
-      'chrome-linux64/chrome',
-      'chrome-linux/headless_shell',
-      'chrome-linux64/headless_shell',
-    ]) {
-      const p = join(cache, build, rel);
-      if (existsSync(p)) return p;
-    }
-  }
-  return undefined;
-}
-
-const CHROMIUM = resolveChromiumExecutable();
-if ((process.env.FF_VISUAL_REQUIRE_BROWSER === '1' || SNAPSHOTS) && !CHROMIUM) {
-  throw new Error('VISUAL_BROWSER_REQUIRED: Chromium unavailable. A visual release test must not skip.');
+// The test setup isolates HOME. Playwright reads its cache path on import,
+// so keep an explicit CI path or recover the local cache before loading it.
+const cache = process.env.PLAYWRIGHT_BROWSERS_PATH ??= join(userInfo().homedir, '.cache', 'ms-playwright');
+const { chromium } = await import('playwright-core');
+const requirePinned = process.env.FF_VISUAL_REQUIRE_BROWSER === '1' || SNAPSHOTS;
+const CHROMIUM = resolveChromiumExecutable(cache, () => chromium.executablePath(), requirePinned);
+if (requirePinned && !CHROMIUM) {
+  throw new Error('VISUAL_BROWSER_REQUIRED: Pinned Chromium unavailable. A visual release test must not skip.');
 }
 
 interface VisualHarness {
@@ -127,11 +98,24 @@ async function startHarness(withGit = false, auth: { token?: string; requireAuth
   return { root, server, container, baseUrl: `http://127.0.0.1:${address.port}` };
 }
 
+// Earlier screens make audited reads; the empty Audit golden must not depend on their order or poll timing.
+async function startAuditHarness(): Promise<VisualHarness> {
+  const local = await startHarness();
+  onTestFinished(async () => {
+    local.server.closeAllConnections();
+    await new Promise<void>(resolve => local.server.close(() => resolve()));
+    rmSync(local.root, { recursive: true, force: true });
+  });
+  expect(local.container.audit.recent(1)).toEqual([]);
+  return local;
+}
+
 /** Navigate, stabilize, and capture a full-page screenshot. Security
  * amendment: any request off 127.0.0.1 is aborted AND fails the test — the
  * SPA must be fully self-contained (bundled icons, system fonts). */
-async function shoot(context: BrowserContext, url: string): Promise<Buffer> {
+async function checkSnapshot(context: BrowserContext, url: string, name: string, viewport: 'desktop' | 'mobile'): Promise<void> {
   const page = await context.newPage();
+  let comparisonFailed = false;
   const external: string[] = [];
   await page.route('**/*', (route) => {
     const u = new URL(route.request().url());
@@ -166,10 +150,26 @@ async function shoot(context: BrowserContext, url: string): Promise<Buffer> {
         element => { (element as HTMLButtonElement).disabled = true; },
       );
     }
-    return await page.screenshot({ fullPage: true });
+    const shot = await page.screenshot({ fullPage: true });
+    try {
+      compare(name, viewport, shot);
+    } catch (error) {
+      comparisonFailed = true;
+      await reportSnapshotFailure(page, error);
+    }
   } finally {
-    await page.close();
+    // Cleanup must not mask the original comparison failure.
+    if (comparisonFailed) await page.close().catch(() => undefined);
+    else await page.close();
   }
+}
+
+let localFailureDir: string | undefined;
+function failurePath(name: string, viewportLabel: string, kind: 'actual' | 'diff'): string {
+  const directory = process.env.FF_VISUAL_FAILURE_DIR ??
+    (localFailureDir ??= mkdtempSync(join(tmpdir(), 'ff-visual-evidence-')));
+  mkdirSync(directory, { recursive: true });
+  return join(directory, `ff-visual-${name}.${viewportLabel}.${kind}.png`);
 }
 
 function compare(name: string, viewportLabel: string, actual: Buffer): void {
@@ -188,21 +188,22 @@ function compare(name: string, viewportLabel: string, actual: Buffer): void {
   const result = diffPngs(readFileSync(baselinePath), actual);
   const pct = (result.ratio * 100).toFixed(3);
   if (!result.sameDimensions) {
-    writeFileSync(`/tmp/ff-visual-${name}.${viewportLabel}.actual.png`, actual);
+    const actualPath = failurePath(name, viewportLabel, 'actual');
+    writeFileSync(actualPath, actual);
     throw new Error(
       `Dimension mismatch for ${name}.${viewportLabel}: baseline is ${result.width}x${result.height} ` +
-        `(actual written to /tmp/ff-visual-${name}.${viewportLabel}.actual.png)`,
+        `(actual written to ${actualPath})`,
     );
   }
   if (result.ratio > MAX_DIFF_RATIO) {
-    writeFileSync(`/tmp/ff-visual-${name}.${viewportLabel}.actual.png`, actual);
-    if (result.diffPng) {
-      writeFileSync(`/tmp/ff-visual-${name}.${viewportLabel}.diff.png`, result.diffPng);
-    }
+    const actualPath = failurePath(name, viewportLabel, 'actual');
+    writeFileSync(actualPath, actual);
+    const diffPath = result.diffPng ? failurePath(name, viewportLabel, 'diff') : null;
+    if (diffPath && result.diffPng) writeFileSync(diffPath, result.diffPng);
     throw new Error(
       `Visual regression on ${name}.${viewportLabel}: ${result.diffPixels}/${result.totalPixels} px ` +
         `(${pct}%) exceeds ${MAX_DIFF_RATIO * 100}% — artifacts: ` +
-        `/tmp/ff-visual-${name}.${viewportLabel}.{actual,diff}.png`,
+        `${actualPath}${diffPath ? ` and ${diffPath}` : ''}`,
     );
   }
   console.log(`[visual] ${name}.${viewportLabel}: ${result.diffPixels}/${result.totalPixels} px (${pct}%)`);
@@ -239,15 +240,63 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
 
   for (const route of ROUTES) {
     (SNAPSHOTS ? it : it.skip)(`matches the baseline for ${route.name} (desktop)`, { timeout: 30_000 }, async () => {
-      const shot = await shoot(desktop, `${harness.baseUrl}/app${route.path}`);
-      compare(route.name, 'desktop', shot);
+      const target = route.name === 'audit' ? await startAuditHarness() : harness;
+      await checkSnapshot(desktop, `${target.baseUrl}/app${route.path}`, route.name, 'desktop');
     });
     if (MOBILE_ROUTES.has(route.name)) {
       (SNAPSHOTS ? it : it.skip)(`matches the baseline for ${route.name} (mobile)`, { timeout: 30_000 }, async () => {
-        const shot = await shoot(mobile, `${harness.baseUrl}/app${route.path}`);
-        compare(route.name, 'mobile', shot);
+        await checkSnapshot(mobile, `${harness.baseUrl}/app${route.path}`, route.name, 'mobile');
       });
     }
+  }
+
+  it('renders real Audit receipts newest first after a governed read', { timeout: 30_000 }, async () => {
+    const local = await startAuditHarness();
+    const page = await desktop.newPage();
+    let offOrigin = 0;
+    try {
+      await page.route('**/*', route => {
+        if (new URL(route.request().url()).origin === local.baseUrl) return route.continue();
+        offOrigin++;
+        return route.abort();
+      });
+      await page.goto(local.baseUrl + '/app/audit', { waitUntil: 'networkidle' });
+      await page.getByText('0 events', { exact: true }).waitFor({ state: 'visible' });
+      const rows = page.locator('tbody tr');
+      expect(await rows.count()).toBe(0);
+
+      expect((await fetch(local.baseUrl + '/tunnels')).status).toBe(200);
+      const events = local.container.audit.recent(50);
+      expect(events).toMatchObject([
+        { type: 'tool_result', tool: 'tunnel_list', summary: 'ok' },
+        { type: 'tool_call', tool: 'tunnel_list', summary: 'tunnel_list' },
+      ]);
+      const [response] = await Promise.all([
+        page.waitForResponse(local.baseUrl + '/audit?limit=50'),
+        page.reload({ waitUntil: 'networkidle' }),
+      ]);
+      expect(response.status()).toBe(200);
+      expect(await response.json()).toMatchObject({
+        entries: events.map(({ ts, type, summary }) => ({ ts, type, summary })),
+      });
+      await page.getByText('2 events', { exact: true }).waitFor({ state: 'visible' });
+      expect(await rows.count()).toBe(2);
+      for (const [index, event] of events.entries()) {
+        expect(new Date(event.ts).toISOString()).toBe(event.ts);
+        const cells = await rows.nth(index).locator('td').allTextContents();
+        expect(cells.slice(0, 3)).toEqual([event.ts, event.type, event.summary]);
+      }
+      expect(offOrigin).toBe(0);
+    } finally {
+      await page.close();
+    }
+  });
+
+  // Network idle can precede the client-side React Router redirect.
+  async function waitForFleetRedirect(page: Page): Promise<void> {
+    await page.waitForURL(`${harness.baseUrl}/app/fleet`, { timeout: 10_000 });
+    await page.getByText('AI workspace', { exact: true }).waitFor({ state: 'visible' });
+    expect(new URL(page.url()).pathname).toBe('/app/fleet');
   }
 
   it('redirects the retired Agent Loops route to Fleet without invoking legacy APIs', { timeout: 30_000 }, async () => {
@@ -263,9 +312,8 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
     page.on('pageerror', error => pageErrors.push(error.message));
     try {
       await page.goto(`${harness.baseUrl}/app/agent-loops`, { waitUntil: 'networkidle' });
+      await waitForFleetRedirect(page);
       expect(legacyRequests).toEqual([]);
-      expect(new URL(page.url()).pathname).toBe('/app/fleet');
-      await page.getByText('AI workspace', { exact: true }).waitFor({ state: 'visible' });
       expect(await page.getByRole('button', { name: /Create loop|Run autonomous loop|Decide council/ }).count()).toBe(0);
       expect(legacyRequests).toEqual([]);
       expect(pageErrors).toEqual([]);
@@ -287,8 +335,7 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
     page.on('pageerror', error => pageErrors.push(error.message));
     try {
       await page.goto(`${harness.baseUrl}/app/responses`, { waitUntil: 'networkidle' });
-      expect(new URL(page.url()).pathname).toBe('/app/fleet');
-      await page.getByText('AI workspace', { exact: true }).waitFor({ state: 'visible' });
+      await waitForFleetRedirect(page);
       expect(legacyRequests).toEqual([]);
       expect(pageErrors).toEqual([]);
     } finally {
@@ -327,14 +374,13 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
     page.on('pageerror', error => pageErrors.push(error.message));
     try {
       await page.goto(`${harness.baseUrl}/app/responses`, { waitUntil: 'networkidle' });
+      await waitForFleetRedirect(page);
       expect(legacyRequests).toEqual([]);
       expect(await page.getByRole('heading', { name: 'Responses gateway retired', exact: true }).count()).toBe(0);
       expect(await page.getByText(/folderforge-agent|Governed default for \/v1|Codex connection/).count()).toBe(0);
       expect(await page.getByRole('button', { name: /Save workflow|Start HTTPS tunnel|Stop tunnel|Refresh tunnel/ }).count()).toBe(0);
       expect(await page.getByRole('combobox', { name: /workflow/i }).count()).toBe(0);
       expect(await page.getByRole('link', { name: 'Go to Fleet', exact: true }).count()).toBe(0);
-      expect(new URL(page.url()).pathname).toBe('/app/fleet');
-      await page.getByText('AI workspace', { exact: true }).waitFor({ state: 'visible' });
       expect(legacyRequests).toEqual([]);
       expect(pageErrors).toEqual([]);
     } finally {
@@ -434,6 +480,44 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
       expect(dimensions.bodyWidth).toBeLessThanOrEqual(MOBILE.width);
     } finally {
       await page.close();
+    }
+  });
+
+  it.each(['mobile', 'desktop'])('keeps Overview policy and version readable beside a long workspace on %s', { timeout: 30_000 }, async size => {
+    const local = await startHarness();
+    const page = await (size === 'mobile' ? mobile : desktop).newPage();
+    try {
+      const project = join(local.root, 'long-workspace-name-'.repeat(4));
+      mkdirSync(project);
+      local.container.workspace.activate(project);
+      const status = await (await page.request.get(`${local.baseUrl}/status`)).json();
+      expect(status.workspace.projectRoot).toBe(project);
+      await page.goto(`${local.baseUrl}/app/`, { waitUntil: 'networkidle' });
+      const card = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Control plane' }) });
+      await card.getByText(project, { exact: true }).waitFor();
+      expect(await card.locator('code').allTextContents()).toEqual([status.policy.mode, project, status.server.version]);
+
+      // The card clips its children, so document width alone misses hidden values.
+      const fields = await card.evaluate(section => {
+        const bounds = section.getBoundingClientRect();
+        return Array.from(section.querySelectorAll('code'), code => {
+          const box = code.getBoundingClientRect();
+          return {
+            inside: box.width > 0 && box.left >= bounds.left && box.right <= Math.min(bounds.right, innerWidth),
+            clipped: code.scrollWidth > code.clientWidth,
+          };
+        });
+      });
+      expect(fields).toEqual([
+        { inside: true, clipped: false },
+        { inside: true, clipped: true }, // only the workspace may ellipsize
+        { inside: true, clipped: false },
+      ]);
+    } finally {
+      await page.close();
+      local.server.closeAllConnections();
+      await new Promise<void>(resolve => local.server.close(() => resolve()));
+      rmSync(local.root, { recursive: true, force: true });
     }
   });
 
@@ -554,6 +638,79 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
       expect(existsSync(marker)).toBe(true);
     } finally {
       await context.close();
+      local.server.closeAllConnections();
+      await new Promise<void>(resolve => local.server.close(() => resolve()));
+      rmSync(local.root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps an open Connect dialog tied to the latest Fleet and tunnel observations', { timeout: 30_000 }, async () => {
+    const local = await startHarness();
+    const page = await browser.newPage({ viewport: DESKTOP });
+    try {
+      const [port, nextPort] = await stoppedFleetPorts();
+      const { fleet } = local.container;
+      const { id } = fleet.create({ projectPath: local.root, port }).instance;
+      const publicUrl = 'https://changed.example.invalid';
+      let tunnelsStale = false;
+      await page.route('**/tunnels', route => route.fulfill(tunnelsStale
+        ? { status: 503 }
+        : { json: { tunnels: [{ targetPort: nextPort, publicUrl, state: 'running' }] } }));
+      // Advance the normal polling interval in this page's private browser context.
+      await page.clock.install();
+      await page.goto(`${local.baseUrl}/app/fleet`, { waitUntil: 'networkidle' });
+      await page.getByRole('button', { name: 'Connect', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: `Connect a client — ${id}` });
+      const snippet = dialog.locator('pre');
+      expect(await snippet.textContent()).toContain('Authorization');
+
+      fleet.setAuth(id, { mode: 'api-key' });
+      await page.clock.fastForward(5_000);
+      await page.getByRole('button', { name: 'Rotate API key' }).waitFor();
+      expect(await snippet.textContent()).toContain('X-API-Key');
+      expect(await snippet.textContent()).not.toContain('Authorization');
+
+      const list = vi.spyOn(fleet, 'list').mockReturnValue([{ ...fleet.get(id), name: 'renamed', port: nextPort }]);
+      await page.clock.fastForward(5_000);
+      await dialog.getByText(`http://127.0.0.1:${nextPort}/mcp`, { exact: true }).waitFor();
+      expect(await snippet.textContent()).toContain(publicUrl + '/mcp');
+      const publicLink = page.getByRole('link', { name: publicUrl + '/mcp' });
+      expect(await publicLink.count()).toBe(1);
+
+      tunnelsStale = true;
+      await page.clock.fastForward(5_000);
+      await dialog.getByText(/Tunnel status unavailable/).waitFor();
+      expect(await snippet.textContent()).toContain(`http://127.0.0.1:${nextPort}/mcp`);
+      expect(await snippet.textContent()).not.toContain(publicUrl);
+      expect(await publicLink.count()).toBe(0);
+
+      tunnelsStale = false;
+      await page.route('**/fleet', route => route.fulfill({ status: 503 }));
+      await page.clock.fastForward(5_000);
+      await dialog.getByText(/Fleet status unavailable/).waitFor();
+      expect(await snippet.count()).toBe(0);
+      expect(await dialog.getByRole('button', { name: 'Copy config' }).count()).toBe(0);
+      expect(await publicLink.count()).toBe(0);
+
+      await page.unroute('**/fleet');
+      await page.clock.fastForward(5_000);
+      await publicLink.waitFor();
+      expect(await snippet.textContent()).toContain(publicUrl + '/mcp');
+
+      // A refreshed loopback-only instance cannot use a leftover tunnel record.
+      list.mockReturnValue([{ ...fleet.get(id), port: nextPort, authMode: 'none' }]);
+      await page.clock.fastForward(5_000);
+      await dialog.getByText(/intentionally loopback-only/).waitFor();
+      expect(await snippet.textContent()).not.toContain(publicUrl);
+      expect(await publicLink.count()).toBe(0);
+
+      list.mockRestore();
+      fleet.destroy(id);
+      await page.clock.fastForward(5_000);
+      await page.getByText('Nothing provisioned yet').waitFor();
+      expect(await dialog.count()).toBe(0);
+    } finally {
+      await page.close();
       local.server.closeAllConnections();
       await new Promise<void>(resolve => local.server.close(() => resolve()));
       rmSync(local.root, { recursive: true, force: true });
@@ -688,9 +845,85 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
     }
   });
 
+  it('retries only explicitly selected failed Fleet deletions after a real partial failure', { timeout: 30_000 }, async () => {
+    const token = 'local-test-' + 'p'.repeat(40);
+    const local = await startHarness(false, { token, requireAuth: true });
+    const busyA = createServer();
+    const busyB = createServer();
+    const context = await browser.newContext({ viewport: DESKTOP });
+    const page = await context.newPage();
+    const close = (listener: NetServer) => listener.listening
+      ? new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()))
+      : Promise.resolve();
+    try {
+      const ports = await withLoopbackListener(first => withLoopbackListener(second =>
+        withLoopbackListener(async third => [first, second, third] as const)));
+      const create = (name: string, port?: number) => {
+        const project = join(local.root, name);
+        mkdirSync(project);
+        writeFileSync(join(project, 'keep.txt'), 'keep ' + name);
+        return local.container.fleet.create({ projectPath: project, port }).instance;
+      };
+      const first = create('delete-first', ports[0]);
+      const retry = create('retry-selected', ports[1]);
+      const unselected = create('retry-unselected', ports[2]);
+      const bind = async (listener: NetServer, port: number) => {
+        listener.listen({ host: '127.0.0.1', port, exclusive: true });
+        await once(listener, 'listening');
+      };
+      await bind(busyA, retry.port);
+      await bind(busyB, unselected.port);
+      await page.goto(`${local.baseUrl}/app/fleet?token=${token}`, { waitUntil: 'networkidle' });
+      await page.getByRole('button', { name: 'Delete all Fleets', exact: true }).click();
+      const bulk = page.getByRole('dialog', { name: 'Delete all Fleets' });
+      await bulk.getByRole('textbox', { name: 'Fleet deletion confirmation' }).fill('DELETE ALL FLEETS');
+      await bulk.getByRole('button', { name: 'Confirm delete all' }).click();
+      const retryButton = page.getByRole('button', { name: 'Retry failed deletions' });
+      await retryButton.waitFor();
+      expect(local.container.fleet.list().map(item => item.id)).not.toContain(first.id);
+      expect(local.container.fleet.list().map(item => item.id)).toEqual([retry.id, unselected.id]);
+
+      await close(busyA); // Resolve only the selected Fleet's legitimate refusal.
+      const newer = create('created-after-confirmation');
+      const sends: string[] = [];
+      page.on('request', request => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() === 'POST' && path.startsWith('/fleet/')) sends.push(path);
+      });
+      await retryButton.click();
+      const modal = page.getByRole('dialog', { name: 'Retry failed deletions' });
+      const selected = modal.getByRole('checkbox', { name: new RegExp(retry.id) });
+      const confirm = modal.getByRole('button', { name: 'Confirm retry' });
+      const phrase = modal.getByRole('textbox', { name: 'Fleet deletion confirmation' });
+      expect(await modal.getByRole('checkbox').count()).toBe(2);
+      expect(await selected.isChecked()).toBe(false);
+      await phrase.fill('DELETE FAILED FLEETS');
+      expect(await confirm.isDisabled()).toBe(true); // Phrase without selection is not permission.
+      await selected.check();
+      expect(await phrase.inputValue()).toBe('');
+      expect(await confirm.isDisabled()).toBe(true); // Selection changed; reconfirm.
+      await phrase.fill('DELETE FAILED FLEETS');
+      await confirm.click();
+      await modal.waitFor({ state: 'hidden' });
+      expect(sends).toEqual([`/fleet/${retry.id}/delete`]);
+      expect(local.container.fleet.list().map(item => item.id)).toEqual([unselected.id, newer.id]);
+      expect(busyB.listening).toBe(true);
+      for (const item of [first, retry, unselected, newer]) {
+        expect(existsSync(join(item.projectPath, 'keep.txt'))).toBe(true);
+      }
+    } finally {
+      await Promise.all([close(busyA), close(busyB)]);
+      await context.close();
+      local.server.closeAllConnections();
+      await new Promise<void>(resolve => local.server.close(() => resolve()));
+      rmSync(local.root, { recursive: true, force: true });
+    }
+  });
+
   it('keeps the advanced AI access modal inside a short mobile viewport with scrollable actions', { timeout: 30_000 }, async () => {
     const local = await startHarness();
-    const project = join(local.root, 'modal-project');
+    // Exercise a long instance path independently of the machine's temporary directory.
+    const project = join(local.root, 'modal-project-' + 'w'.repeat(32));
     mkdirSync(project);
     local.container.fleet.create({ projectPath: project, authMode: 'api-key' });
     const context = await browser.newContext({
@@ -702,7 +935,9 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
         status: 200, contentType: 'application/json', body: '{"verified":false}',
       }));
       await page.goto(`${local.baseUrl}/app/fleet?token=local-preview-token`, { waitUntil: 'networkidle' });
-      await page.getByRole('button', { name: 'Configure', exact: true }).first().click();
+      const configure = page.getByRole('button', { name: 'Configure', exact: true }).first();
+      expect(await configure.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(MOBILE.width);
+      await configure.click();
       const modal = page.getByRole('dialog', { name: 'AI access to this computer' });
       await modal.getByRole('button', { name: 'Advanced settings', exact: true }).click();
       const dimensions = await modal.evaluate(element => {
@@ -710,9 +945,11 @@ describe.skipIf(!CHROMIUM)('Mission Control SPA visual regression (proposal 018)
         const body = element.querySelector('[data-modal-scroll-content]') as HTMLElement | null;
         return {
           top: rect.top, bottom: rect.bottom, viewport: window.innerHeight,
+          pageWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth,
           scrollHeight: body?.scrollHeight ?? 0, clientHeight: body?.clientHeight ?? 0,
         };
       });
+      expect(dimensions.pageWidth).toBeLessThanOrEqual(dimensions.clientWidth);
       expect(dimensions.top).toBeGreaterThanOrEqual(0);
       expect(dimensions.bottom).toBeLessThanOrEqual(dimensions.viewport);
       expect(dimensions.scrollHeight).toBeGreaterThan(dimensions.clientHeight);
