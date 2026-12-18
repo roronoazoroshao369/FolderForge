@@ -2387,6 +2387,7 @@ export class FleetManager {
   }
 
   async availablePort(excluded: (port: number) => boolean = () => false): Promise<number> {
+    this.assertEnabled();
     const busy = new Set<number>();
     for (;;) {
       const port = this.allocatePort(busy);
