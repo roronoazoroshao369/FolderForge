@@ -26,6 +26,15 @@ function stubSpawner(calls: string[]) {
 }
 
 describe('FleetManager', () => {
+  it('rejects port discovery before consulting exclusions when fleet control is disabled', async () => {
+    const { root } = fixture();
+    const fleet = new FleetManager(root, { disabled: true, portRange: { start: 43210, end: 43210 } });
+    const excluded = vi.fn(() => true);
+
+    await expect(fleet.availablePort(excluded)).rejects.toThrow('FLEET_CONTROL_DISABLED');
+    expect(excluded).not.toHaveBeenCalled();
+  });
+
   it('skips a port held by another control plane during automatic provisioning', async () => {
     const { root } = fixture();
     const other = createServer();
