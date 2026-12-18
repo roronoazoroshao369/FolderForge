@@ -136,7 +136,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@modelcontextprotocol/server": "2.5.0",
-    "@playwright/mcp": "^0.0.84",
+    "@playwright/mcp": "^0.0.87",
     "execa": "^10.2.1",
     "ignore": "^7.0.12",
     "jose": "^6.2.3",
