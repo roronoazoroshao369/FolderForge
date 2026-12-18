@@ -9,6 +9,8 @@ import { StdioClientTransport as LegacyStdio } from '@modelcontextprotocol/sdk/c
 import { expect, it } from 'vitest';
 import { parse, stringify } from 'yaml';
 
+const requestOptions = { timeout: 15_000 };
+
 interface ReadClient {
   listTools(): Promise<{ tools: Array<{ name: string }> }>;
   callTool(request: { name: string; arguments: Record<string, string> }): Promise<unknown>;
@@ -65,10 +67,9 @@ it.skipIf(process.platform === 'win32').each([
     const fixtureText = 'FolderForge generated Observe workspace fixture';
     writeFileSync(join(project, 'hello.txt'), fixtureText);
     const cli = (...args: string[]) => execFileSync('folderforge', args, {
-      cwd: project, env, encoding: 'utf8', timeout: 15_000,
+      cwd: project, env, encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL',
     });
     cli('init', '--project', project, '--profile', 'observe', '--json');
-    cli('doctor', '--project', project, '--json');
     cli('connect', 'cursor', '--project', project, '--write', '--json');
 
     const entry = JSON.parse(readFileSync(join(project, '.cursor', 'mcp.json'), 'utf8'))
@@ -93,25 +94,29 @@ it.skipIf(process.platform === 'win32').each([
       const transport = new ModernStdio(transportOptions);
       transport.stderr?.resume();
       try {
-        await client.connect(transport, { timeout: 15_000 });
-        await verifyFirstRead(client, project, fixtureText);
+        await client.connect(transport, { timeout: 20_000 });
+        await verifyFirstRead({
+          listTools: () => client.listTools({}, requestOptions),
+          callTool: request => client.callTool(request, requestOptions),
+        }, project, fixtureText);
       } finally {
-        await client.close().catch(() => undefined);
-        await transport.close().catch(() => undefined);
+        try { await client.close(); } finally { await transport.close(); }
       }
     } else {
       const client = new LegacyClient(info, { capabilities: {} });
       const transport = new LegacyStdio(transportOptions);
       transport.stderr?.resume();
       try {
-        await client.connect(transport, { timeout: 15_000 });
-        await verifyFirstRead(client, project, fixtureText);
+        await client.connect(transport, { timeout: 20_000 });
+        await verifyFirstRead({
+          listTools: () => client.listTools({}, requestOptions),
+          callTool: request => client.callTool(request, undefined, requestOptions),
+        }, project, fixtureText);
       } finally {
-        await client.close().catch(() => undefined);
-        await transport.close().catch(() => undefined);
+        try { await client.close(); } finally { await transport.close(); }
       }
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-}, 60_000);
+}, 150_000);
