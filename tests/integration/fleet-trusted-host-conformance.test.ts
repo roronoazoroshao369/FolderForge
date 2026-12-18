@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { linuxOperatorTestHostQualified } from '../fixtures/linux-operator-test-host.js';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -34,10 +35,10 @@ describe('Fleet trusted-host compatibility / qualification matrix', () => {
     expect(fleet.get(instance.id).terminalExecution).toBe('sandbox-required');
   });
 
-  it('enables local-scoped consent on POSIX hosts while rejecting unsupported platforms', () => {
+  it('enables local-scoped consent only on qualified supported hosts', () => {
     const h = fixture();
     const container = new Container(defaultConfig(h.root));
-    if (process.platform === 'darwin' || process.platform === 'linux') {
+    if (process.platform === 'darwin' || linuxOperatorTestHostQualified()) {
       expect(container.trustedHostConsentService()).not.toBeNull();
     } else {
       expect(container.trustedHostConsentService()).toBeNull();

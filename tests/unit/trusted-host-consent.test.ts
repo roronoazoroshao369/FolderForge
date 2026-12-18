@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { linuxOperatorTestHostQualified } from '../fixtures/linux-operator-test-host.js';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -47,11 +48,12 @@ describe('trusted host profile consent service', () => {
     const container = new Container(defaultConfig(root));
     expect(container.trustedHostConsentService()).toBeNull();
   });
-  it.skipIf(process.platform !== 'linux')('initializes the same host-owned local consent service on Linux', () => {
+  it.skipIf(process.platform !== 'linux')('initializes Linux consent only when the real host parent qualifies', () => {
     const root = mkdtempSync(join(tmpdir(), 'ff-linux-consent-'));
     roots.push(root);
     const container = new Container(defaultConfig(root));
-    expect(container.trustedHostConsentService()).not.toBeNull();
+    if (linuxOperatorTestHostQualified()) expect(container.trustedHostConsentService()).not.toBeNull();
+    else expect(container.trustedHostConsentService()).toBeNull();
   });
 
   it('creates an immutable pending intent; does not change Fleet config or create a grant', () => {
