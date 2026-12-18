@@ -242,6 +242,8 @@ export class ToolRegistry {
           inputSchema: tool.inputSchema,
           outputSchema: tool.outputSchema,
           annotations: tool.annotations,
+          // OAuth discovery uses this separately from optional presentation hints.
+          mutates: tool.mutates,
         }))
         .sort((left, right) => left.name.localeCompare(right.name)),
     );
