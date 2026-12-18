@@ -76,6 +76,16 @@ describe.skipIf(!existsSync(CLI))('CLI argument validation', () => {
     },
   );
 
+  it.each([
+    ['--http', '--stdio'],
+    ['--stdio', '--http'],
+  ])('rejects conflicting transports %s %s before loading a workspace', (first, second) => {
+    const config = join(tempRoot(), 'missing.yml');
+    const { code, output } = runCli([first, second, '--config', config, '--no-dashboard']);
+    expect(code).toBe(1);
+    expect(output).toContain('--http and --stdio cannot be combined');
+  });
+
   it('still accepts supported flags', () => {
     const { code, output } = runCli(['--version']);
     expect(code).toBe(0);

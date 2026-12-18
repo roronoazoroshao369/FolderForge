@@ -318,6 +318,9 @@ function parseArgs(argv: string[]): CliArgs {
         );
     }
   }
+  if (args.http && args.stdio) {
+    throw new Error("--http and --stdio cannot be combined. Choose one MCP transport.");
+  }
   return args;
 }
 
@@ -349,7 +352,7 @@ function printHelp(): void {
       "  -p, --project <dir>      Project root to activate (default: cwd)",
       "  -c, --config <file>      Path to a YAML config file",
       "      --stdio              Serve MCP over stdio (default for agent clients)",
-      "      --http               Serve MCP over Streamable HTTP",
+      "      --http               Serve MCP over Streamable HTTP (cannot be combined with --stdio)",
       "      --port <n>           HTTP MCP port (default 7331)",
       "      --host <addr>        Bind address (default 127.0.0.1)",
       "      --dashboard-port <n> Dashboard port (default 7332)",
