@@ -791,7 +791,10 @@ async function main(): Promise<void> {
     const added = await registerAdapterTools(
       container,
       registry,
-      active === null || effectivePreset === "full",
+      active === null ||
+        effectivePreset === "full" ||
+        effectivePreset === "unrestricted" ||
+        effectivePreset === "all",
     );
     if (added > 0) logger.info({ added }, "Registered child MCP adapter tools");
   } catch (err) {

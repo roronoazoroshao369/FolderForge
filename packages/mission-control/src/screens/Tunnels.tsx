@@ -376,7 +376,7 @@ export function TunnelsScreen() {
                 key={p}
                 type="button"
                 onClick={() => setPort(String(p))}
-                className="rounded-md border border-border px-2 py-0.5 font-mono text-[11px] text-fg hover:bg-white/5 transition-colors"
+                className="rounded-[4px] border border-border bg-well px-2 py-0.5 font-mono text-[11px] text-fg hover:border-border-strong hover:bg-raised transition-colors"
               >
                 :{p}
               </button>

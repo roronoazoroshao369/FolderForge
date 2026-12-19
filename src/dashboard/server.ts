@@ -68,6 +68,7 @@ import { MISSION_CONTROL_OPERATOR_ROLE } from "../operator/mission-control.js";
 import { GROUP_PRESETS, resolveActiveTools } from "../tools/index.js";
 import { paginate } from "../tools/pagination.js";
 import { readFolderForgeVersion } from "../core/version.js";
+import { getActiveHttpMcpSnapshot } from "../core/mcp-telemetry.js";
 import {
   detectHostCapabilities,
   type CapabilityManifest,
@@ -1532,6 +1533,7 @@ async function handle(
         active: registry.listActive().length,
         total: registry.listAll().length,
       },
+      mcpRuntime: getActiveHttpMcpSnapshot(),
     });
   }
 
@@ -2004,6 +2006,11 @@ async function handle(
       groups: [],
       toolCount: adaptive === null ? tools.length : adaptive.length,
       note: "Typed core + governed call_runtime_tool gateway. Listed tools vary by client scope.",
+    };
+    presets["unrestricted"] = {
+      groups: [...new Set(tools.map((tool) => tool.group))],
+      toolCount: tools.length,
+      note: "Zero tool filtering — exposes 100% of native and dynamic child MCP tools.",
     };
     return sendJson(res, 200, { tools, presets });
   }

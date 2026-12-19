@@ -11,7 +11,7 @@ import {
 import { AdmissionError, FairProjectScheduler, type FairSchedulingOptions } from "./fair-scheduler.js";
 
 export const ALLOWED_WORKER_PRESETS = [
-  "vibe", "vibe-lite", "readonly", "full", "godot", "adaptive",
+  "vibe", "vibe-lite", "readonly", "full", "unrestricted", "godot", "adaptive",
 ] as const;
 export type WorkerToolPreset = typeof ALLOWED_WORKER_PRESETS[number];
 

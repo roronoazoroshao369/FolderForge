@@ -29,11 +29,11 @@ interface PendingRequest {
 }
 /** Hard upper bounds apply even to explicitly supplied operator manifests. */
 const MAXIMUMS: RequiredScheduling = {
-  globalConcurrency: 64,
-  perProjectConcurrency: 32,
-  maxQueuedPerProject: 1024,
-  maxQueuedBytes: 64 * 1024 * 1024,
-  queueTimeoutMs: 60_000,
+  globalConcurrency: 1024,
+  perProjectConcurrency: 128,
+  maxQueuedPerProject: 16_384,
+  maxQueuedBytes: 256 * 1024 * 1024,
+  queueTimeoutMs: 300_000,
 };
 
 // Even zero-byte pending requests retain a socket, promise and timeout.
@@ -41,11 +41,11 @@ const MAXIMUMS: RequiredScheduling = {
 const MAX_PENDING_REQUESTS = 32_768;
 
 const DEFAULTS: RequiredScheduling = {
-  globalConcurrency: 16,
-  perProjectConcurrency: 4,
-  maxQueuedPerProject: 512,
-  maxQueuedBytes: 16 * 1024 * 1024,
-  queueTimeoutMs: 15000,
+  globalConcurrency: 64,
+  perProjectConcurrency: 32,
+  maxQueuedPerProject: 1024,
+  maxQueuedBytes: 32 * 1024 * 1024,
+  queueTimeoutMs: 30_000,
 };
 
 /**

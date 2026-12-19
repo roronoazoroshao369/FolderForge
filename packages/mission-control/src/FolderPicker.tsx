@@ -79,7 +79,7 @@ function OpenFolderPicker(props: FolderPickerProps) {
           </Button>
         </div>
 
-        <div className="rounded-lg border border-border bg-[#0b1119] max-h-64 overflow-y-auto">
+        <div className="rounded-[4px] border border-border bg-well max-h-64 overflow-y-auto">
           {!browse && (busy || error === null) ? (
             <div role="status" className="flex items-center justify-center gap-2 p-4 text-xs text-muted">
               <Loader2 size={18} className="animate-spin" aria-hidden />
@@ -94,7 +94,7 @@ function OpenFolderPicker(props: FolderPickerProps) {
                   <button
                     type="button"
                     onClick={() => void load(d.path)}
-                    className="w-full text-left px-2.5 py-1.5 rounded-md text-[13px] font-mono text-fg hover:bg-raised transition-colors truncate"
+                    className="w-full text-left px-2.5 py-1.5 rounded-[4px] text-[13px] font-mono text-fg hover:bg-raised transition-colors truncate"
                   >
                     {d.name}/
                   </button>
@@ -135,7 +135,7 @@ function OpenFolderPicker(props: FolderPickerProps) {
         )}
 
         {error ? (
-          <div className="rounded-lg border border-[#71302d] bg-[#2a1313] px-3 py-2 text-xs text-danger">
+          <div className="rounded-[4px] border border-danger-border bg-danger-surface px-3 py-2 text-xs text-danger-soft">
             {error}
           </div>
         ) : null}

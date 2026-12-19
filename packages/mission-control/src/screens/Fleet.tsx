@@ -48,7 +48,7 @@ import type {
   TunnelRecord,
 } from '../types';
 
-const PRESETS = ['vibe', 'vibe-lite', 'readonly', 'full', 'godot', 'adaptive'];
+const PRESETS = ['vibe', 'vibe-lite', 'readonly', 'full', 'unrestricted', 'godot', 'adaptive'];
 const POLICIES = ['readonly', 'safe', 'dev', 'danger'];
 const EXECUTION_PROFILES = ['sandbox-required', 'trusted-host'] as const;
 const AUTH_MODES: FleetAuthMode[] = ['token', 'api-key', 'oauth', 'none'];
@@ -890,7 +890,7 @@ export function FleetScreen() {
                     </div>
                   ) : null}
                   {instance.state === 'failed' && instance.lastError ? (
-                    <div className="rounded-lg border border-[#6b3535] bg-[#2b1414]/60 px-2.5 py-2 text-xs text-[#f09a9a]">
+                    <div className="rounded-[4px] border border-danger-border bg-danger-surface px-2.5 py-2 text-xs text-danger-soft">
                       <span className="font-medium">Last error: </span>{instance.lastError}
                     </div>
                   ) : null}
@@ -898,12 +898,12 @@ export function FleetScreen() {
                     <Banner tone="warn">OpenAI tunnel termination unverified. Retry Stop OpenAI before starting another runtime.</Banner>
                   ) : null}
                   {instance.openAiTunnel?.lastError ? (
-                    <div className="rounded-lg border border-[#6b3535] bg-[#2b1414]/60 px-2.5 py-2 text-xs text-[#f09a9a]">
+                    <div className="rounded-[4px] border border-danger-border bg-danger-surface px-2.5 py-2 text-xs text-danger-soft">
                       <span className="font-medium">OpenAI tunnel: </span>{instance.openAiTunnel.lastError}
                     </div>
                   ) : null}
                   {tunnel?.publicUrl && canShowPublicUrl(instance) ? (
-                    <div className="rounded-lg border border-[#26476b] bg-[#0d1b2c]/60 px-2.5 py-2 text-xs">
+                    <div className="rounded-[4px] border border-info-border bg-info-surface px-2.5 py-2 text-xs">
                       <span className="text-muted">Cloudflare: </span>
                       <a href={`${tunnel.publicUrl}/mcp`} target="_blank" rel="noreferrer" className="break-all font-mono text-blue hover:underline">
                         {tunnel.publicUrl}/mcp
@@ -911,7 +911,7 @@ export function FleetScreen() {
                     </div>
                   ) : null}
                   {instance.openAiTunnel ? (
-                    <div className="rounded-lg border border-[#26476b] bg-[#0d1b2c]/60 px-2.5 py-2 text-xs">
+                    <div className="rounded-[4px] border border-info-border bg-info-surface px-2.5 py-2 text-xs">
                       <span className="text-muted">OpenAI tunnel: </span><Code>{instance.openAiTunnel.tunnelId}</Code>
                       <span className="ml-2 text-muted">mode: {instance.openAiTunnel.oauth ? 'OAuth' : 'static token'}</span>
                       <p className="mb-0 mt-1 text-muted">Supervisor state: {secureTunnelSupervisorLabel(instance)}.</p>
@@ -1185,7 +1185,7 @@ function CredentialModal(props: { credential: OneTimeCredential; onClose: () => 
     <Modal open title={`New ${label} for ${props.credential.id}`} onClose={props.onClose}>
       <div className="grid gap-3">
         <Banner tone="warn">Shown exactly once — copy it now. Plaintext is not stored in Fleet state.</Banner>
-        <Code className="block break-all rounded-lg bg-[#0b1119] px-2.5 py-2 text-warn">{props.credential.value}</Code>
+        <Code className="block break-all rounded-[4px] border border-border bg-well px-2.5 py-2 text-warn">{props.credential.value}</Code>
         <div className="flex gap-2">
           <Button
             size="sm"
@@ -1633,7 +1633,7 @@ function FleetLogOutput(props: { endpoint: string; onClose: () => void }) {
   return (
     <>
       <ErrorNote message={error} />
-      {!error && <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border-soft bg-[#0b1119] p-3 font-mono text-[11px] leading-relaxed">{output === null ? 'Loading logs…' : output.trim() ? output : 'No output captured yet.'}</pre>}
+      {!error && <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-[4px] border border-border bg-well p-3 font-mono text-[11px] leading-relaxed">{output === null ? 'Loading logs…' : output.trim() ? output : 'No output captured yet.'}</pre>}
       <div className="flex justify-end gap-2"><Button variant="ghost" onClick={() => setRefresh(count => count + 1)}>Refresh</Button><Button variant="primary" onClick={props.onClose}>Close</Button></div>
     </>
   );
@@ -1711,7 +1711,7 @@ export function ConnectModal(props: {
             A ChatGPT connection is not verified here.
           </Banner>
         ) : null}
-        <pre className="overflow-auto rounded-lg border border-border-soft bg-[#0b1119] p-3 font-mono text-[11px] leading-relaxed">{snippet}</pre>
+        <pre className="overflow-auto rounded-[4px] border border-border bg-well p-3 font-mono text-[11px] leading-relaxed">{snippet}</pre>
         <div className="flex justify-end gap-2"><Button size="sm" onClick={() => navigator.clipboard.writeText(snippet).then(() => toast('success', 'Client config copied')).catch(() => undefined)}><Copy size={13} aria-hidden /> Copy config</Button><Button size="sm" variant="ghost" onClick={props.onClose}>Done</Button></div>
       </div>
     </Modal>

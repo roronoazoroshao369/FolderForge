@@ -10,6 +10,10 @@ import type { ProtocolMode } from '../protocol/request-context.js';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { logger } from '../../core/logger.js';
+import {
+  registerHttpMcpTelemetryProvider,
+  resolveMaxMcpBodyBytes,
+} from '../../core/mcp-telemetry.js';
 import type { HttpAuthMode, OAuthHttpAuthConfig, ToolPrincipal } from '../../core/types.js';
 import { agentPrincipalFromCredential, projectPrincipalId, scopedSessionId } from '../../core/principal.js';
 import { canonicalExistingPath } from '../../core/path-identity.js';
@@ -185,17 +189,44 @@ export function isAllowedMcpOrigin(
 }
 
 const DEFAULT_SESSION_TTL_MS = 30 * 60_000;
-const MAX_JSON_BODY_BYTES = 1_048_576;
 
 interface HttpMcpSession {
   id: string;
   authorizationContext: string;
+  authMode: string;
   server: Server;
   transport: StreamableHTTPServerTransport;
+  connectedAt: number;
   lastUsedAt: number;
   activeRequests: number;
+  totalRequests: number;
+  clientName?: string | undefined;
+  clientVersion?: string | undefined;
   verifiedCredentialSha256?: string;
   managedAuthority?: ManagedAuthorityScope;
+}
+
+function sanitizeClientLabel(raw: unknown, maxLen = 96): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  return cleaned.length > 0 ? cleaned.slice(0, maxLen) : undefined;
+}
+
+function extractInitializeClientInfo(body: unknown): {
+  clientName?: string | undefined;
+  clientVersion?: string | undefined;
+} {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return {};
+  const params = (body as { params?: unknown }).params;
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return {};
+  const info = (params as { clientInfo?: unknown }).clientInfo;
+  if (!info || typeof info !== 'object' || Array.isArray(info)) return {};
+  const clientName = sanitizeClientLabel((info as { name?: unknown }).name);
+  const clientVersion = sanitizeClientLabel((info as { version?: unknown }).version, 48);
+  return {
+    ...(clientName !== undefined ? { clientName } : {}),
+    ...(clientVersion !== undefined ? { clientVersion } : {}),
+  };
 }
 
 // An operation ID is minted per authorization, not part of durable authority.
@@ -267,13 +298,14 @@ function authorizationContext(principal: ToolPrincipal): string {
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const maxBodyBytes = resolveMaxMcpBodyBytes();
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buffer.length;
-    if (total > MAX_JSON_BODY_BYTES) {
-      throw new Error(`MCP request body exceeds ${MAX_JSON_BODY_BYTES} bytes`);
+    if (total > maxBodyBytes) {
+      throw new Error(`MCP request body exceeds ${maxBodyBytes} bytes`);
     }
     chunks.push(buffer);
   }
@@ -640,6 +672,36 @@ export async function startHttpTransport(
     throw new Error('server.http.sessionTtlMs must be a positive finite number');
   }
   const sessions = new Map<string, HttpMcpSession>();
+  let sessionsCreated = 0;
+  let requestsServed = 0;
+  let statelessInFlight = 0;
+
+  const unregisterTelemetry = registerHttpMcpTelemetryProvider(instanceId, () => {
+    let statefulInFlight = 0;
+    const sessionViews = [...sessions.values()].map((s) => {
+      statefulInFlight += s.activeRequests;
+      return {
+        id: s.id,
+        instanceId,
+        authMode: s.authMode,
+        ...(s.clientName !== undefined ? { clientName: s.clientName } : {}),
+        ...(s.clientVersion !== undefined ? { clientVersion: s.clientVersion } : {}),
+        connectedAt: new Date(s.connectedAt).toISOString(),
+        lastUsedAt: new Date(s.lastUsedAt).toISOString(),
+        activeRequests: s.activeRequests,
+        totalRequests: s.totalRequests,
+      };
+    });
+    return {
+      instanceId,
+      maxBodyBytes: resolveMaxMcpBodyBytes(),
+      activeSessions: sessions.size,
+      inFlightRequests: statefulInFlight + statelessInFlight,
+      sessionsCreated,
+      requestsServed,
+      sessions: sessionViews,
+    };
+  });
 
   const closeSession = async (id: string, reason: string): Promise<void> => {
     const session = sessions.get(id);
@@ -665,6 +727,7 @@ export async function startHttpTransport(
     res: ServerResponse,
     credentialSha256?: string,
     credentialCheck?: RequestCredentialCheck,
+    clientMeta?: { clientName?: string | undefined; clientVersion?: string | undefined },
   ): Promise<HttpMcpSession | undefined> => {
     const id = randomUUID();
     const sessionPrincipal: ToolPrincipal = {
@@ -689,18 +752,25 @@ export async function startHttpTransport(
         void closeSession(id, 'client_delete');
       },
     });
+    const nowMs = Date.now();
     const session: HttpMcpSession = {
       id,
       authorizationContext: authorizationContext(principal),
+      authMode: principal.authMode,
       server,
       transport,
-      lastUsedAt: Date.now(),
+      connectedAt: nowMs,
+      lastUsedAt: nowMs,
       activeRequests: 0,
+      totalRequests: 0,
+      ...(clientMeta?.clientName !== undefined ? { clientName: clientMeta.clientName } : {}),
+      ...(clientMeta?.clientVersion !== undefined ? { clientVersion: clientMeta.clientVersion } : {}),
       ...(managedScope ? { managedAuthority: managedScope, verifiedCredentialSha256: credentialSha256! } : {}),
     };
     sessions.set(id, session);
     try {
       await server.connect(transport as Transport);
+      sessionsCreated += 1;
       return session;
     } catch (error) {
       sessions.delete(id);
@@ -723,6 +793,8 @@ export async function startHttpTransport(
     const requestPrincipal = managedAuthority ? { ...principal, sessionId: scopedSessionId(principal.id) } : principal;
     const managedScope = createManagedGuard(requestPrincipal, credentialSha256);
     if (managedScope) res.once('close', managedScope.close);
+    statelessInFlight += 1;
+    requestsServed += 1;
     try {
       if (!await requireManagedAuthority(res, managedScope?.guard) || !requireRequestAuthority(res, credentialCheck)) return;
       const server = makeMcpServer(requestPrincipal, managedScope?.guard);
@@ -741,6 +813,7 @@ export async function startHttpTransport(
         await Promise.allSettled([transport.close(), server.close()]);
       }
     } finally {
+      statelessInFlight = Math.max(0, statelessInFlight - 1);
       managedScope?.close();
     }
   };
@@ -883,6 +956,24 @@ export async function startHttpTransport(
         const parsed = await readLegacyOAuthSessionBody(req, res);
         if (!parsed) return;
         legacySessionBody = parsed.body;
+      } else if (
+        req.method === 'POST' &&
+        (Number(req.headers['content-length'] ?? 0) > DEFAULT_MAX_REQUEST_BODY_SIZE ||
+          process.env.FOLDERFORGE_MAX_MCP_BODY_BYTES !== undefined)
+      ) {
+        try {
+          legacySessionBody = await readJsonBody(req);
+        } catch (error) {
+          writeJson(res, 400, {
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32700,
+              message: error instanceof SyntaxError ? 'Invalid JSON request body' : String(error),
+            },
+          });
+          return;
+        }
       }
       if (!await requireManagedAuthority(res, session.managedAuthority?.guard) || !requireRequestAuthority(res, credentialCheck)) return;
       // A close or idle sweeper could remove the session during the broker
@@ -896,6 +987,8 @@ export async function startHttpTransport(
         fenceOAuthGetStream(res, credentialCheck.expiresAtMs);
       }
       session.activeRequests += 1;
+      session.totalRequests += 1;
+      requestsServed += 1;
       try {
         await session.transport.handleRequest(req, res, legacySessionBody);
       } finally {
@@ -948,7 +1041,13 @@ export async function startHttpTransport(
         return;
       }
       if (decision.era === 'modern') {
-        await handleModernMcp(req, res, principal, parsedBody, credentialSha256, credentialCheck);
+        statelessInFlight += 1;
+        requestsServed += 1;
+        try {
+          await handleModernMcp(req, res, principal, parsedBody, credentialSha256, credentialCheck);
+        } finally {
+          statelessInFlight = Math.max(0, statelessInFlight - 1);
+        }
         return;
       }
     }
@@ -958,13 +1057,16 @@ export async function startHttpTransport(
       return;
     }
 
-    const session = await createStatefulSession(principal, res, credentialSha256, credentialCheck);
+    const clientMeta = extractInitializeClientInfo(parsedBody);
+    const session = await createStatefulSession(principal, res, credentialSha256, credentialCheck, clientMeta);
     if (!session) return;
     if (!await requireManagedAuthority(res, session.managedAuthority?.guard) || !requireRequestAuthority(res, credentialCheck)) {
       await closeSession(session.id, 'project_scope_changed');
       return;
     }
     session.activeRequests += 1;
+    session.totalRequests += 1;
+    requestsServed += 1;
     try {
       await session.transport.handleRequest(req, res, parsedBody);
     } catch (error) {
@@ -1155,6 +1257,7 @@ export async function startHttpTransport(
 
   http.on('close', () => {
     clearInterval(sweeper);
+    unregisterTelemetry();
     for (const session of [...sessions.values()]) {
       void closeSession(session.id, 'server_shutdown');
     }
@@ -1183,6 +1286,7 @@ export async function startHttpTransport(
     });
   }).catch(error => {
     clearInterval(sweeper);
+    unregisterTelemetry();
     throw error;
   });
 

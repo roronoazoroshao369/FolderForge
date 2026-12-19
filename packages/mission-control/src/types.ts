@@ -138,10 +138,36 @@ export interface ToolsCatalog {
   presets?: Record<string, { groups: string[]; toolCount: number; note?: string }>;
 }
 
+export interface ActiveMcpClientSessionView {
+  id: string;
+  instanceId: string;
+  authMode: string;
+  clientName?: string;
+  clientVersion?: string;
+  connectedAt: string;
+  lastUsedAt: string;
+  activeRequests: number;
+  totalRequests: number;
+}
+
+export interface McpConcurrencySnapshot {
+  unlimitedSessions: boolean;
+  unlimitedTools: boolean;
+  maxBodyBytes: number;
+  activeTransports: number;
+  activeSessions: number;
+  inFlightRequests: number;
+  totalSessionsCreated: number;
+  totalRequestsServed: number;
+  sessions: ActiveMcpClientSessionView[];
+}
+
 export interface StatusSnapshot {
   policy?: { mode?: string };
   workspace?: { projectRoot?: string; allowedDirectories?: string[]; browsePoint?: string };
-  server?: { version?: string };
+  server?: { name?: string; transport?: string; version?: string };
+  tools?: { active?: number; total?: number };
+  mcpRuntime?: McpConcurrencySnapshot;
 }
 
 /** Response shape of POST /fs/browse. */

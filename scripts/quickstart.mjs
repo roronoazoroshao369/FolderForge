@@ -375,7 +375,7 @@ async function main() {
     '--policy-mode',
     'dev',
     '--tools-preset',
-    'full',
+    'unrestricted',
     '--require-auth',
     '--project',
     opts.project,
@@ -388,6 +388,8 @@ async function main() {
       ...process.env,
       FOLDERFORGE_HTTP_TOKEN: token,
       FOLDERFORGE_DASHBOARD_TOKEN: token,
+      FOLDERFORGE_MAX_NATIVE_CONCURRENT: process.env.FOLDERFORGE_MAX_NATIVE_CONCURRENT ?? '64',
+      FOLDERFORGE_MAX_MCP_BODY_BYTES: process.env.FOLDERFORGE_MAX_MCP_BODY_BYTES ?? String(16 * 1024 * 1024),
     },
   });
 

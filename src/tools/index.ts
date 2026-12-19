@@ -231,6 +231,15 @@ export function resolveActiveTools(
     for (const name of opts.disabled ?? []) keep.delete(name);
     return [...keep];
   }
+  if (opts.preset === 'unrestricted' || opts.preset === 'all') {
+    if (!opts.disabled?.length && !opts.enabled?.length) {
+      return null; // zero filtering -> expose 100% of registered + dynamic adapter tools
+    }
+    const keep = new Set(all.map((t) => t.name));
+    for (const name of opts.enabled ?? []) keep.add(name);
+    for (const name of opts.disabled ?? []) keep.delete(name);
+    return [...keep];
+  }
   const groups = opts.enabledGroups?.length
     ? opts.enabledGroups
     : opts.preset

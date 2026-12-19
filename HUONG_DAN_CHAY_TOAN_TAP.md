@@ -100,17 +100,17 @@ node scripts/check-roadmap-coverage.mjs
 
 ## 5. Quản trị trên Mission Control Dashboard & Kết nối AI Agent
 
-1. **Đăng nhập Dashboard**:
-   - Mở `http://localhost:7420` -> vào mục **Settings** ở thanh bên trái.
-   - Dán `FOLDERFORGE_MCP_TOKEN` vào ô **Dashboard bearer token** -> bấm **Save & reload**.
-2. **Xem trạng thái công cụ & giác quan**:
-   - Vào mục **Tools** -> thẻ **Host Capabilities & Senses** ở trên cùng hiển thị rõ công cụ nào đang `available` (xanh), `degraded` (vàng), hoặc `missing` (xám), kèm nút **Re-scan** để quét lại tức thì.
-   - Bên dưới là danh mục đầy đủ **369 công cụ bản địa** được phân nhóm rõ ràng.
-3. **Tạo cấu hình kết nối MCP chỉ với 1 cú nhấp chuột**:
-   - Vào mục **Settings -> Quick MCP Client Config**.
-   - Chọn loại Client (**Web AI Agent / ChatGPT**, **Claude Desktop**, **Cursor**, **Codex CLI**, hoặc **cURL**), chọn chế độ xác thực (**Bearer Token**, **API Key**, **OAuth 2.1**) và nhóm công cụ (**full**, **coding**, **web**, **creative**, **readonly**) -> bấm **Copy config**.
+1. **Đăng nhập & Theo dõi Đa Tác tử AI Song song (Neural Bus)**:
+   - Mở `http://localhost:7420/app/` (hoặc nhấp đúp trình khởi chạy 1 chạm — hệ thống tự gắn sẵn token xác thực!).
+   - Ngay tại trang **Overview**, bảng **Neural Concurrency & Sensory Plane** hiển thị trực tiếp số lượng AI Agent đang kết nối đồng thời (`UNLIMITED` — không giới hạn số phiên MCP), số lệnh đang thực thi song song (`In-flight parallel calls`), trần gói tin `16 MB`, và danh sách trực tiếp từng AI Client đang kết nối (`chatgpt-web`, `claude-desktop`, `cursor-ide`, `codex-cli`, ...).
+2. **Xem trạng thái công cụ & Kiến trúc Giác quan AI**:
+   - Vào mục **Tools & Senses** -> thẻ **Host Capabilities & Senses** hiển thị rõ công cụ nào đang `available`, `degraded`, hoặc `missing` kèm nút **Re-scan**.
+   - Bảng **AI Sensory Organ Architecture** phân nhóm trực quan toàn bộ giác quan & tay chân của máy tính cho AI (**Vision & Eyes**, **Motor Hands & Shell**, **3D & Game Cortex**, **Memory & Governance**). Chế độ **`unrestricted`** mở khóa 100% toàn bộ **369 công cụ bản địa** cùng toàn bộ công cụ Child MCP động mà không lọc bỏ bất kỳ năng lực nào.
+3. **Tạo cấu hình kết nối Đa AI Agent chỉ với 1 cú nhấp chuột**:
+   - Vào mục **Settings & MCP -> Quick MCP Client Config**.
+   - Chọn loại Client (**Web AI / ChatGPT**, **Claude Desktop**, **Cursor IDE**, **Codex CLI**, **Parallel SDK** cho dàn AI chạy đồng thời qua `Promise.all`, hoặc **cURL Smoke**), chọn chế độ xác thực (**Bearer Token**, **API Key**, **OAuth 2.1**) và nhóm công cụ (**unrestricted**, **full**, **vibe**, **vibe-lite**, **godot**, **readonly**, **adaptive**) -> bấm **Copy config**.
 4. **Mở kết nối ra Internet cho Web AI Agent (ChatGPT / Claude Web)**:
-   - **Cách A — Qua tab Tunnels trên Dashboard**: Vào mục **Tunnels**, khởi tạo Quick Tunnel (`trycloudflare.com`), liên kết tài khoản Cloudflare để tạo tên miền phụ cố định (`mcp.tenmiencuaban.com`), hoặc liên kết **OpenAI Secure MCP Tunnel**. Sau khi tunnel chạy, bấm **Copy MCP URL** hoặc **Copy Web MCP JSON** ngay trên dòng tunnel đó.
+   - **Cách A — Qua tab Tunnels trên Dashboard**: Vào mục **Tunnels**, khởi tạo Quick Tunnel (`trycloudflare.com`), liên kết tài khoản Cloudflare để tạo tên miền phụ cố định (`mcp.tenmiencuaban.com`), hoặc liên kết **OpenAI Secure MCP Tunnel**.
    - **Cách B — Qua Docker Compose Cloudflare Profile**: Điền `CLOUDFLARE_TUNNEL_TOKEN` vào `.env` và chạy:
      ```bash
      docker compose --profile cloudflare up -d
@@ -119,11 +119,13 @@ node scripts/check-roadmap-coverage.mjs
 
 ---
 
-## 6. Tổng hợp các năng lực chuyên sâu đã tích hợp sẵn (Wave 1 → Wave 4)
+## 6. Tổng hợp các năng lực chuyên sâu đã tích hợp sẵn (Wave 1 → Wave 4 + Boutique Studio & Unlimited Parallel AI)
 
-- **Multi-Project Gateway song song**: Tách riêng luồng SSE (`maxSseStreams`) không chặn lệnh `POST`/`DELETE`, hỗ trợ `toolsPreset`/`policyMode` theo từng dự án và xác thực OAuth 2.1.
+- **Không giới hạn số lượng AI dùng đồng thời & Không giới hạn giác quan (`unrestricted`)**: Streamable HTTP MCP `:7410/mcp` cho phép vô hạn phiên AI kết nối cùng lúc (stateful & stateless), nâng trần gói tin JSON-RPC lên `16 MB` (`FOLDERFORGE_MAX_MCP_BODY_BYTES`), nâng mặc định lập lịch công bằng đa dự án lên `64` luồng toàn cục / `32` luồng mỗi dự án, và cho phép tối đa `64` phiên chia sẻ màn hình bản địa đồng thời trên Windows/macOS (`FOLDERFORGE_MAX_NATIVE_CONCURRENT=64`).
+- **Giao diện Boutique Studio ("Tactical Obsidian Forge")**: Thiết kế chuẩn studio chuyên nghiệp, 100% màu khai báo qua CSS Custom Properties theo tỷ lệ `60/30/10`, bộ 3 font cá tính (`Space Grotesk` + `Plus Jakarta Sans` + `JetBrains Mono`), đạt tương phản WCAG AA và hiển thị mượt từ mobile `375px` đến desktop `1440px`.
+- **Multi-Project Gateway song song**: Tách riêng luồng SSE (`maxSseStreams`) không chặn lệnh `POST`/`DELETE`, hỗ trợ `toolsPreset`/`policyMode` (kể cả `unrestricted`) theo từng dự án và xác thực OAuth 2.1.
 - **Browser song song & ổn định**: Tự động gom và lưu đệm `listTools()` (30 giây), truyền `AbortSignal` hủy tức thì, đổi kích thước khung nhìn qua `browser_resize` không làm sập phiên trình duyệt dùng chung, xử lý mượt ảnh chụp PNG độ phân giải cao.
-- **Desktop Computer-Use & Xvfb Pool (`desktop_*`)**: Cấp màn hình ảo riêng `:100`–`:199` cho từng agent trên Linux/Docker, chụp ảnh màn hình/cửa sổ trả trực tiếp ảnh xem được cho Web AI, điều khiển chuột/phím/clipboard an toàn và đọc cây giao diện Accessibility.
+- **Desktop Computer-Use & Xvfb Pool (`desktop_*`)**: Cấp màn hình ảo riêng `:100`–`:199` cho từng agent trên Linux/Docker (hoặc chia sẻ song song màn hình thật trên Windows/macOS), chụp ảnh màn hình/cửa sổ trả trực tiếp ảnh xem được cho Web AI, điều khiển chuột/phím/clipboard an toàn và đọc cây giao diện Accessibility.
 - **Scoped Host Capability Broker (`capability_grant_*`)**: Cấp quyền truy cập màn hình, GPU, Blender, Godot, Docker có thời hạn (`ttlMs` tối đa 24h) và thu hồi tức thì.
 - **Sáng tạo 3D, 2D & Xử lý Media/Office (`blender_*`, `creative_*`, `media_*`, `office_document_convert`)**: Dựng/chỉnh sửa `.blend`, render preview và xuất `.glb` qua Blender headless; tạo/sửa file `.svg` nhiều lớp theo `id` và xuất PNG/PDF qua Inkscape/GIMP; cắt/nén video bằng `ffmpeg`; chuyển đổi tài liệu song song không khóa profile bằng LibreOffice headless.
 - **Godot 4 song song & Remote Child MCP**: Chạy nhiều phiên playtest Godot cùng lúc trên các cổng tự động với xác thực HMAC `FFG1` và độ chính xác UV chuẩn float32; gắn thêm bất kỳ MCP Server bên ngoài nào qua cả `stdio`, `http` và `sse`.

@@ -211,7 +211,12 @@ export class VirtualDisplayPool {
     this.startupCheckMs = deps.startupCheckMs ?? (this.hasCustomSpawn ? 5 : 25);
     this.minDisplayNum = deps.minDisplayNum ?? MIN_DISPLAY_NUM;
     this.maxDisplayNum = deps.maxDisplayNum ?? MAX_DISPLAY_NUM;
-    this.maxNativeConcurrent = deps.maxNativeConcurrent ?? 1;
+    const envNativeMax = Number(process.env.FOLDERFORGE_MAX_NATIVE_CONCURRENT);
+    const defaultNativeMax =
+      Number.isSafeInteger(envNativeMax) && envNativeMax >= 1 && envNativeMax <= 1024
+        ? envNativeMax
+        : 1;
+    this.maxNativeConcurrent = deps.maxNativeConcurrent ?? defaultNativeMax;
     this.defaultTtlMs = deps.defaultTtlMs ?? DEFAULT_TTL_MS;
     this.maxTtlMs = deps.maxTtlMs ?? MAX_TTL_MS;
     this.nativeAuthorizedOwners = deps.nativeAuthorizedOwners

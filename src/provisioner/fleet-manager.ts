@@ -213,7 +213,7 @@ export interface FleetManagerOptions {
   resolveTrustedHostConsent?: () => TrustedHostConsentService | null;
 }
 
-export const FLEET_TOOLS_PRESETS = ['vibe', 'vibe-lite', 'readonly', 'full', 'godot', 'adaptive'] as const;
+export const FLEET_TOOLS_PRESETS = ['vibe', 'vibe-lite', 'readonly', 'full', 'unrestricted', 'godot', 'adaptive'] as const;
 export const FLEET_POLICY_MODES = ['readonly', 'safe', 'dev', 'danger'] as const;
 export const FLEET_AUTH_MODES = ['none', 'token', 'api-key', 'oauth'] as const;
 
