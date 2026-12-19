@@ -866,7 +866,7 @@ async function main(): Promise<void> {
       host: dashHost,
       ...(sshOperatorRuntime ? { sshOperatorBroker: sshOperatorRuntime.broker } : {}),
       port: config.server.dashboard.port,
-      ...(token ? { token } : {}),
+      ...(token ? { token, requireAuth: true } : {}),
     });
     // Keep the synchronous Dashboard factory's existing API; the CLI owns
     // this listener and must observe bind success or rejection before startup

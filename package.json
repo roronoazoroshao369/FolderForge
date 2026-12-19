@@ -87,6 +87,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "start": "node dist/main.js",
+    "quickstart": "node scripts/quickstart.mjs",
     "setup:browser": "node dist/main.js setup browser",
     "prepare": "npm run build",
     "typecheck": "npm run build:adapter-godot && tsc -p tsconfig.json --noEmit",

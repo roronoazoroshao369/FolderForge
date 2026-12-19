@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir as osHomedir } from 'node:os';
-import { delimiter, isAbsolute, join, resolve, sep } from 'node:path';
+import { delimiter, isAbsolute, join, resolve, sep, win32 as pathWin32 } from 'node:path';
 
 export type CapabilityStatus = 'available' | 'missing' | 'degraded';
 
@@ -263,6 +263,7 @@ function probeSimpleBinary(
     category: CapabilityCategory;
     envKeys?: string[];
     binaries: string[];
+    candidatePaths?: string[];
     versionArgs: string[];
   }
 ): HostCapabilityEntry {
@@ -278,6 +279,15 @@ function probeSimpleBinary(
 
   if (!binaryPath) {
     binaryPath = findFirstBinary(deps, options.binaries);
+  }
+
+  if (!binaryPath && options.candidatePaths) {
+    for (const candidate of options.candidatePaths) {
+      if (candidate && safeExists(deps, candidate)) {
+        binaryPath = candidate;
+        break;
+      }
+    }
   }
 
   if (!binaryPath) {
@@ -305,6 +315,29 @@ function probeSimpleBinary(
     path: binaryPath,
     ...(version ? { version } : {}),
   };
+}
+
+function windowsProgramDirs(deps: CapabilityProbeDeps): string[] {
+  if (deps.platform !== 'win32') return [];
+  const candidates = [
+    deps.env.ProgramFiles?.trim() || 'C:\\Program Files',
+    deps.env['ProgramFiles(x86)']?.trim() || 'C:\\Program Files (x86)',
+    deps.env.LOCALAPPDATA?.trim()
+      ? pathWin32.join(deps.env.LOCALAPPDATA.trim(), 'Programs')
+      : '',
+  ].filter(Boolean);
+  return [...new Set(candidates)];
+}
+
+function macHomebrewPrefixes(deps: CapabilityProbeDeps, binaries: string[]): string[] {
+  if (deps.platform !== 'darwin') return [];
+  const out: string[] = [];
+  for (const prefix of ['/opt/homebrew/bin', '/usr/local/bin']) {
+    for (const bin of binaries) {
+      out.push(join(prefix, bin));
+    }
+  }
+  return out;
 }
 
 function detectPlaywright(deps: CapabilityProbeDeps): HostCapabilityEntry {
@@ -388,6 +421,7 @@ function detectChromium(deps: CapabilityProbeDeps): HostCapabilityEntry {
     'chromium',
     'chromium-browser',
     'google-chrome',
+    'chrome',
     'msedge',
   ]);
   if (binPath) {
@@ -406,10 +440,44 @@ function detectChromium(deps: CapabilityProbeDeps): HostCapabilityEntry {
     };
   }
 
+  if (deps.platform === 'win32') {
+    const localAppData = deps.env.LOCALAPPDATA?.trim();
+    const winBrowsers = [
+      ...windowsProgramDirs(deps).flatMap((dir) => [
+        pathWin32.join(dir, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        pathWin32.join(dir, 'Chromium', 'Application', 'chrome.exe'),
+        pathWin32.join(dir, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        pathWin32.join(dir, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      ]),
+      ...(localAppData
+        ? [
+            pathWin32.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+            pathWin32.join(localAppData, 'Chromium', 'Application', 'chrome.exe'),
+            pathWin32.join(localAppData, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+          ]
+        : []),
+    ];
+    for (const exePath of winBrowsers) {
+      if (safeExists(deps, exePath)) {
+        return {
+          id: 'chromium',
+          label: 'Chromium',
+          category: 'browser',
+          status: 'available',
+          available: true,
+          path: exePath,
+          detail: 'Windows installed browser',
+        };
+      }
+    }
+  }
+
   if (deps.platform === 'darwin') {
     const macApps = [
       '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
     ];
     for (const appPath of macApps) {
       if (safeExists(deps, appPath)) {
@@ -472,7 +540,7 @@ function detectDocker(deps: CapabilityProbeDeps): HostCapabilityEntry {
       category: 'sandbox',
       status: 'missing',
       available: false,
-      detail: 'docker CLI not found on PATH',
+      detail: 'Optional (FolderForge runs natively in process mode without Docker)',
     };
   }
 
@@ -682,6 +750,32 @@ function detectGpu(deps: CapabilityProbeDeps): HostCapabilityEntry {
     }
   }
 
+  if (deps.platform === 'win32') {
+    const ps = safeWhich(deps, 'powershell') ?? 'powershell.exe';
+    const result = safeExec(
+      deps,
+      ps,
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '(Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty Name)',
+      ],
+      1_500
+    );
+    const model = result.ok ? firstLine(result.stdout) : '';
+    if (model) {
+      return {
+        id: 'gpu',
+        label: 'GPU',
+        category: 'compute',
+        status: 'available',
+        available: true,
+        detail: model,
+      };
+    }
+  }
+
   return {
     id: 'gpu',
     label: 'GPU',
@@ -690,6 +784,19 @@ function detectGpu(deps: CapabilityProbeDeps): HostCapabilityEntry {
     available: false,
     detail: 'No supported GPU device detected',
   };
+}
+
+function windowsBlenderCandidates(deps: CapabilityProbeDeps): string[] {
+  if (deps.platform !== 'win32') return [];
+  const out: string[] = [];
+  for (const dir of windowsProgramDirs(deps)) {
+    const foundation = pathWin32.join(dir, 'Blender Foundation');
+    if (!safeExists(deps, foundation)) continue;
+    for (const sub of safeReaddir(deps, foundation).sort().reverse()) {
+      out.push(pathWin32.join(foundation, sub, 'blender.exe'));
+    }
+  }
+  return out;
 }
 
 export function detectHostCapabilities(
@@ -718,6 +825,8 @@ export function detectHostCapabilities(
       partialDeps.resolvePackageVersion ?? defaultResolvePackageVersion,
   };
 
+  const winDirs = windowsProgramDirs(deps);
+
   const capabilities: HostCapabilityEntry[] = [
     detectPlaywright(deps),
     detectChromium(deps),
@@ -727,6 +836,12 @@ export function detectHostCapabilities(
       category: 'creative',
       envKeys: ['GODOT_BIN'],
       binaries: ['godot', 'godot4'],
+      candidatePaths: [
+        ...macHomebrewPrefixes(deps, ['godot', 'godot4']),
+        ...(deps.platform === 'darwin'
+          ? ['/Applications/Godot.app/Contents/MacOS/Godot']
+          : []),
+      ],
       versionArgs: ['--version'],
     }),
     probeSimpleBinary(deps, {
@@ -735,6 +850,13 @@ export function detectHostCapabilities(
       category: 'creative',
       envKeys: ['BLENDER_BIN'],
       binaries: ['blender'],
+      candidatePaths: [
+        ...macHomebrewPrefixes(deps, ['blender']),
+        ...(deps.platform === 'darwin'
+          ? ['/Applications/Blender.app/Contents/MacOS/Blender']
+          : []),
+        ...windowsBlenderCandidates(deps),
+      ],
       versionArgs: ['--version'],
     }),
     probeSimpleBinary(deps, {
@@ -742,6 +864,16 @@ export function detectHostCapabilities(
       label: 'GIMP',
       category: 'creative',
       binaries: ['gimp', 'gimp-console'],
+      candidatePaths: [
+        ...macHomebrewPrefixes(deps, ['gimp']),
+        ...(deps.platform === 'darwin'
+          ? ['/Applications/GIMP.app/Contents/MacOS/gimp']
+          : []),
+        ...winDirs.flatMap((d) => [
+          pathWin32.join(d, 'GIMP 2', 'bin', 'gimp-console-2.10.exe'),
+          pathWin32.join(d, 'GIMP 2', 'bin', 'gimp-2.10.exe'),
+        ]),
+      ],
       versionArgs: ['--version'],
     }),
     probeSimpleBinary(deps, {
@@ -749,6 +881,13 @@ export function detectHostCapabilities(
       label: 'Inkscape',
       category: 'creative',
       binaries: ['inkscape'],
+      candidatePaths: [
+        ...macHomebrewPrefixes(deps, ['inkscape']),
+        ...(deps.platform === 'darwin'
+          ? ['/Applications/Inkscape.app/Contents/MacOS/inkscape']
+          : []),
+        ...winDirs.map((d) => pathWin32.join(d, 'Inkscape', 'bin', 'inkscape.exe')),
+      ],
       versionArgs: ['--version'],
     }),
     probeSimpleBinary(deps, {
@@ -756,6 +895,7 @@ export function detectHostCapabilities(
       label: 'FFmpeg',
       category: 'media',
       binaries: ['ffmpeg'],
+      candidatePaths: [...macHomebrewPrefixes(deps, ['ffmpeg'])],
       versionArgs: ['-version'],
     }),
     probeSimpleBinary(deps, {
@@ -763,6 +903,13 @@ export function detectHostCapabilities(
       label: 'LibreOffice',
       category: 'office',
       binaries: ['soffice', 'libreoffice'],
+      candidatePaths: [
+        ...macHomebrewPrefixes(deps, ['soffice', 'libreoffice']),
+        ...(deps.platform === 'darwin'
+          ? ['/Applications/LibreOffice.app/Contents/MacOS/soffice']
+          : []),
+        ...winDirs.map((d) => pathWin32.join(d, 'LibreOffice', 'program', 'soffice.exe')),
+      ],
       versionArgs: ['--version'],
     }),
     detectDocker(deps),
@@ -771,6 +918,7 @@ export function detectHostCapabilities(
       label: 'Podman',
       category: 'sandbox',
       binaries: ['podman'],
+      candidatePaths: [...macHomebrewPrefixes(deps, ['podman'])],
       versionArgs: ['--version'],
     }),
     detectDisplay(deps),

@@ -14,7 +14,31 @@ This guide explains how to self-host **FolderForge** with **Mission Control Dash
 
 ---
 
-## 2. Quick Start with Docker Compose (Recommended — Linux, macOS, Windows)
+## 2. Option 1 (Recommended — No Docker Required): 1-Click Launch on Windows, macOS & Linux
+
+FolderForge runs **100% natively without Docker** on **Windows, macOS, and Linux** using governed `process` mode (enforcing workspace path boundaries, blocked command rules, secret redaction, and audit logging out of the box). Only **Node.js `>= 22.0.0` LTS** (`https://nodejs.org/`) is required.
+
+### 1-Click Launchers (Auto-Install, Auto-Build, Auto-Sign-In & Open Browser)
+Unzip the repository and launch directly for your OS:
+- **Windows**: Double-click **`Start-FolderForge.bat`** in File Explorer.
+- **macOS**: Double-click **`Start-FolderForge.command`** in Finder.
+- **Linux**: Run `./start-folderforge.sh` (or double-click and choose *Run in Terminal*).
+- **Any OS (Terminal)**:
+  ```bash
+  npm run quickstart
+  ```
+
+On the very first run, `scripts/quickstart.mjs` automatically installs root + Mission Control dependencies, compiles the TypeScript runtime and React SPA, generates a persistent `0600` credential in `.folderforge/quickstart-auth.json`, starts both **HTTP MCP (`:7410/mcp`)** and **Mission Control Dashboard (`:7420/app`)**, and **opens your default web browser already signed in**. Subsequent launches open the Dashboard in ~1 second.
+
+### Check Host Capabilities (`doctor --json`)
+```bash
+node dist/main.js doctor --json
+```
+Automatically detects installed browsers and creative/media/office apps across standard Windows (`C:\Program Files\...`), macOS (`/Applications/...`, Homebrew), and Linux paths even when Docker is not installed.
+
+---
+
+## 3. Option 2 (Optional): Containerized Self-Host with Docker Compose
 
 ### Docker Prerequisites
 - **Linux**: Docker Engine 24+ & Docker Compose v2
@@ -25,71 +49,13 @@ This guide explains how to self-host **FolderForge** with **Mission Control Dash
 ```bash
 cp .env.example .env
 ```
+Set a 32-byte hex `FOLDERFORGE_MCP_TOKEN` and point `FOLDERFORGE_HOST_WORKSPACE` to your host projects folder in `.env`.
 
-Generate a strong 32-byte token and set `FOLDERFORGE_MCP_TOKEN` in `.env`:
-
-- **Linux / macOS**:
-  ```bash
-  openssl rand -hex 32
-  ```
-- **Windows (PowerShell)**:
-  ```powershell
-  -join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) })
-  ```
-
-Update `FOLDERFORGE_HOST_WORKSPACE` in `.env` to point to the folder you want AI Agents to work in:
-- **Linux**: `/home/<user>/projects`
-- **macOS**: `/Users/<user>/projects`
-- **Windows**: `C:/Users/<user>/projects`
-
-### Step 2 — Launch FolderForge
+### Step 2 — Launch Container
 ```bash
 docker compose up -d --build
 ```
-
-Check health:
-```bash
-docker compose ps
-docker compose logs -f folderforge
-```
-
-### Step 3 — Open Mission Control Dashboard
-1. Open `http://localhost:7420` in your browser.
-2. Go to **Settings** -> paste your `FOLDERFORGE_MCP_TOKEN` (or `FOLDERFORGE_DASHBOARD_TOKEN`) -> **Save & reload**.
-3. Go to **Tools** -> review **Host Capabilities & Senses** (Playwright, Chromium, FFmpeg, Docker, Xvfb, GPU, etc.).
-4. Go to **Settings -> Quick MCP Client Config** to copy ready-to-paste configs for ChatGPT/Web AI Agents, Claude Desktop, Cursor, or Codex CLI.
-
----
-
-## 3. Native Host Mode (Maximum Hardware Access: GPU, Godot, Blender, GIMP, Local Docker)
-
-When you want AI Agents to use native desktop apps installed directly on your host (Godot, Blender, GIMP, Inkscape, LibreOffice, native GPU, or Docker/Podman sandboxes):
-
-### Native Host Prerequisites
-- Node.js `>= 22.0.0`
-- Run `npm ci && npm run build` once in the repo root.
-
-### Check Host Capabilities (`doctor --json`)
-```bash
-node dist/main.js doctor --json
-```
-The `capabilities` field reports detected host tools and senses (`playwright`, `chromium`, `godot`, `blender`, `gimp`, `inkscape`, `ffmpeg`, `libreoffice`, `docker`, `podman`, `display`, `xvfb`, `gpu`).
-
-### Start Mission Control + HTTP MCP
-- **Linux / macOS**:
-  ```bash
-  export FOLDERFORGE_MCP_TOKEN="$(openssl rand -hex 32)"
-  node dist/main.js --http --port 7410 --dashboard-port 7420 \
-    --policy-mode dev --tools-preset full --require-auth \
-    --token "$FOLDERFORGE_MCP_TOKEN"
-  ```
-- **Windows (PowerShell)**:
-  ```powershell
-  $env:FOLDERFORGE_MCP_TOKEN = -join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) })
-  node dist/main.js --http --port 7410 --dashboard-port 7420 `
-    --policy-mode dev --tools-preset full --require-auth `
-    --token $env:FOLDERFORGE_MCP_TOKEN
-  ```
+Then open `http://localhost:7420` in your browser and use **Settings -> Quick MCP Client Config** to copy ready-to-paste snippets for Web & CLI AI Agents.
 
 ---
 

@@ -14,115 +14,63 @@ Tài liệu này hướng dẫn từng bước từ A đến Z để giải nén
 
 ---
 
-## 2. Cách 1 — Chạy nhanh bằng Docker Compose (Khuyên dùng trên mọi hệ điều hành)
+## 2. Cách 1 (Khuyên dùng — KHÔNG CẦN DOCKER) — Click chạy ngay 1 chạm trên Windows, macOS, Linux
 
-Phù hợp nhất khi bạn muốn dựng nhanh **Mission Control Dashboard + HTTP MCP + Trình duyệt Chromium + Xvfb** chỉ với vài lệnh.
+FolderForge được thiết kế để **chạy trực tiếp 100% không cần Docker** trên cả **Windows, macOS và Linux** (sử dụng cơ chế cách ly tiến trình bản địa `sandbox.mode = process` kèm đầy đủ rào chắn đường dẫn, chặn lệnh nguy hiểm, quét khóa bí mật và nhật ký kiểm toán). Bạn chỉ cần cài **Node.js 22 LTS** một lần duy nhất (tải tại `https://nodejs.org/`), sau đó bấm chạy file khởi động tương ứng với hệ điều hành:
 
-### Yêu cầu trước khi chạy Docker
-- **Windows**: Cài đặt Docker Desktop (bật WSL 2 backend).
-- **macOS**: Cài đặt Docker Desktop, OrbStack hoặc Colima.
-- **Linux**: Cài đặt Docker Engine 24+ và Docker Compose v2.
+### Dành cho người dùng phổ thông (Click đúp là mở thẳng Dashboard)
 
-### Các bước khởi chạy Docker Compose
+Giải nén thư mục `FolderForge/` rồi mở trực tiếp theo hệ điều hành của bạn:
 
-**Bước 1: Tạo tệp cấu hình `.env`**
-
-Mở Terminal (hoặc PowerShell trên Windows) tại thư mục gốc `FolderForge` vừa giải nén:
-
-```bash
-cp .env.example .env
-```
-
-**Bước 2: Sinh khóa bảo mật `FOLDERFORGE_MCP_TOKEN` (tối thiểu 32 ký tự)**
-
-- Trên **Linux / macOS**:
+- **Trên Windows (10 / 11)**: Nháy đúp chuột vào file **`Start-FolderForge.bat`** ngay ngoài thư mục gốc.
+- **Trên macOS (Apple Silicon / Intel)**: Nháy đúp chuột vào file **`Start-FolderForge.command`** trong Finder *(nếu macOS hỏi quyền mở lần đầu, bấm Chuột phải -> Open)*.
+- **Trên Linux (Ubuntu / Debian / Fedora / Arch)**: Nháy đúp hoặc mở Terminal chạy:
   ```bash
-  openssl rand -hex 32
+  ./start-folderforge.sh
   ```
-- Trên **Windows (PowerShell)**:
-  ```powershell
-  -join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) })
+- **Hoặc gõ 1 lệnh duy nhất trên mọi hệ điều hành**:
+  ```bash
+  npm run quickstart
   ```
 
-Mở tệp `.env` vừa tạo và điền 2 thông số quan trọng nhất:
-1. `FOLDERFORGE_MCP_TOKEN=<chuỗi_64_ký_tự_hex_vừa_sinh>`
-2. `FOLDERFORGE_HOST_WORKSPACE=<đường_dẫn_thư_mục_làm_việc_trên_máy_bạn>`
-   - Ví dụ Windows: `C:/Users/TenBan/Projects`
-   - Ví dụ macOS: `/Users/TenBan/Projects`
-   - Ví dụ Linux: `/home/tenban/projects`
-   *(Nếu muốn bật sẵn FFmpeg, LibreOffice và Inkscape bên trong container, đổi `INSTALL_MEDIA_TOOLS=true` trong `.env`).*
-
-**Bước 3: Dựng và chạy container**
-
-```bash
-docker compose up -d --build
-```
-
-Kiểm tra trạng thái hoạt động:
-
-```bash
-docker compose ps
-docker compose logs -f folderforge
-```
-
-Khi thấy dòng báo dịch vụ lắng nghe ở cổng `7410` và `7420`, mở trình duyệt tại **`http://localhost:7420`**.
+### Điều gì tự động diễn ra khi bạn bấm chạy? (User không cần cấu hình tay)
+1. **Tự động cài đặt & biên dịch (chỉ ở lần mở đầu tiên)**: Script `scripts/quickstart.mjs` tự kiểm tra và cài đặt thư viện + biên dịch giao diện **Mission Control Dashboard** nếu chưa có; từ lần mở thứ 2 trở đi khởi động chỉ mất **~1 giây**.
+2. **Tự động sinh & lưu khóa bảo mật (`0600`)**: Tự tạo mã token ngẫu nhiên 64 ký tự lưu an toàn tại `.folderforge/quickstart-auth.json` và dùng lại ổn định qua các lần khởi động lại.
+3. **Tự động chọn cổng trống & chống chạy trùng**: Mặc định mở `http://127.0.0.1:7420/app` (Dashboard) và `http://127.0.0.1:7410/mcp` (Web/CLI MCP). Nếu bạn lỡ nháy đúp lần nữa khi ứng dụng đang chạy, hệ thống không báo lỗi trùng cổng mà tự mở lại tab Dashboard cho bạn.
+4. **Tự động mở trình duyệt & đăng nhập sẵn**: Trình duyệt mặc định (Chrome, Edge, Safari, Firefox...) tự bật lên và đăng nhập thẳng vào **Mission Control Dashboard** mà không cần copy-paste token.
+5. **Tự động nhận diện phần mềm & GPU trên máy thật**: Không cần chỉnh biến môi trường `PATH`, hệ thống tự dò thấy Chrome/Edge, LibreOffice, Blender, GIMP, Inkscape, Godot, FFmpeg và GPU (NVIDIA / AMD / Apple Silicon / Windows GPU) cài sẵn trong `C:\Program Files\...` hoặc `/Applications/...`.
 
 ---
 
-## 3. Cách 2 — Chạy trực tiếp trên máy thật (Native Host Mode)
+## 3. Cách 2 (Tùy chọn) — Chạy đóng gói bằng Docker Compose
 
-Chế độ này giúp AI Agent tận dụng **100% phần cứng và phần mềm cài trực tiếp trên máy chủ của bạn**: GPU vật lý, Docker/Podman cục bộ, Blender, Godot 4, GIMP, Inkscape, FFmpeg, LibreOffice và điều khiển màn hình Desktop.
+Nếu bạn chạy trên máy chủ VPS hoặc muốn đóng gói sẵn môi trường container Linux độc lập kèm Chromium + màn hình ảo Xvfb, bạn có thể dùng Docker Compose.
 
-### Yêu cầu cho Native Host Mode
-- **Node.js `>= 22.0.0`** và `npm >= 10` (kiểm tra bằng `node -v`).
+### Yêu cầu trước khi chạy Docker
+- **Windows**: Docker Desktop (bật WSL 2 backend).
+- **macOS**: Docker Desktop, OrbStack hoặc Colima.
+- **Linux**: Docker Engine 24+ và Docker Compose v2.
 
-### Cài đặt & Biên dịch lần đầu
+### Các bước khởi chạy Docker Compose
 
-```bash
-npm ci
-npm --prefix packages/mission-control ci
-npm run build
-```
+1. Tạo tệp `.env` từ mẫu:
+   ```bash
+   cp .env.example .env
+   ```
+2. Điền khóa `FOLDERFORGE_MCP_TOKEN` (tối thiểu 32 ký tự) và thư mục làm việc `FOLDERFORGE_HOST_WORKSPACE` vào `.env`.
+3. Khởi chạy container:
+   ```bash
+   docker compose up -d --build
+   ```
+   Sau khi container chạy, mở trình duyệt tại `http://localhost:7420`.
 
-### Kiểm tra tự động năng lực & giác quan của máy (`CapabilityManifest`)
+### Chạy dòng lệnh chuyên sâu cho quản trị viên (Advanced CLI)
 
+Nếu muốn tự truyền cờ dòng lệnh tùy biến (không qua `quickstart`):
 ```bash
 node dist/main.js doctor --json
+node dist/main.js control start --port 7420
 ```
-
-Lệnh trên sẽ dò tự động toàn bộ 13 năng lực trên máy (`playwright`, `chromium`, `godot`, `blender`, `gimp`, `inkscape`, `ffmpeg`, `libreoffice`, `docker`, `podman`, `display`, `xvfb`, `gpu`).
-
-### Khởi chạy Server MCP + Mission Control Dashboard
-
-- **Trên Linux / macOS (Bash / Zsh)**:
-  ```bash
-  export FOLDERFORGE_MCP_TOKEN="$(openssl rand -hex 32)"
-  echo "Token cua ban: $FOLDERFORGE_MCP_TOKEN"
-
-  node dist/main.js --http \
-    --host 127.0.0.1 \
-    --port 7410 \
-    --dashboard-port 7420 \
-    --policy-mode dev \
-    --tools-preset full \
-    --require-auth \
-    --token "$FOLDERFORGE_MCP_TOKEN"
-  ```
-
-- **Trên Windows (PowerShell)**:
-  ```powershell
-  $env:FOLDERFORGE_MCP_TOKEN = -join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) })
-  Write-Host "Token cua ban: $env:FOLDERFORGE_MCP_TOKEN"
-
-  node dist/main.js --http `
-    --host 127.0.0.1 `
-    --port 7410 `
-    --dashboard-port 7420 `
-    --policy-mode dev `
-    --tools-preset full `
-    --require-auth `
-    --token $env:FOLDERFORGE_MCP_TOKEN
-  ```
 
 ---
 

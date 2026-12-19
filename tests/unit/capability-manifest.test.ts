@@ -365,4 +365,50 @@ describe('detectHostCapabilities', () => {
     expect(manifest.summary.total).toBe(13);
     expect(manifest.summary.missing).toBe(13);
   });
+
+  it('auto-detects standard Windows and macOS GUI apps without Docker or PATH edits', () => {
+    const winManifest = detectHostCapabilities(
+      minimalDeps({
+        platform: 'win32',
+        env: { ProgramFiles: 'C:\\Program Files' },
+        existsSync: (p) =>
+          p === 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' ||
+          p === 'C:\\Program Files\\LibreOffice\\program\\soffice.exe' ||
+          p === 'C:\\Program Files\\Blender Foundation' ||
+          p === 'C:\\Program Files\\Blender Foundation\\Blender 4.2\\blender.exe',
+        readdirSync: (p) =>
+          p === 'C:\\Program Files\\Blender Foundation' ? ['Blender 4.2'] : [],
+        exec: (cmd) => {
+          if (cmd.toLowerCase().includes('powershell')) {
+            return { ok: true, stdout: 'AMD Radeon RX 7800 XT', stderr: '', status: 0 };
+          }
+          return { ok: false, stdout: '', stderr: '', status: 1 };
+        },
+      })
+    );
+
+    expect(byId(winManifest.capabilities, 'chromium').available).toBe(true);
+    expect(byId(winManifest.capabilities, 'libreoffice').path).toBe(
+      'C:\\Program Files\\LibreOffice\\program\\soffice.exe'
+    );
+    expect(byId(winManifest.capabilities, 'blender').path).toBe(
+      'C:\\Program Files\\Blender Foundation\\Blender 4.2\\blender.exe'
+    );
+    expect(byId(winManifest.capabilities, 'gpu').detail).toBe('AMD Radeon RX 7800 XT');
+    expect(byId(winManifest.capabilities, 'docker').available).toBe(false);
+
+    const macManifest = detectHostCapabilities(
+      minimalDeps({
+        platform: 'darwin',
+        env: {},
+        existsSync: (p) =>
+          p === '/Applications/Blender.app/Contents/MacOS/Blender' ||
+          p === '/opt/homebrew/bin/ffmpeg',
+      })
+    );
+    expect(byId(macManifest.capabilities, 'blender').path).toBe(
+      '/Applications/Blender.app/Contents/MacOS/Blender'
+    );
+    expect(byId(macManifest.capabilities, 'ffmpeg').path).toBe('/opt/homebrew/bin/ffmpeg');
+  });
 });

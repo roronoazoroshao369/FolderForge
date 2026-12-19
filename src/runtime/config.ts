@@ -71,6 +71,10 @@ function applyEnvironmentOverrides(cfg: FolderForgeConfig): void {
     cfg.server.http.token = process.env.FOLDERFORGE_HTTP_TOKEN;
     delete process.env.FOLDERFORGE_HTTP_TOKEN;
   }
+  if (process.env.FOLDERFORGE_DASHBOARD_TOKEN !== undefined) {
+    cfg.server.dashboard.token = process.env.FOLDERFORGE_DASHBOARD_TOKEN;
+    delete process.env.FOLDERFORGE_DASHBOARD_TOKEN;
+  }
   const apiKeys = csv(process.env.FOLDERFORGE_HTTP_API_KEYS);
   if (apiKeys) cfg.server.http.apiKeys = apiKeys;
 
@@ -200,6 +204,8 @@ const DEFAULT_DENIED_GLOBS = [
   '**/.folderforge/fleet/**',
   '**/.folderforge/control-auth.json',
   '**/.folderforge/control-auth.json.*.tmp',
+  '**/.folderforge/quickstart-auth.json',
+  '**/.folderforge/quickstart-auth.json.*.tmp',
   '**/.folderforge/openai-tunnel-config.json',
   '**/.folderforge/openai-tunnel-config.json.*.tmp',
 ];
