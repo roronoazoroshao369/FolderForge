@@ -4,7 +4,13 @@ import type { ProcessManager } from '../managers/process-manager.js';
 import { defineTool } from './registry.js';
 import type { ToolDefinition, ToolContext, ToolResult } from '../core/types.js';
 import { defaultShell, quoteShellArg } from '../core/shell.js';
-import { GodotCli, GodotRuntime } from '#adapter-godot';
+import {
+  GodotCli,
+  GodotRuntime,
+  DEFAULT_GODOT_RUNTIME_PORT,
+  allocateFreeLoopbackPort,
+  parseBridgeReadyLine,
+} from '#adapter-godot';
 
 /**
  * Godot `game_*` tools - Step 1: adapter + headless read tier.
@@ -42,18 +48,52 @@ interface GodotRunBinding {
 }
 interface ManagedGodotRun {
   sessionId: string | null;
+  projectRoot: string;
   port: number;
   secret: string | null;
   binding: GodotRunBinding | null;
+  startedAt: number;
 }
 
-async function runBinding(ctx: ToolContext): Promise<GodotRunBinding> {
+interface ManagedGodotRunTable {
+  runs: ManagedGodotRun[];
+  activePorts: Set<number>;
+}
+
+const RUNTIME_TARGET_PROPS = {
+  sessionId: {
+    type: 'string',
+    description:
+      'Optional managed Godot process sessionId (from game_run_project) to target when multiple games are running.',
+  },
+  runtimePort: {
+    type: 'number',
+    description: 'Optional loopback TCP port of the Godot runtime bridge to target.',
+  },
+};
+
+function safeCanonicalRoot(root: string): string {
+  try {
+    return canonicalExistingPath(root);
+  } catch {
+    return root;
+  }
+}
+
+async function runBinding(ctx: ToolContext, targetRoot = ctx.projectRoot): Promise<GodotRunBinding> {
   const attachment = ctx.control?.workspaceAttachment;
-  const canonicalRoot = canonicalExistingPath(ctx.projectRoot);
-  if (ctx.control?.assertAuthority && !attachment) throw new Error('Godot managed workspace attachment unavailable.');
+  const canonicalRoot = canonicalExistingPath(targetRoot);
+  const activeWorkspaceRoot = canonicalExistingPath(ctx.projectRoot);
+  if (ctx.control?.assertAuthority && !attachment) {
+    throw new Error('Godot managed workspace attachment unavailable.');
+  }
   const grant = attachment ? await attachment() : null;
-  if (ctx.control?.signal?.aborted) throw new Error('Godot runtime call cancelled before dispatch.');
-  if (grant && !samePath(grant.canonicalRoot, canonicalRoot)) throw new Error('Godot managed workspace attachment changed.');
+  if (ctx.control?.signal?.aborted) {
+    throw new Error('Godot runtime call cancelled before dispatch.');
+  }
+  if (grant && !samePath(grant.canonicalRoot, activeWorkspaceRoot)) {
+    throw new Error('Godot managed workspace attachment changed.');
+  }
   return {
     canonicalRoot,
     workspaceFingerprint: grant?.workspaceFingerprint ?? null,
@@ -61,50 +101,205 @@ async function runBinding(ctx: ToolContext): Promise<GodotRunBinding> {
     role: ctx.control?.principal?.role ?? 'local',
   };
 }
+
 function sameRunBinding(binding: GodotRunBinding, caller: GodotRunBinding): boolean {
-  return samePath(binding.canonicalRoot, caller.canonicalRoot) &&
-    binding.workspaceFingerprint === caller.workspaceFingerprint && binding.principalId === caller.principalId &&
-    binding.role === caller.role;
+  return (
+    (binding.workspaceFingerprint !== null
+      ? isPathWithin(caller.canonicalRoot, binding.canonicalRoot)
+      : samePath(binding.canonicalRoot, caller.canonicalRoot)) &&
+    binding.workspaceFingerprint === caller.workspaceFingerprint &&
+    binding.principalId === caller.principalId &&
+    binding.role === caller.role
+  );
 }
 
-const managedRuns = new WeakMap<ProcessManager, ManagedGodotRun>();
+const managedRuns = new WeakMap<ProcessManager, ManagedGodotRunTable>();
+const globalActiveGodotPorts = new Set<number>();
 
-/** Build the runtime-bridge client (RUN channel) from the configured port. */
-async function runtime(ctx: ToolContext): Promise<GodotRuntime> {
+function getRunTable(processes: ProcessManager): ManagedGodotRunTable {
+  let table = managedRuns.get(processes);
+  if (!table) {
+    table = { runs: [], activePorts: new Set() };
+    managedRuns.set(processes, table);
+  }
+  return table;
+}
+
+function releaseManagedPort(table: ManagedGodotRunTable, port: number): void {
+  if (port > 0) {
+    table.activePorts.delete(port);
+    globalActiveGodotPorts.delete(port);
+  }
+}
+
+function isSessionRunning(processes: ProcessManager, sessionId: string | null): boolean {
+  if (!sessionId) return false;
+  return processes
+    .list()
+    .some((session) => session.sessionId === sessionId && session.status === 'running');
+}
+
+function syncManagedRunPort(
+  processes: ProcessManager,
+  table: ManagedGodotRunTable,
+  run: ManagedGodotRun
+): void {
+  if (!run.sessionId) return;
+  try {
+    if (typeof processes.isManaged === 'function' && !processes.isManaged(run.sessionId)) {
+      return;
+    }
+    const peeked = processes.peek(run.sessionId);
+    const ready = parseBridgeReadyLine(peeked.output);
+    if (ready && ready.port !== run.port) {
+      releaseManagedPort(table, run.port);
+      run.port = ready.port;
+      if (run.secret !== null) {
+        table.activePorts.add(ready.port);
+        globalActiveGodotPorts.add(ready.port);
+      }
+    }
+  } catch {
+    // Mocked or disposed process sessions may not expose buffered output.
+  }
+}
+
+function findLatestProjectRun(
+  runs: readonly ManagedGodotRun[],
+  canonicalRoot: string
+): ManagedGodotRun | undefined {
+  for (let i = runs.length - 1; i >= 0; i -= 1) {
+    const candidate = runs[i]!;
+    if (samePath(candidate.projectRoot, canonicalRoot)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+/** Build the runtime-bridge client (RUN channel) for the selected or active session/port. */
+async function runtime(
+  ctx: ToolContext,
+  args: Record<string, unknown> = {}
+): Promise<GodotRuntime> {
   const godot = ctx.container.config.adapters?.godot ?? {
     enabled: false,
     godotPath: 'godot',
     editorPort: 6550,
-    runtimePort: 9090,
+    runtimePort: DEFAULT_GODOT_RUNTIME_PORT,
   };
-  const processes: ProcessManager = ctx.container.processes;
-  const managed = managedRuns.get(processes);
-  if (!managed) {
-    // Only unbound external/manual games retain legacy compatibility.
-    return new GodotRuntime(godot, '127.0.0.1',
-      ctx.control?.workspaceAttachment || ctx.control?.assertAuthority ? null : undefined);
-  }
-  const binding = managed.binding;
-  const caller = await runBinding(ctx);
-  if (!binding || !sameRunBinding(binding, caller) || managedRuns.get(processes) !== managed) {
-    return new GodotRuntime({ runtimePort: managed.port }, '127.0.0.1', null);
-  }
-  if (!processes.list().some(session => session.sessionId === managed.sessionId && session.status === 'running')) {
-    managed.secret = null;
-  }
-  const key = managed.secret;
-  const revalidateAuthority = ctx.control?.assertAuthority || ctx.control?.workspaceAttachment
-    ? async () => {
-        await ctx.control?.assertAuthority?.();
-        if (!sameRunBinding(binding, await runBinding(ctx))) {
-          throw new Error('Godot managed workspace attachment changed.');
-        }
-      } : undefined;
-  return new GodotRuntime({ runtimePort: managed.port }, '127.0.0.1', key, () =>
-    !ctx.control?.signal?.aborted && managedRuns.get(processes) === managed && key !== null && managed.secret === key &&
-    processes.list().some(session => session.sessionId === managed.sessionId && session.status === 'running'),
-    revalidateAuthority);
+  const requestedSessionId =
+    typeof args.sessionId === 'string' && args.sessionId.trim().length > 0
+      ? args.sessionId.trim()
+      : undefined;
+  const requestedPort =
+    typeof args.runtimePort === 'number' &&
+    Number.isInteger(args.runtimePort) &&
+    args.runtimePort >= 1 &&
+    args.runtimePort <= 65535
+      ? args.runtimePort
+      : undefined;
 
+  const processes: ProcessManager = ctx.container.processes;
+  const table = managedRuns.get(processes);
+  if (!table || table.runs.length === 0) {
+    const fallbackPort = requestedPort ?? godot.runtimePort;
+    if (
+      requestedSessionId !== undefined ||
+      ctx.control?.workspaceAttachment ||
+      ctx.control?.assertAuthority
+    ) {
+      return new GodotRuntime({ runtimePort: fallbackPort }, '127.0.0.1', null);
+    }
+    // Only unbound external/manual games retain legacy compatibility.
+    return new GodotRuntime({ runtimePort: fallbackPort }, '127.0.0.1', undefined);
+  }
+
+  for (const entry of table.runs) {
+    syncManagedRunPort(processes, table, entry);
+    if (entry.sessionId !== null && !isSessionRunning(processes, entry.sessionId)) {
+      entry.secret = null;
+      releaseManagedPort(table, entry.port);
+    }
+  }
+
+  const explicitTarget = requestedSessionId !== undefined || requestedPort !== undefined;
+  let managed: ManagedGodotRun | undefined;
+
+  if (requestedSessionId !== undefined) {
+    for (let i = table.runs.length - 1; i >= 0; i -= 1) {
+      if (table.runs[i]!.sessionId === requestedSessionId) {
+        managed = table.runs[i]!;
+        break;
+      }
+    }
+    if (!managed) {
+      return new GodotRuntime(
+        { runtimePort: requestedPort ?? godot.runtimePort },
+        '127.0.0.1',
+        null
+      );
+    }
+    if (requestedPort !== undefined && managed.port !== requestedPort) {
+      return new GodotRuntime({ runtimePort: requestedPort }, '127.0.0.1', null);
+    }
+  } else if (requestedPort !== undefined) {
+    for (let i = table.runs.length - 1; i >= 0; i -= 1) {
+      if (table.runs[i]!.port === requestedPort) {
+        managed = table.runs[i]!;
+        break;
+      }
+    }
+    if (!managed) {
+      return new GodotRuntime({ runtimePort: requestedPort }, '127.0.0.1', null);
+    }
+  }
+
+  const caller = await runBinding(ctx);
+  if (!managed) {
+    managed =
+      findLatestProjectRun(table.runs, caller.canonicalRoot) ??
+      table.runs[table.runs.length - 1]!;
+  }
+
+  const selectedRun = managed;
+  const binding = selectedRun.binding;
+  const isCurrentSelection = (): boolean => {
+    const currentTable = managedRuns.get(processes);
+    if (!currentTable || !currentTable.runs.includes(selectedRun)) return false;
+    if (explicitTarget) return true;
+    return findLatestProjectRun(currentTable.runs, selectedRun.projectRoot) === selectedRun;
+  };
+
+  if (!binding || !sameRunBinding(binding, caller) || !isCurrentSelection()) {
+    return new GodotRuntime({ runtimePort: selectedRun.port }, '127.0.0.1', null);
+  }
+  if (!isSessionRunning(processes, selectedRun.sessionId)) {
+    selectedRun.secret = null;
+    releaseManagedPort(table, selectedRun.port);
+  }
+  const key = selectedRun.secret;
+  const revalidateAuthority =
+    ctx.control?.assertAuthority || ctx.control?.workspaceAttachment
+      ? async () => {
+          await ctx.control?.assertAuthority?.();
+          if (!sameRunBinding(binding, await runBinding(ctx))) {
+            throw new Error('Godot managed workspace attachment changed.');
+          }
+        }
+      : undefined;
+  return new GodotRuntime(
+    { runtimePort: selectedRun.port },
+    '127.0.0.1',
+    key,
+    () =>
+      !ctx.control?.signal?.aborted &&
+      isCurrentSelection() &&
+      key !== null &&
+      selectedRun.secret === key &&
+      isSessionRunning(processes, selectedRun.sessionId),
+    revalidateAuthority
+  );
 }
 
 // This is the existing ArtifactStore per-object byte bound, not an operation
@@ -118,7 +313,7 @@ async function captureScreenshot(args: Record<string, unknown>, ctx: ToolContext
 
   // Do not fall back to the legacy "screenshot" operation: even without a
   // path it writes to user://. An older addon must be upgraded instead.
-  const result = await (await runtime(ctx)).send('capture_screenshot', {});
+  const result = await (await runtime(ctx, args)).send('capture_screenshot', {});
   if (!result.ok) {
     return { ok: false, error: `Godot screenshot unavailable: ${result.error ?? 'capture failed'}. This operation requires the updated runtime bridge.` };
   }
@@ -177,20 +372,28 @@ function runtimeTool(
   op: string,
   required: string[] = []
 ): ToolDefinition {
-  return gameTool(name, description, mutates, props, async (args, ctx) => {
-    for (const key of required) {
-      const v = args[key];
-      if (v === undefined || v === null || (typeof v === 'string' && v.length === 0)) {
-        return { ok: false, error: `${key} is required.` };
+  return gameTool(
+    name,
+    description,
+    mutates,
+    { ...props, ...RUNTIME_TARGET_PROPS },
+    async (args, ctx) => {
+      for (const key of required) {
+        const v = args[key];
+        if (v === undefined || v === null || (typeof v === 'string' && v.length === 0)) {
+          return { ok: false, error: `${key} is required.` };
+        }
       }
+      const params: Record<string, unknown> = {};
+      for (const key of Object.keys(props)) {
+        if (args[key] !== undefined) params[key] = args[key];
+      }
+      const res = await (await runtime(ctx, args)).send(op, params);
+      return res.ok
+        ? { ok: true, data: res.data }
+        : { ok: false, error: res.error ?? 'Godot operation failed' };
     }
-    const params: Record<string, unknown> = {};
-    for (const key of Object.keys(props)) {
-      if (args[key] !== undefined) params[key] = args[key];
-    }
-    const res = await (await runtime(ctx)).send(op, params);
-    return res.ok ? { ok: true, data: res.data } : { ok: false, error: res.error ?? 'Godot operation failed' };
-  });
+  );
 }
 
 /** Resolve the Godot project root: explicit arg, else the active workspace. */
@@ -242,32 +445,103 @@ async function launchGodot(
   }
   const command = parts.join(' ');
   const processes: ProcessManager = ctx.container.processes;
-  const port = ctx.container.config.adapters?.godot?.runtimePort ?? 9090;
   let session;
+  let allocatedPort: number | undefined;
   if (mode === 'run') {
+    if (args.runtimePort !== undefined) {
+      if (
+        typeof args.runtimePort !== 'number' ||
+        !Number.isInteger(args.runtimePort) ||
+        args.runtimePort < 0 ||
+        args.runtimePort > 65535
+      ) {
+        return { ok: false, error: 'runtimePort must be an integer between 0 and 65535.' };
+      }
+    }
+    const table = getRunTable(processes);
+    const canonicalProjectRoot = safeCanonicalRoot(root);
     // Install the deny state before any asynchronous binding or launch step.
     // Neither a failed spawn nor a retired process can reopen legacy access.
-    const managed: ManagedGodotRun = { sessionId: null, port, secret: null, binding: null };
-    managedRuns.set(processes, managed);
-    const binding = await runBinding(ctx);
-    if (managedRuns.get(processes) !== managed) return { ok: false, error: 'Godot run superseded before launch.' };
-    if (binding.workspaceFingerprint !== null && !isPathWithin(binding.canonicalRoot, canonicalExistingPath(root))) {
-      return { ok: false, error: 'Godot project is outside the managed workspace.' };
+    const managed: ManagedGodotRun = {
+      sessionId: null,
+      projectRoot: canonicalProjectRoot,
+      port: 0,
+      secret: null,
+      binding: null,
+      startedAt: Date.now(),
+    };
+    table.runs.push(managed);
+
+    const explicitPort = args.runtimePort as number | undefined;
+    const configuredPort =
+      ctx.container.config.adapters?.godot?.runtimePort ?? DEFAULT_GODOT_RUNTIME_PORT;
+    let port: number;
+    try {
+      if (explicitPort !== undefined) {
+        port =
+          explicitPort === 0
+            ? await allocateFreeLoopbackPort({ excludePorts: globalActiveGodotPorts })
+            : explicitPort;
+      } else if (
+        configuredPort === DEFAULT_GODOT_RUNTIME_PORT ||
+        configuredPort === 0 ||
+        globalActiveGodotPorts.has(configuredPort)
+      ) {
+        port = await allocateFreeLoopbackPort({ excludePorts: globalActiveGodotPorts });
+      } else {
+        port = configuredPort;
+      }
+      managed.port = port;
+      table.activePorts.add(port);
+      globalActiveGodotPorts.add(port);
+
+      const binding = await runBinding(ctx);
+      if (findLatestProjectRun(table.runs, canonicalProjectRoot) !== managed) {
+        releaseManagedPort(table, port);
+        return { ok: false, error: 'Godot run superseded before launch.' };
+      }
+      const verifiedProjectRoot = canonicalExistingPath(root);
+      managed.projectRoot = verifiedProjectRoot;
+      if (
+        binding.workspaceFingerprint !== null &&
+        !isPathWithin(binding.canonicalRoot, verifiedProjectRoot)
+      ) {
+        releaseManagedPort(table, port);
+        return { ok: false, error: 'Godot project is outside the managed workspace.' };
+      }
+      const secret = randomBytes(32).toString('hex');
+      session = processes.start(command, root, shell, {
+        FOLDERFORGE_RUNTIME_PORT: String(port),
+        FOLDERFORGE_RUNTIME_AUTH_SECRET: secret,
+        FOLDERFORGE_BRIDGE_SECRET: secret,
+        FOLDERFORGE_BRIDGE_REQUIRE_AUTH: '1',
+      });
+      managed.sessionId = session.sessionId;
+      managed.binding = { ...binding, canonicalRoot: verifiedProjectRoot };
+      managed.secret = secret;
+      allocatedPort = port;
+      processes.onExit(session.sessionId, () => {
+        managed.secret = null;
+        releaseManagedPort(table, managed.port);
+      });
+    } catch (error) {
+      releaseManagedPort(table, managed.port);
+      throw error;
     }
-    const secret = randomBytes(32).toString('hex');
-    session = processes.start(command, root, shell, {
-      FOLDERFORGE_RUNTIME_PORT: String(port),
-      FOLDERFORGE_RUNTIME_AUTH_SECRET: secret,
-    });
-    managed.sessionId = session.sessionId;
-    managed.binding = binding;
-    managed.secret = secret;
-    processes.onExit(session.sessionId, () => { managed.secret = null; });
   } else {
     session = processes.start(command, root, shell);
   }
   ctx.container.audit.record({ type: 'process_event', summary: `game ${mode}: ${session.sessionId}` });
-  return { ok: true, data: { sessionId: session.sessionId, command, mode, status: session.status } };
+  return {
+    ok: true,
+    data: {
+      sessionId: session.sessionId,
+      command,
+      mode,
+      status: session.status,
+      ...(allocatedPort !== undefined ? { runtimePort: allocatedPort } : {}),
+    },
+  };
 }
 
 function gameTool(
@@ -706,9 +980,9 @@ export function gameTools(): ToolDefinition[] {
       'game_runtime_status',
       'Check whether a live Godot game is reachable on the runtime bridge (RUN channel). Returns running: true/false without failing when the game is not started.',
       false,
-      {},
-      async (_args, ctx) => {
-        const selected = await runtime(ctx);
+      { ...RUNTIME_TARGET_PROPS },
+      async (args, ctx) => {
+        const selected = await runtime(ctx, args);
         const running = await selected.isRunning();
         return { ok: true, data: { running, port: selected.runtimePort } };
       }
@@ -720,10 +994,11 @@ export function gameTools(): ToolDefinition[] {
       false,
       {
         maxDepth: { type: 'number', description: 'Optional maximum tree depth to return.' },
+        ...RUNTIME_TARGET_PROPS,
       },
       async (args, ctx) => {
         const depth = typeof args.maxDepth === 'number' ? args.maxDepth : undefined;
-        const res = await (await runtime(ctx)).getSceneTree(depth);
+        const res = await (await runtime(ctx, args)).getSceneTree(depth);
         return res.ok ? { ok: true, data: res.data } : { ok: false, error: res.error ?? 'Godot operation failed' };
       }
     ),
@@ -734,11 +1009,12 @@ export function gameTools(): ToolDefinition[] {
       false,
       {
         path: { type: 'string', description: 'NodePath of the node, e.g. /root/Main/Player.' },
+        ...RUNTIME_TARGET_PROPS,
       },
       async (args, ctx) => {
         const path = String(args.path ?? '');
         if (!path) return { ok: false, error: 'path is required.' };
-        const res = await (await runtime(ctx)).getNodeInfo(path);
+        const res = await (await runtime(ctx, args)).getNodeInfo(path);
         return res.ok ? { ok: true, data: res.data } : { ok: false, error: res.error ?? 'Godot operation failed' };
       }
     ),
@@ -747,9 +1023,9 @@ export function gameTools(): ToolDefinition[] {
       'game_get_ui',
       'Snapshot the live Control/UI tree of the running game.',
       false,
-      {},
-      async (_args, ctx) => {
-        const res = await (await runtime(ctx)).getUi();
+      { ...RUNTIME_TARGET_PROPS },
+      async (args, ctx) => {
+        const res = await (await runtime(ctx, args)).getUi();
         return res.ok ? { ok: true, data: res.data } : { ok: false, error: res.error ?? 'Godot operation failed' };
       }
     ),
@@ -758,9 +1034,9 @@ export function gameTools(): ToolDefinition[] {
       'game_get_performance',
       'Read live performance metrics (fps, frame time, memory, object/node counts) from the running game.',
       false,
-      {},
-      async (_args, ctx) => {
-        const res = await (await runtime(ctx)).performance();
+      { ...RUNTIME_TARGET_PROPS },
+      async (args, ctx) => {
+        const res = await (await runtime(ctx, args)).performance();
         return res.ok ? { ok: true, data: res.data } : { ok: false, error: res.error ?? 'Godot operation failed' };
       }
     ),
@@ -771,11 +1047,12 @@ export function gameTools(): ToolDefinition[] {
       false,
       {
         group: { type: 'string', description: 'Group name to query.' },
+        ...RUNTIME_TARGET_PROPS,
       },
       async (args, ctx) => {
         const group = String(args.group ?? '');
         if (!group) return { ok: false, error: 'group is required.' };
-        const res = await (await runtime(ctx)).getNodesInGroup(group);
+        const res = await (await runtime(ctx, args)).getNodesInGroup(group);
         return res.ok ? { ok: true, data: res.data } : { ok: false, error: res.error ?? 'Godot operation failed' };
       }
     ),
@@ -786,11 +1063,12 @@ export function gameTools(): ToolDefinition[] {
       false,
       {
         className: { type: 'string', description: 'Godot class name to match, e.g. Sprite2D.' },
+        ...RUNTIME_TARGET_PROPS,
       },
       async (args, ctx) => {
         const className = String(args.className ?? '');
         if (!className) return { ok: false, error: 'className is required.' };
-        const res = await (await runtime(ctx)).findNodesByClass(className);
+        const res = await (await runtime(ctx, args)).findNodesByClass(className);
         return res.ok ? { ok: true, data: res.data } : { ok: false, error: res.error ?? 'Godot operation failed' };
       }
     ),
@@ -799,9 +1077,9 @@ export function gameTools(): ToolDefinition[] {
       'game_get_errors',
       'Drain the captured engine error buffer from the running game.',
       false,
-      {},
-      async (_args, ctx) => {
-        const res = await (await runtime(ctx)).getErrors();
+      { ...RUNTIME_TARGET_PROPS },
+      async (args, ctx) => {
+        const res = await (await runtime(ctx, args)).getErrors();
         return res.ok ? { ok: true, data: res.data } : { ok: false, error: res.error ?? 'Godot operation failed' };
       }
     ),
@@ -812,10 +1090,11 @@ export function gameTools(): ToolDefinition[] {
       false,
       {
         lines: { type: 'number', description: 'Optional number of trailing log lines to return.' },
+        ...RUNTIME_TARGET_PROPS,
       },
       async (args, ctx) => {
         const lines = typeof args.lines === 'number' ? args.lines : undefined;
-        const res = await (await runtime(ctx)).getLogs(lines);
+        const res = await (await runtime(ctx, args)).getLogs(lines);
         return res.ok ? { ok: true, data: res.data } : { ok: false, error: res.error ?? 'Godot operation failed' };
       }
     ),
@@ -826,9 +1105,10 @@ export function gameTools(): ToolDefinition[] {
       true,
       {
         paused: { type: 'boolean', description: 'true to pause, false to resume.' },
+        ...RUNTIME_TARGET_PROPS,
       },
       async (args, ctx) => {
-        const res = await (await runtime(ctx)).pause(args.paused === true);
+        const res = await (await runtime(ctx, args)).pause(args.paused === true);
         return res.ok ? { ok: true, data: res.data } : { ok: false, error: res.error ?? 'Godot operation failed' };
       }
     ),
@@ -839,11 +1119,12 @@ export function gameTools(): ToolDefinition[] {
       true,
       {
         seconds: { type: 'number', description: 'Seconds to wait/advance.' },
+        ...RUNTIME_TARGET_PROPS,
       },
       async (args, ctx) => {
         const seconds = typeof args.seconds === 'number' ? args.seconds : 0;
         if (seconds <= 0) return { ok: false, error: 'seconds must be a positive number.' };
-        const res = await (await runtime(ctx)).wait(seconds);
+        const res = await (await runtime(ctx, args)).wait(seconds);
         return res.ok ? { ok: true, data: res.data } : { ok: false, error: res.error ?? 'Godot operation failed' };
       }
     ),
@@ -854,11 +1135,12 @@ export function gameTools(): ToolDefinition[] {
       true,
       {
         code: { type: 'string', description: 'GDScript expression/statement to evaluate.' },
+        ...RUNTIME_TARGET_PROPS,
       },
       async (args, ctx) => {
         const code = String(args.code ?? '');
         if (!code) return { ok: false, error: 'code is required.' };
-        const res = await (await runtime(ctx)).evaluate(code);
+        const res = await (await runtime(ctx, args)).evaluate(code);
         return res.ok ? { ok: true, data: res.data } : { ok: false, error: res.error ?? 'Godot operation failed' };
       }
     ),
@@ -1010,7 +1292,10 @@ export function gameTools(): ToolDefinition[] {
       'game_screenshot',
       'Capture a PNG screenshot of a running Godot viewport and return a validated image and managed artifact. Read-only; caller-selected output paths are not supported.',
       false,
-      { path: { type: 'string', description: 'Deprecated and rejected for this read-only operation. Omit path to return an image and artifact.' } },
+      {
+        path: { type: 'string', description: 'Deprecated and rejected for this read-only operation. Omit path to return an image and artifact.' },
+        ...RUNTIME_TARGET_PROPS,
+      },
       captureScreenshot
     ),
     runtimeTool(
@@ -2033,6 +2318,11 @@ export function gameTools(): ToolDefinition[] {
       {
         ...PROJECT_PROP,
         scene: { type: 'string', description: 'Optional scene to run instead of the main scene.' },
+        runtimePort: {
+          type: 'number',
+          description:
+            'Optional loopback TCP port for the runtime bridge (0 or omitted allocates a distinct free port).',
+        },
       },
       async (args, ctx) => launchGodot(ctx, args, 'run'),
     ),
@@ -2053,10 +2343,20 @@ export function gameTools(): ToolDefinition[] {
       async (args, ctx) => {
         const id = String(args.sessionId ?? '');
         if (!id) return { ok: false, error: 'sessionId is required.' };
-        if (!ctx.container.processes.isManaged(id)) {
+        const processes: ProcessManager = ctx.container.processes;
+        if (!processes.isManaged(id)) {
           return { ok: false, error: `Unknown or already-finished session: ${id}` };
         }
-        const s = ctx.container.processes.stop(id);
+        const table = managedRuns.get(processes);
+        if (table) {
+          for (const entry of table.runs) {
+            if (entry.sessionId === id) {
+              entry.secret = null;
+              releaseManagedPort(table, entry.port);
+            }
+          }
+        }
+        const s = processes.stop(id);
         ctx.container.audit.record({ type: 'process_event', summary: `game_stop_project ${id}` });
         return { ok: true, data: { sessionId: s.sessionId, status: s.status } };
       }

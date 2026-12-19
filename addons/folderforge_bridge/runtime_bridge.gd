@@ -30,6 +30,8 @@ const MAX_FRAME_BYTES := 32 * 1024 * 1024
 # Match the parent ArtifactStore per-object byte bound. This is not a usage quota.
 const MAX_SCREENSHOT_PNG_BYTES := 20 * 1024 * 1024
 const AUTH_ENV := "FOLDERFORGE_RUNTIME_AUTH_SECRET"
+const BRIDGE_SECRET_ENV := "FOLDERFORGE_BRIDGE_SECRET"
+const REQUIRE_AUTH_ENV := "FOLDERFORGE_BRIDGE_REQUIRE_AUTH"
 const AUTH_HEADER_BYTES := 256
 
 var _server := TCPServer.new()
@@ -44,21 +46,45 @@ var _auth_peers: Dictionary = {}
 var _crypto := Crypto.new()
 
 
+func _is_truthy_env(value: String) -> bool:
+	var normalized := value.strip_edges().to_lower()
+	return normalized == "1" or normalized == "true" or normalized == "yes" or normalized == "on"
+
+
 func _ready() -> void:
-	# A present (even empty) auth setting selects strict mode. An invalid
-	# managed secret must never start an unauthenticated listener.
+	# A present (even empty) managed auth setting, a non-empty bridge secret,
+	# or FOLDERFORGE_BRIDGE_REQUIRE_AUTH=1 selects strict HMAC mode. An invalid
+	# or missing secret under strict mode refuses to start an unauthenticated listener.
+	var require_auth_flag := _is_truthy_env(OS.get_environment(REQUIRE_AUTH_ENV))
+	if OS.has_environment(REQUIRE_AUTH_ENV):
+		OS.unset_environment(REQUIRE_AUTH_ENV)
+
 	if OS.has_environment(AUTH_ENV):
 		_auth_required = true
 		_auth_secret = OS.get_environment(AUTH_ENV)
 		OS.unset_environment(AUTH_ENV)
-		if not _is_auth_hex(_auth_secret):
-			push_warning("FolderForge bridge: invalid runtime authentication configuration; listener disabled.")
-			return
+	if OS.has_environment(BRIDGE_SECRET_ENV):
+		var bridge_secret := OS.get_environment(BRIDGE_SECRET_ENV)
+		OS.unset_environment(BRIDGE_SECRET_ENV)
+		if bridge_secret != "":
+			_auth_required = true
+			if _auth_secret == "":
+				_auth_secret = bridge_secret
+	if require_auth_flag:
+		_auth_required = true
 
-	# Allow override via env or project setting; fall back to the default port.
-	var env_port := OS.get_environment("FOLDERFORGE_RUNTIME_PORT")
+	if _auth_required and not _is_auth_hex(_auth_secret):
+		push_warning("FolderForge bridge: invalid runtime authentication configuration; listener disabled.")
+		return
+
+	# Allow override via env (including FOLDERFORGE_RUNTIME_PORT=0 for ephemeral binding) or project setting.
+	var env_port := OS.get_environment("FOLDERFORGE_RUNTIME_PORT").strip_edges()
 	if env_port != "" and env_port.is_valid_int():
-		_port = int(env_port)
+		var requested_port := int(env_port)
+		if requested_port < 0 or requested_port > 65535:
+			push_warning("FolderForge bridge: invalid runtime port %d; listener disabled." % requested_port)
+			return
+		_port = requested_port
 	elif ProjectSettings.has_setting("folderforge/runtime_port"):
 		_port = int(ProjectSettings.get_setting("folderforge/runtime_port"))
 
@@ -66,7 +92,14 @@ func _ready() -> void:
 	if err != OK:
 		push_warning("FolderForge bridge: could not listen on %s:%d (err %d)" % [BIND_HOST, _port, err])
 		return
+	var actual_port := _server.get_local_port()
+	if actual_port > 0:
+		_port = actual_port
+	var auth_mode := "hmac" if _auth_required else "legacy"
+	var ready_line := "FOLDERFORGE_BRIDGE_READY port=%d auth=%s" % [_port, auth_mode]
 	_log("FolderForge bridge listening on %s:%d" % [BIND_HOST, _port])
+	_log(ready_line)
+	print(ready_line)
 	# Process even while the SceneTree is paused so pause/resume stays controllable.
 	process_mode = Node.PROCESS_MODE_ALWAYS
 

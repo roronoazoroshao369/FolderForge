@@ -30,6 +30,10 @@ import { isolationTools } from './isolation-tools.js';
 import { proofPackTools } from './proof-pack-tools.js';
 import { provisionTools } from './provision-tools.js';
 import { tunnelTools } from './tunnel-tools.js';
+import { desktopTools } from './desktop-tools.js';
+import { brokerTools } from './broker-tools.js';
+import { blenderTools } from './blender-tools.js';
+import { mediaOfficeTools } from './media-office-tools.js';
 import {
   ADAPTIVE_PRESET,
   ADAPTIVE_SURFACE_TOOLS,
@@ -54,8 +58,12 @@ export function buildRegistry(container: Container): ToolRegistry {
     ...buildTools(),
     ...memoryTools(),
     ...securityTools(),
+    ...brokerTools(),
     ...codeTools(),
     ...creative2dTools(),
+    ...blenderTools(),
+    ...mediaOfficeTools(),
+    ...desktopTools(),
     ...browserTools(),
     ...dbTools(),
     ...pkgTools(),
@@ -170,7 +178,7 @@ export const GROUP_PRESETS: Record<string, string[]> = {
     'workspace', 'workflow', 'agent', 'file', 'search', 'terminal', 'process', 'git', 'build',
     'memory', 'security', 'code', 'browser', 'db', 'pkg', 'format', 'coverage', 'plugin',
     'artifact', 'distributed', 'marketplace', 'game', 'provision',
-    'tunnel', 'creative',
+    'tunnel', 'creative', 'desktop',
   ],
   // Godot game-development focus.
   godot: [

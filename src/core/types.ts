@@ -255,6 +255,12 @@ export interface ChildSandboxConfig {
 
 export interface AdapterDef {
   enabled: boolean;
+  /** Transport mode for child MCP servers; defaults to 'stdio'. */
+  transport?: 'stdio' | 'http' | 'sse';
+  /** Remote MCP endpoint URL when transport is 'http' or 'sse'. */
+  url?: string;
+  /** Optional static request headers (e.g. Authorization) for remote child MCP servers; redacted in status. */
+  headers?: Record<string, string>;
   command: string;
   args: string[];
   env?: Record<string, string>;

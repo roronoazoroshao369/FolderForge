@@ -462,6 +462,37 @@ export const FROZEN_TOOLS: readonly FrozenTool[] = [
   { name: 'game_manage_resource', mutates: true, risk: 'HIGH' },
   { name: 'game_locale', mutates: true, risk: 'MEDIUM' },
 
+  // --- Wave 3: desktop computer-use & virtual display pool (UA-020) ---
+  { name: 'desktop_display_allocate', mutates: true, risk: 'MEDIUM' },
+  { name: 'desktop_display_list', mutates: false, risk: 'LOW' },
+  { name: 'desktop_display_release', mutates: true, risk: 'MEDIUM' },
+  { name: 'desktop_window_list', mutates: false, risk: 'LOW' },
+  { name: 'desktop_window_focus', mutates: true, risk: 'MEDIUM' },
+  { name: 'desktop_screenshot', mutates: false, risk: 'MEDIUM' },
+  { name: 'desktop_input', mutates: true, risk: 'HIGH' },
+  { name: 'desktop_clipboard', mutates: true, risk: 'HIGH' },
+  { name: 'desktop_a11y_tree', mutates: false, risk: 'LOW' },
+
+  // --- Wave 3: scoped host capability broker (UA-015) ---
+  { name: 'capability_grant_create', mutates: true, risk: 'HIGH' },
+  { name: 'capability_grant_list', mutates: false, risk: 'LOW' },
+  { name: 'capability_grant_check', mutates: false, risk: 'LOW' },
+  { name: 'capability_grant_revoke', mutates: true, risk: 'HIGH' },
+
+  // --- Wave 4: Blender 3D headless adapter (UA-011 / UA-012) ---
+  { name: 'blender_scene_inspect', mutates: false, risk: 'LOW' },
+  { name: 'blender_scene_edit', mutates: true, risk: 'MEDIUM' },
+  { name: 'blender_render_preview', mutates: true, risk: 'MEDIUM' },
+  { name: 'blender_export_asset', mutates: true, risk: 'MEDIUM' },
+
+  // --- Wave 4: Creative 2D v2 & Media/Office pipeline (UA-022) ---
+  { name: 'creative_svg_document', mutates: true, risk: 'MEDIUM' },
+  { name: 'creative_svg_inspect', mutates: false, risk: 'LOW' },
+  { name: 'creative_vector_raster_export', mutates: true, risk: 'MEDIUM' },
+  { name: 'media_probe', mutates: false, risk: 'LOW' },
+  { name: 'media_ffmpeg_process', mutates: true, risk: 'MEDIUM' },
+  { name: 'office_document_convert', mutates: true, risk: 'MEDIUM' },
+
 ] as const;
 
 /** Set of frozen tool names for O(1) membership checks. */

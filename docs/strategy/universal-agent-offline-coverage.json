@@ -95,16 +95,16 @@
       "id": "UA-011",
       "capability": "Native Blender discovery and editable operation",
       "focus": "external",
-      "source": "src/adapters/child-mcp/registry.ts",
-      "test": "tests/integration/blender-editable-export.test.ts",
+      "source": "src/adapters/blender/blender-runner.ts",
+      "test": "tests/unit/blender-tools.test.ts",
       "limit": "Exercise disposable editable Blender operations where Blender is installed. Actual client operation is deferred."
     },
     {
       "id": "UA-012",
       "capability": "Blender .blend/render/revise/export GLB",
       "focus": "external",
-      "source": "src/tools/artifact-tools.ts",
-      "test": "tests/integration/blender-editable-export.test.ts",
+      "source": "src/tools/blender-tools.ts",
+      "test": "tests/unit/blender-tools.test.ts",
       "limit": "Check render/revision/export in the fixture; client-visible revisions and handoff are separate."
     },
     {
@@ -126,10 +126,10 @@
     {
       "id": "UA-015",
       "capability": "Scoped host capability broker",
-      "focus": "design",
-      "source": "src/operator/trusted-host-scope.ts",
-      "test": "tests/unit/trusted-host-scope.test.ts",
-      "limit": "Current scope checks are adjacent contracts only; an approved host-capability broker design is still required."
+      "focus": "partial",
+      "source": "src/operator/capability-broker.ts",
+      "test": "tests/unit/capability-broker.test.ts",
+      "limit": "Exercise time-bounded revocable host capability grants; OS-enforced hardware/device cgroup qualification remains separate."
     },
     {
       "id": "UA-016",
@@ -167,9 +167,9 @@
       "id": "UA-020",
       "capability": "Native/desktop computer use + before/after screenshot",
       "focus": "platform",
-      "source": "src/adapters/child-mcp/result.ts",
-      "test": "tests/unit/child-mcp-result.test.ts",
-      "limit": "A structured result alone cannot prove desktop observation and input; require a disposable native environment."
+      "source": "src/desktop/desktop-controller.ts",
+      "test": "tests/unit/desktop-computer-use.test.ts",
+      "limit": "Exercise window/display isolation, input and inline PNG artifact capture; live host display qualification remains separate."
     },
     {
       "id": "UA-021",
@@ -184,8 +184,8 @@
       "capability": "Free/local editable 2D asset + export/revision",
       "focus": "external",
       "source": "src/tools/creative-2d-tools.ts",
-      "test": "tests/unit/creative-2d-tools.test.ts",
-      "limit": "Exercise editable asset operations; client receipt of the revision is distinct."
+      "test": "tests/unit/creative-media-office.test.ts",
+      "limit": "Exercise layered editable SVG source, Inkscape/GIMP raster export and media/office pipelines; client receipt of the revision is distinct."
     }
   ]
 }

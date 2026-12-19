@@ -16,7 +16,7 @@ This guide explains how to self-host **FolderForge** with **Mission Control Dash
 
 ## 2. Quick Start with Docker Compose (Recommended — Linux, macOS, Windows)
 
-### Prerequisites
+### Docker Prerequisites
 - **Linux**: Docker Engine 24+ & Docker Compose v2
 - **macOS**: Docker Desktop or OrbStack / Colima
 - **Windows**: Docker Desktop with WSL 2 backend
@@ -65,7 +65,7 @@ docker compose logs -f folderforge
 
 When you want AI Agents to use native desktop apps installed directly on your host (Godot, Blender, GIMP, Inkscape, LibreOffice, native GPU, or Docker/Podman sandboxes):
 
-### Prerequisites
+### Native Host Prerequisites
 - Node.js `>= 22.0.0`
 - Run `npm ci && npm run build` once in the repo root.
 

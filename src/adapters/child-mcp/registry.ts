@@ -9,13 +9,33 @@ import {
   type ChildMcpDiagnostic,
   type ChildTransportStats,
 } from './client.js';
+import {
+  HttpChildClient,
+  redactChildHeaders,
+  sanitizeChildMcpUrl,
+  type HttpChildClientOptions,
+  type RemoteMcpTransport,
+} from './http-client.js';
 import { resolveAdapterLaunch, type ResolvedAdapterLaunch } from './resolve.js';
 import { applySandboxLaunch, sandboxSummary } from '../../sandbox/launcher.js';
 import type { AdaptersConfig, AdapterDef } from '../../core/types.js';
 import { logger } from '../../core/logger.js';
 import { SecretPolicy } from '../../policy/secret-policy.js';
 
+export { HttpChildClient, type HttpChildClientOptions };
+
+export type ChildMcpClient = StdioChildClient | HttpChildClient;
+
 export type AdapterName = string;
+
+interface RemoteAdapterFields {
+  transport?: 'stdio' | 'http' | 'sse';
+  url?: string;
+  headers?: Record<string, string>;
+  allowInsecureHttp?: boolean;
+}
+
+type ExtendedAdapterDef = AdapterDef & RemoteAdapterFields;
 
 /** A discovered child sub-tool descriptor, cached for facade adapters. */
 export interface SubToolDescriptor {
@@ -76,6 +96,9 @@ export interface AdapterStatus {
     packageName?: string;
     packageVersion?: string;
     sandbox?: Record<string, unknown>;
+    transport?: 'stdio' | 'http' | 'sse';
+    url?: string;
+    headers?: Record<string, string>;
   };
   diagnostic?: ChildMcpDiagnostic;
 }
@@ -86,6 +109,8 @@ export interface ChildMcpRegistryOptions {
   circuitFailureThreshold?: number;
   circuitOpenMs?: number;
   now?: () => number;
+  fetchImpl?: typeof fetch;
+  allowInsecureHttp?: boolean;
 }
 
 export class AdapterUnavailableError extends Error {
@@ -103,9 +128,9 @@ export class AdapterUnavailableError extends Error {
 
 interface AdapterEntry {
   name: AdapterName;
-  def: AdapterDef;
-  client: StdioChildClient | null;
-  startPromise: Promise<StdioChildClient> | null;
+  def: ExtendedAdapterDef;
+  client: ChildMcpClient | null;
+  startPromise: Promise<ChildMcpClient> | null;
   lazyStarted: boolean;
   catalog: SubToolDescriptor[] | null;
   catalogGeneration: number;
@@ -140,6 +165,8 @@ interface NormalizedRegistryOptions {
   circuitFailureThreshold: number;
   circuitOpenMs: number;
   now: () => number;
+  fetchImpl?: typeof fetch;
+  allowInsecureHttp?: boolean;
 }
 
 const DEFAULT_RETRY_BASE_MS = 250;
@@ -148,14 +175,30 @@ const DEFAULT_CIRCUIT_FAILURE_THRESHOLD = 3;
 const DEFAULT_CIRCUIT_OPEN_MS = 30_000;
 const secretPolicy = new SecretPolicy();
 
+function resolveRemoteTransport(def: Partial<ExtendedAdapterDef>): RemoteMcpTransport | null {
+  if (def.transport === 'http' || def.transport === 'sse') {
+    return def.transport;
+  }
+  if (def.transport === 'stdio') {
+    return null;
+  }
+  if (Boolean(def.url)) {
+    return 'http';
+  }
+  return null;
+}
+
 function isAdapterDef(value: unknown): value is AdapterDef {
-  return Boolean(
-    value &&
-      typeof value === 'object' &&
-      typeof (value as AdapterDef).enabled === 'boolean' &&
-      typeof (value as AdapterDef).command === 'string' &&
-      Array.isArray((value as AdapterDef).args)
-  );
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<ExtendedAdapterDef>;
+  if (typeof candidate.enabled !== 'boolean') return false;
+  if (resolveRemoteTransport(candidate) !== null) {
+    return (
+      typeof candidate.url === 'string' ||
+      (typeof candidate.command === 'string' && Array.isArray(candidate.args))
+    );
+  }
+  return typeof candidate.command === 'string' && Array.isArray(candidate.args);
 }
 
 function positiveSafeInteger(value: number, name: string): number {
@@ -169,17 +212,30 @@ function cloneDiagnostic(diagnostic: ChildMcpDiagnostic | null): ChildMcpDiagnos
   return diagnostic ? { ...diagnostic, args: [...diagnostic.args] } : null;
 }
 
-function resolutionDiagnostic(name: string, def: AdapterDef, error: unknown): ChildMcpDiagnostic {
+function resolutionDiagnostic(
+  name: string,
+  def: ExtendedAdapterDef,
+  error: unknown
+): ChildMcpDiagnostic {
   const message = error instanceof Error ? error.message : String(error);
+  const remoteTransport = resolveRemoteTransport(def);
+  const commandDisplay = remoteTransport
+    ? sanitizeChildMcpUrl(def.url ?? def.command ?? '')
+    : def.command;
+  const argsDisplay = remoteTransport
+    ? []
+    : redactChildArgs(Array.isArray(def.args) ? def.args : []);
   return {
     adapter: name,
-    command: def.command,
-    args: redactChildArgs(def.args),
+    command: commandDisplay,
+    args: argsDisplay,
     cwd: def.cwd ?? process.cwd(),
     phase: 'resolve',
     kind: /cannot find|could not resolve|missing/i.test(message)
       ? 'npm_package_resolution_failure'
-      : /sandbox|docker|podman|image|mount|memoryMb|pidsLimit|tmpfsMb|cpus/i.test(message)
+      : /sandbox|docker|podman|image|mount|memoryMb|pidsLimit|tmpfsMb|cpus|url|https|http|userinfo|fragment/i.test(
+            message
+          )
         ? 'invalid_adapter_arguments'
         : 'unknown',
     exitCode: null,
@@ -187,24 +243,28 @@ function resolutionDiagnostic(name: string, def: AdapterDef, error: unknown): Ch
     spawnError: secretPolicy.redact(message),
     stderrTail: '',
     timedOut: false,
-    remediation: name === 'playwright'
-      ? 'Reinstall FolderForge so @playwright/mcp is present in the package dependency tree, then run `folderforge doctor`.'
-      : 'Review the adapter command and installed package files, then run `folderforge doctor`.',
+    remediation:
+      name === 'playwright'
+        ? 'Reinstall FolderForge so @playwright/mcp is present in the package dependency tree, then run `folderforge doctor`.'
+        : remoteTransport
+          ? 'Review the remote adapter URL, transport, and headers, then run `folderforge doctor`.'
+          : 'Review the adapter command and installed package files, then run `folderforge doctor`.',
     occurredAt: new Date().toISOString(),
   };
 }
 
 function unexpectedDiagnostic(
   name: string,
-  def: AdapterDef,
+  def: ExtendedAdapterDef,
   phase: ChildFailurePhase,
   error: unknown
 ): ChildMcpDiagnostic {
   const message = error instanceof Error ? error.message : String(error);
+  const remoteTransport = resolveRemoteTransport(def);
   return {
     adapter: name,
-    command: def.command,
-    args: redactChildArgs(def.args),
+    command: remoteTransport ? sanitizeChildMcpUrl(def.url ?? def.command ?? '') : def.command,
+    args: remoteTransport ? [] : redactChildArgs(Array.isArray(def.args) ? def.args : []),
     cwd: def.cwd ?? process.cwd(),
     phase,
     kind: phase === 'runtime' ? 'runtime_crash' : 'unknown',
@@ -218,25 +278,31 @@ function unexpectedDiagnostic(
   };
 }
 
+function cloneAdapterDef(def: ExtendedAdapterDef): ExtendedAdapterDef {
+  return {
+    ...def,
+    command: typeof def.command === 'string' ? def.command : '',
+    args: Array.isArray(def.args) ? [...def.args] : [],
+    ...(def.headers ? { headers: { ...def.headers } } : {}),
+    ...(def.env ? { env: { ...def.env } } : {}),
+    ...(def.sandbox
+      ? {
+          sandbox: {
+            ...def.sandbox,
+            ...(def.sandbox.args ? { args: [...def.sandbox.args] } : {}),
+            ...(def.sandbox.mounts
+              ? { mounts: def.sandbox.mounts.map((mount) => ({ ...mount })) }
+              : {}),
+          },
+        }
+      : {}),
+  };
+}
+
 function createEntry(name: string, def: AdapterDef, now: number): AdapterEntry {
   return {
     name,
-    def: {
-      ...def,
-      args: [...def.args],
-      ...(def.env ? { env: { ...def.env } } : {}),
-      ...(def.sandbox
-        ? {
-            sandbox: {
-              ...def.sandbox,
-              ...(def.sandbox.args ? { args: [...def.sandbox.args] } : {}),
-              ...(def.sandbox.mounts
-                ? { mounts: def.sandbox.mounts.map((mount) => ({ ...mount })) }
-                : {}),
-            },
-          }
-        : {}),
-    },
+    def: cloneAdapterDef(def as ExtendedAdapterDef),
     client: null,
     startPromise: null,
     lazyStarted: false,
@@ -274,7 +340,7 @@ function createEntry(name: string, def: AdapterDef, now: number): AdapterEntry {
   };
 }
 
-/** Lazily spawns and manages built-in and installed child MCP servers. */
+/** Lazily spawns and manages built-in, local stdio, and remote HTTP/SSE child MCP servers. */
 export class ChildMcpRegistry {
   private entries = new Map<AdapterName, AdapterEntry>();
   private readonly catalogChangedListeners = new Set<(name: AdapterName) => void>();
@@ -308,6 +374,10 @@ export class ChildMcpRegistry {
         'circuitOpenMs'
       ),
       now: options.now ?? Date.now,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.allowInsecureHttp !== undefined
+        ? { allowInsecureHttp: options.allowInsecureHttp }
+        : {}),
     };
 
     for (const [name, def] of Object.entries(config)) {
@@ -333,7 +403,7 @@ export class ChildMcpRegistry {
       } catch (error) {
         logger.warn(
           { adapter: name, err: error instanceof Error ? error.message : String(error) },
-          'Child MCP catalog change listener failed',
+          'Child MCP catalog change listener failed'
         );
       }
     }
@@ -360,23 +430,12 @@ export class ChildMcpRegistry {
   definition(name: AdapterName): AdapterDef | null {
     const def = this.entries.get(name)?.def;
     if (!def) return null;
-    return {
-      ...def,
-      args: [...def.args],
-      ...(def.env ? { env: { ...def.env } } : {}),
-      ...(def.sandbox
-        ? {
-            sandbox: {
-              ...def.sandbox,
-              ...(def.sandbox.args ? { args: [...def.sandbox.args] } : {}),
-              ...(def.sandbox.mounts ? { mounts: def.sandbox.mounts.map((mount) => ({ ...mount })) } : {}),
-            },
-          }
-        : {}),
-    };
+    const cloned = cloneAdapterDef(def);
+    if (cloned.headers) {
+      cloned.headers = redactChildHeaders(cloned.headers);
+    }
+    return cloned;
   }
-
-
 
   isFacade(name: AdapterName): boolean {
     return this.entries.get(name)?.def.facade ?? false;
@@ -395,13 +454,15 @@ export class ChildMcpRegistry {
   private metricsFor(entry: AdapterEntry): AdapterMetrics {
     const now = this.now();
     const observedMs = Math.max(0, now - entry.createdAtMs);
-    const currentUptimeMs = entry.readySinceMs === null ? 0 : Math.max(0, now - entry.readySinceMs);
+    const currentUptimeMs =
+      entry.readySinceMs === null ? 0 : Math.max(0, now - entry.readySinceMs);
     const totalReadyMs = entry.totalReadyMs + currentUptimeMs;
     return {
       observedMs,
       currentUptimeMs,
       totalReadyMs,
-      availability: observedMs === 0 ? (entry.client?.isReady() ? 1 : 0) : totalReadyMs / observedMs,
+      availability:
+        observedMs === 0 ? (entry.client?.isReady() ? 1 : 0) : totalReadyMs / observedMs,
       totalFailures: entry.totalFailures,
       failureRatePerHour: observedMs === 0 ? 0 : entry.totalFailures / (observedMs / 3_600_000),
       recoveries: entry.recoveries,
@@ -472,14 +533,14 @@ export class ChildMcpRegistry {
     }
 
     entry.nextRetryAtMs = now + this.retryDelayMs(entry.consecutiveFailures);
-    entry.state = entry.consecutiveFailures >= this.lifecycle.circuitFailureThreshold
-      ? 'open'
-      : 'backoff';
+    entry.state =
+      entry.consecutiveFailures >= this.lifecycle.circuitFailureThreshold ? 'open' : 'backoff';
   }
 
   private markReady(entry: AdapterEntry): void {
     const now = this.now();
-    const recovered = entry.startAttempts > 1 || entry.lazyStarted || entry.consecutiveFailures > 0;
+    const recovered =
+      entry.startAttempts > 1 || entry.lazyStarted || entry.consecutiveFailures > 0;
     entry.lazyStarted = true;
     entry.successfulStarts += 1;
     if (recovered) entry.restartCount += 1;
@@ -500,9 +561,8 @@ export class ChildMcpRegistry {
 
   private unavailable(entry: AdapterEntry): AdapterUnavailableError {
     this.refreshLifecycleState(entry);
-    const retryAt = entry.nextRetryAtMs > this.now()
-      ? new Date(entry.nextRetryAtMs).toISOString()
-      : null;
+    const retryAt =
+      entry.nextRetryAtMs > this.now() ? new Date(entry.nextRetryAtMs).toISOString() : null;
     return new AdapterUnavailableError(
       entry.name,
       entry.state,
@@ -511,7 +571,57 @@ export class ChildMcpRegistry {
     );
   }
 
-  private createClient(entry: AdapterEntry): StdioChildClient {
+  private createClient(entry: AdapterEntry): ChildMcpClient {
+    const remoteTransport = resolveRemoteTransport(entry.def);
+    if (remoteTransport !== null) {
+      const targetUrl = entry.def.url?.trim() || entry.def.command.trim();
+      if (!targetUrl) {
+        const diagnostic = resolutionDiagnostic(
+          entry.name,
+          entry.def,
+          new Error(`Remote ${remoteTransport} adapter requires a non-empty url.`)
+        );
+        this.recordFailure(entry, diagnostic);
+        logger.warn({ diagnostic }, 'remote child MCP adapter resolution failed');
+        throw new ChildMcpError(
+          `${entry.name} adapter failed during resolve: Remote ${remoteTransport} adapter requires a non-empty url.`,
+          diagnostic
+        );
+      }
+
+      const sanitizedUrl = sanitizeChildMcpUrl(targetUrl);
+      entry.launch = {
+        command: sanitizedUrl,
+        args: [],
+        ...(entry.def.cwd ? { cwd: entry.def.cwd } : {}),
+        source: 'custom',
+      };
+
+      const allowInsecure =
+        entry.def.allowInsecureHttp ?? this.lifecycle.allowInsecureHttp;
+      return new HttpChildClient({
+        adapter: entry.name,
+        url: targetUrl,
+        transport: remoteTransport,
+        ...(entry.def.headers ? { headers: { ...entry.def.headers } } : {}),
+        ...(entry.def.cwd ? { cwd: entry.def.cwd } : {}),
+        ...(allowInsecure !== undefined ? { allowInsecureHttp: allowInsecure } : {}),
+        ...(this.lifecycle.fetchImpl ? { fetchImpl: this.lifecycle.fetchImpl } : {}),
+        onDiagnostic: (diagnostic) => {
+          if (!entry.stopped) this.recordFailure(entry, diagnostic);
+        },
+        onUnexpectedExit: (diagnostic) => {
+          if (!entry.stopped) this.recordFailure(entry, diagnostic);
+        },
+        onToolsListChanged: () => {
+          entry.catalog = null;
+          entry.catalogGeneration += 1;
+          logger.info({ adapter: entry.name }, 'Remote child MCP tool catalog invalidated');
+          this.emitCatalogChanged(entry.name);
+        },
+      });
+    }
+
     try {
       entry.launch = applySandboxLaunch(
         entry.def,
@@ -536,9 +646,10 @@ export class ChildMcpRegistry {
       ...(launch.cwd ? { cwd: launch.cwd } : {}),
       // Container runtimes need the host PATH to locate docker/podman. Only
       // explicitly named --env keys cross into the sandboxed plugin process.
-      inheritEnv: entry.def.sandbox && entry.def.sandbox.mode !== 'process'
-        ? true
-        : entry.def.inheritEnv !== false,
+      inheritEnv:
+        entry.def.sandbox && entry.def.sandbox.mode !== 'process'
+          ? true
+          : entry.def.inheritEnv !== false,
       onDiagnostic: (diagnostic) => {
         if (!entry.stopped) this.recordFailure(entry, diagnostic);
       },
@@ -551,13 +662,15 @@ export class ChildMcpRegistry {
     });
   }
 
-  private async startEntry(entry: AdapterEntry): Promise<StdioChildClient> {
+  private async startEntry(entry: AdapterEntry): Promise<ChildMcpClient> {
     if (!entry.client) entry.client = this.createClient(entry);
     const client = entry.client;
+    const remoteTransport = resolveRemoteTransport(entry.def);
 
     logger.info(
       {
         adapter: entry.name,
+        transport: remoteTransport ?? 'stdio',
         command: entry.launch?.command,
         args: redactChildArgs(entry.launch?.args ?? []),
         source: entry.launch?.source,
@@ -577,16 +690,17 @@ export class ChildMcpRegistry {
       return client;
     } catch (error) {
       if (!entry.stopped) {
-        const diagnostic = client.diagnostic()
-          ?? entry.diagnostic
-          ?? unexpectedDiagnostic(entry.name, entry.def, 'initialize', error);
+        const diagnostic =
+          client.diagnostic() ??
+          entry.diagnostic ??
+          unexpectedDiagnostic(entry.name, entry.def, 'initialize', error);
         this.recordFailure(entry, diagnostic);
       }
       throw error;
     }
   }
 
-  async ensure(name: AdapterName): Promise<StdioChildClient> {
+  async ensure(name: AdapterName): Promise<ChildMcpClient> {
     const entry = this.entries.get(name);
     if (!entry) throw new Error(`Adapter not configured: ${name}`);
     if (!entry.def.enabled) throw new Error(`Adapter disabled: ${name}`);
@@ -654,24 +768,26 @@ export class ChildMcpRegistry {
   }> {
     const entry = this.entries.get(name);
     if (!entry || !entry.def.enabled) {
-      const empty = entry ? this.metricsFor(entry) : {
-        observedMs: 0,
-        currentUptimeMs: 0,
-        totalReadyMs: 0,
-        availability: 0,
-        totalFailures: 0,
-        failureRatePerHour: 0,
-        recoveries: 0,
-        meanRecoveryMs: null,
-        failuresByKind: {},
-        failuresByDisposition: {
-          transient: 0,
-          configuration: 0,
-          compatibility: 0,
-          resource: 0,
-          shutdown: 0,
-        },
-      } satisfies AdapterMetrics;
+      const empty = entry
+        ? this.metricsFor(entry)
+        : ({
+            observedMs: 0,
+            currentUptimeMs: 0,
+            totalReadyMs: 0,
+            availability: 0,
+            totalFailures: 0,
+            failureRatePerHour: 0,
+            recoveries: 0,
+            meanRecoveryMs: null,
+            failuresByKind: {},
+            failuresByDisposition: {
+              transient: 0,
+              configuration: 0,
+              compatibility: 0,
+              resource: 0,
+              shutdown: 0,
+            },
+          } satisfies AdapterMetrics);
       return { enabled: false, ready: false, state: 'idle', metrics: empty };
     }
     try {
@@ -707,15 +823,20 @@ export class ChildMcpRegistry {
       this.refreshLifecycleState(entry);
       const ready = entry.client?.isReady() ?? false;
       const pid = entry.client?.pid();
-      const nextRetryAt = entry.nextRetryAtMs > this.now()
-        ? new Date(entry.nextRetryAtMs).toISOString()
-        : null;
+      const nextRetryAt =
+        entry.nextRetryAtMs > this.now() ? new Date(entry.nextRetryAtMs).toISOString() : null;
+      const remoteTransport = resolveRemoteTransport(entry.def);
+      const remoteUrl = remoteTransport
+        ? sanitizeChildMcpUrl(entry.def.url?.trim() || entry.def.command.trim())
+        : undefined;
+
       return {
         name: entry.name,
         enabled: entry.def.enabled,
         started: entry.lazyStarted,
         ready,
-        degraded: entry.def.enabled && !ready && entry.state !== 'idle' && entry.state !== 'stopped',
+        degraded:
+          entry.def.enabled && !ready && entry.state !== 'idle' && entry.state !== 'stopped',
         facade: entry.def.facade ?? false,
         state: entry.state,
         ...(pid !== undefined ? { pid } : {}),
@@ -727,24 +848,49 @@ export class ChildMcpRegistry {
         ...(entry.lastStartAt ? { lastStartAt: entry.lastStartAt } : {}),
         ...(entry.lastReadyAt ? { lastReadyAt: entry.lastReadyAt } : {}),
         ...(entry.lastFailureAt ? { lastFailureAt: entry.lastFailureAt } : {}),
-        ...(entry.failureDisposition
-          ? { failureDisposition: entry.failureDisposition }
-          : {}),
+        ...(entry.failureDisposition ? { failureDisposition: entry.failureDisposition } : {}),
         metrics: this.metricsFor(entry),
         ...(entry.client ? { transport: entry.client.transportStats() } : {}),
         ...(entry.launch
           ? {
-              launch: {
-                command: entry.launch.command,
-                args: redactChildArgs(entry.launch.args),
-                ...(entry.launch.cwd ? { cwd: entry.launch.cwd } : {}),
-                source: entry.launch.source,
-                ...(entry.launch.packageName ? { packageName: entry.launch.packageName } : {}),
-                ...(entry.launch.packageVersion ? { packageVersion: entry.launch.packageVersion } : {}),
-                sandbox: sandboxSummary(entry.def.sandbox),
-              },
+              launch: remoteTransport
+                ? {
+                    command: entry.launch.command,
+                    args: redactChildArgs(entry.launch.args),
+                    ...(entry.launch.cwd ? { cwd: entry.launch.cwd } : {}),
+                    source: entry.launch.source,
+                    transport: remoteTransport,
+                    ...(remoteUrl ? { url: remoteUrl } : {}),
+                    ...(entry.def.headers
+                      ? { headers: redactChildHeaders(entry.def.headers) }
+                      : {}),
+                  }
+                : {
+                    command: entry.launch.command,
+                    args: redactChildArgs(entry.launch.args),
+                    ...(entry.launch.cwd ? { cwd: entry.launch.cwd } : {}),
+                    source: entry.launch.source,
+                    ...(entry.launch.packageName ? { packageName: entry.launch.packageName } : {}),
+                    ...(entry.launch.packageVersion
+                      ? { packageVersion: entry.launch.packageVersion }
+                      : {}),
+                    sandbox: sandboxSummary(entry.def.sandbox),
+                  },
             }
-          : {}),
+          : remoteTransport
+            ? {
+                launch: {
+                  command: remoteUrl ?? '',
+                  args: [],
+                  source: 'custom',
+                  transport: remoteTransport,
+                  ...(remoteUrl ? { url: remoteUrl } : {}),
+                  ...(entry.def.headers
+                    ? { headers: redactChildHeaders(entry.def.headers) }
+                    : {}),
+                },
+              }
+            : {}),
         ...(entry.diagnostic ? { diagnostic: cloneDiagnostic(entry.diagnostic)! } : {}),
       };
     });

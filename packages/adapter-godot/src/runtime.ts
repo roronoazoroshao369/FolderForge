@@ -1,4 +1,4 @@
-import { Socket } from 'node:net';
+import { createServer, Socket, type Server } from 'node:net';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { GodotAdapterConfig } from './types.js';
 
@@ -36,6 +36,11 @@ export interface GodotRuntimeResult<T> {
   error?: string;
 }
 
+export interface BridgeReadyInfo {
+  port: number;
+  auth: 'hmac' | 'legacy';
+}
+
 interface BridgeResponse {
   id: number;
   ok: boolean;
@@ -49,6 +54,9 @@ function isMatchingResponse(value: unknown, id: number): value is BridgeResponse
   return response.id === id && typeof response.ok === 'boolean';
 }
 
+export const DEFAULT_GODOT_RUNTIME_PORT = 9090;
+export const BRIDGE_READY_PREFIX = 'FOLDERFORGE_BRIDGE_READY';
+
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_TIMEOUT_MS = 10_000;
 // Bound each wire frame (excluding the newline) on both request and response.
@@ -58,15 +66,120 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_FRAME_BYTES = 32 * 1024 * 1024;
 const AUTH_HEX = /^[0-9a-f]{64}$/;
 const AUTH_ERROR = 'Godot runtime authentication failed; use the matching current runtime bridge.';
+const BRIDGE_READY_LINE_RE = /^FOLDERFORGE_BRIDGE_READY port=([1-9][0-9]{0,4}) auth=(hmac|legacy)$/;
 
-function mac(secret: string, label: string, client: string, server: string, payload?: Buffer | string): string {
+const PORT_HOLD_WINDOW_MS = 5_000;
+const recentlyAllocatedPorts = new Map<number, number>();
+
+function pruneRecentPorts(now: number): void {
+  for (const [port, allocatedAt] of recentlyAllocatedPorts) {
+    if (now - allocatedAt > PORT_HOLD_WINDOW_MS) {
+      recentlyAllocatedPorts.delete(port);
+    }
+  }
+}
+
+function closeServerQuietly(server: Server): Promise<void> {
+  return new Promise((resolveClose) => {
+    server.close(() => resolveClose());
+  });
+}
+
+/**
+ * Allocate a distinct free loopback TCP port (never returning the hardcoded
+ * legacy default 9090 or any port in `excludePorts` / concurrent allocations).
+ */
+export async function allocateFreeLoopbackPort(
+  options: { excludePorts?: ReadonlySet<number>; host?: string } = {}
+): Promise<number> {
+  const host = options.host ?? DEFAULT_HOST;
+  const exclude = options.excludePorts;
+  const heldServers: Server[] = [];
+
+  try {
+    for (let attempt = 0; attempt < 32; attempt += 1) {
+      const server = createServer((socket) => socket.destroy());
+      await new Promise<void>((resolveListen, rejectListen) => {
+        server.once('error', rejectListen);
+        server.listen({ host, port: 0, exclusive: true }, () => {
+          server.off('error', rejectListen);
+          resolveListen();
+        });
+      });
+      heldServers.push(server);
+
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        throw new Error('Failed to resolve ephemeral loopback TCP port.');
+      }
+      const candidate = address.port;
+      const now = Date.now();
+      pruneRecentPorts(now);
+
+      if (
+        candidate >= 1024 &&
+        candidate <= 65535 &&
+        candidate !== DEFAULT_GODOT_RUNTIME_PORT &&
+        !exclude?.has(candidate) &&
+        !recentlyAllocatedPorts.has(candidate)
+      ) {
+        recentlyAllocatedPorts.set(candidate, now);
+        return candidate;
+      }
+      // Keep colliding server bound until the next iteration obtains a distinct OS port.
+    }
+    throw new Error('Could not allocate a non-colliding loopback TCP port after 32 attempts.');
+  } finally {
+    await Promise.all(heldServers.map((srv) => closeServerQuietly(srv)));
+  }
+}
+
+/**
+ * Parse the structured readiness marker emitted by `runtime_bridge.gd`:
+ * `FOLDERFORGE_BRIDGE_READY port=<actual_port> auth=<hmac|legacy>`
+ */
+export function parseBridgeReadyLine(output: string): BridgeReadyInfo | null {
+  let latest: BridgeReadyInfo | null = null;
+  for (const rawLine of output.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    const match = BRIDGE_READY_LINE_RE.exec(trimmed);
+    if (!match) continue;
+    const port = Number(match[1]);
+    const auth = match[2] as 'hmac' | 'legacy';
+    if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+      latest = { port, auth };
+    }
+  }
+  return latest;
+}
+
+export function computeBridgeMac(
+  secret: string,
+  label: 'challenge' | 'request' | 'response',
+  clientNonce: string,
+  serverNonce: string,
+  payload?: Buffer | string
+): string {
+  return mac(secret, label, clientNonce, serverNonce, payload);
+}
+
+function mac(
+  secret: string,
+  label: string,
+  client: string,
+  server: string,
+  payload?: Buffer | string
+): string {
   const hmac = createHmac('sha256', secret).update(`FFG1 ${label} ${client} ${server}\n`);
   if (payload !== undefined) hmac.update(payload);
   return hmac.digest('hex');
 }
 
 function equalMac(actual: string, expected: string): boolean {
-  return AUTH_HEX.test(actual) && timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'));
+  return (
+    AUTH_HEX.test(actual) &&
+    timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'))
+  );
 }
 
 export class GodotRuntime {
@@ -80,13 +193,15 @@ export class GodotRuntime {
     private readonly authSecret?: string | null,
     private readonly runCurrent?: () => boolean,
     /** Server-private broker revalidation for a managed authenticated exchange. */
-    private readonly revalidateAuthority?: () => Promise<void>,
+    private readonly revalidateAuthority?: () => Promise<void>
   ) {
     this.host = host;
     this.port = config.runtimePort;
   }
 
-  get runtimePort(): number { return this.port; }
+  get runtimePort(): number {
+    return this.port;
+  }
 
   /** True if a runtime bridge replies to ping with a matching explicit success. */
   async isRunning(): Promise<boolean> {
@@ -164,14 +279,26 @@ export class GodotRuntime {
     timeoutMs: number = DEFAULT_TIMEOUT_MS
   ): Promise<GodotRuntimeResult<unknown>> {
     const secret = this.authSecret;
-    if (this.runCurrent && !this.runCurrent()) return Promise.resolve({ ok: false, error: 'Managed Godot run is no longer current.' });
-    if (secret !== undefined && (secret === null || !AUTH_HEX.test(secret) || this.host !== DEFAULT_HOST)) {
+    if (this.runCurrent && !this.runCurrent()) {
+      return Promise.resolve({ ok: false, error: 'Managed Godot run is no longer current.' });
+    }
+    if (
+      secret !== undefined &&
+      (secret === null || !AUTH_HEX.test(secret) || this.host !== DEFAULT_HOST)
+    ) {
       return Promise.resolve({ ok: false, error: AUTH_ERROR });
+    }
+    if (!Number.isInteger(this.port) || this.port < 1 || this.port > 65535) {
+      return Promise.resolve({
+        ok: false,
+        error: `No running Godot game found on ${this.host}:${this.port}. Start the game with the FolderForge runtime bridge autoload enabled, then retry.`,
+      });
     }
     const clientNonce = secret === undefined ? '' : randomBytes(32).toString('hex');
     let serverNonce = '';
     let responseMac = '';
-    let phase: 'legacy' | 'challenge' | 'response-mac' | 'response' = secret === undefined ? 'legacy' : 'challenge';
+    let phase: 'legacy' | 'challenge' | 'response-mac' | 'response' =
+      secret === undefined ? 'legacy' : 'challenge';
     const id = Math.floor(Math.random() * 1e9);
     let request: string;
     try {
@@ -182,7 +309,10 @@ export class GodotRuntime {
       return Promise.resolve({ ok: false, error: 'Could not serialize Godot runtime request' });
     }
     if (Buffer.byteLength(request, 'utf8') > MAX_FRAME_BYTES) {
-      return Promise.resolve({ ok: false, error: `Godot runtime request frame exceeds ${MAX_FRAME_BYTES} bytes (${op})` });
+      return Promise.resolve({
+        ok: false,
+        error: `Godot runtime request frame exceeds ${MAX_FRAME_BYTES} bytes (${op})`,
+      });
     }
 
     return new Promise((resolvePromise) => {
@@ -203,9 +333,14 @@ export class GodotRuntime {
       };
 
       const timer = setTimeout(
-        () => finish({ ok: false, error: awaitingAuthority === 'response'
-          ? `Godot runtime authority check timed out after request dispatch: ${op}; operation outcome may be uncertain. Do not retry automatically.`
-          : `Godot runtime request timed out: ${op}` }),
+        () =>
+          finish({
+            ok: false,
+            error:
+              awaitingAuthority === 'response'
+                ? `Godot runtime authority check timed out after request dispatch: ${op}; operation outcome may be uncertain. Do not retry automatically.`
+                : `Godot runtime request timed out: ${op}`,
+          }),
         timeoutMs
       );
 
@@ -216,9 +351,12 @@ export class GodotRuntime {
         const stillCurrent = (): boolean => {
           if (settled) return false;
           if (this.runCurrent && !this.runCurrent()) {
-            finish({ ok: false, error: afterDispatch
-              ? 'Managed Godot run retired after request dispatch; operation outcome may be uncertain. Do not retry automatically.'
-              : 'Managed Godot run retired before request dispatch.' });
+            finish({
+              ok: false,
+              error: afterDispatch
+                ? 'Managed Godot run retired after request dispatch; operation outcome may be uncertain. Do not retry automatically.'
+                : 'Managed Godot run retired before request dispatch.',
+            });
             return false;
           }
           return true;
@@ -232,9 +370,12 @@ export class GodotRuntime {
           try {
             await revalidate();
           } catch {
-            finish({ ok: false, error: afterDispatch
-              ? 'Managed Godot authority unavailable after request dispatch; operation outcome may be uncertain. Do not retry automatically.'
-              : 'Managed Godot authority unavailable before request dispatch.' });
+            finish({
+              ok: false,
+              error: afterDispatch
+                ? 'Managed Godot authority unavailable after request dispatch; operation outcome may be uncertain. Do not retry automatically.'
+                : 'Managed Godot authority unavailable before request dispatch.',
+            });
             return;
           }
           if (stillCurrent()) next();
@@ -262,13 +403,18 @@ export class GodotRuntime {
             return;
           }
           if (needed > MAX_FRAME_BYTES) {
-            finish({ ok: false, error: `Godot runtime response frame exceeds ${MAX_FRAME_BYTES} bytes (${op})` });
+            finish({
+              ok: false,
+              error: `Godot runtime response frame exceeds ${MAX_FRAME_BYTES} bytes (${op})`,
+            });
             return;
           }
           if (needed > frame.length) {
             // Geometric growth avoids repeatedly copying an entire partial
             // response on each TCP chunk; allocated capacity stays bounded.
-            const grown = Buffer.allocUnsafe(Math.min(MAX_FRAME_BYTES, Math.max(4096, needed, frame.length * 2)));
+            const grown = Buffer.allocUnsafe(
+              Math.min(MAX_FRAME_BYTES, Math.max(4096, needed, frame.length * 2))
+            );
             frame.copy(grown, 0, 0, frameBytes);
             frame = grown;
           }
@@ -283,10 +429,16 @@ export class GodotRuntime {
           // run key; an invalid proof or payload cannot trigger a retry.
           if (secret !== undefined && secret !== null && phase !== 'legacy') {
             if (phase === 'challenge') {
-              const match = /^FFG1 CHALLENGE ([0-9a-f]{64}) ([0-9a-f]{64})$/.exec(bytes.toString('latin1'));
+              const match = /^FFG1 CHALLENGE ([0-9a-f]{64}) ([0-9a-f]{64})$/.exec(
+                bytes.toString('latin1')
+              );
               const nonce = match?.[1];
               const proof = match?.[2];
-              if (!nonce || !proof || !equalMac(proof, mac(secret, 'challenge', clientNonce, nonce))) {
+              if (
+                !nonce ||
+                !proof ||
+                !equalMac(proof, mac(secret, 'challenge', clientNonce, nonce))
+              ) {
                 finish({ ok: false, error: AUTH_ERROR });
                 return;
               }
@@ -294,7 +446,9 @@ export class GodotRuntime {
                 awaitingAuthority = undefined;
                 serverNonce = nonce;
                 phase = 'response-mac';
-                socket.write(`FFG1 REQUEST ${mac(secret, 'request', clientNonce, serverNonce, request)}\n${request}\n`);
+                socket.write(
+                  `FFG1 REQUEST ${mac(secret, 'request', clientNonce, serverNonce, request)}\n${request}\n`
+                );
               };
               if (revalidate) {
                 // Do not let extra pipelined data advance the parser while
@@ -348,9 +502,14 @@ export class GodotRuntime {
             }
             continue;
           }
-          const result = msg.ok === false
-            ? { ok: false, error: typeof msg.error === 'string' ? msg.error : `Godot runtime op failed: ${op}` }
-            : { ok: true, data: msg.data ?? null };
+          const result =
+            msg.ok === false
+              ? {
+                  ok: false,
+                  error:
+                    typeof msg.error === 'string' ? msg.error : `Godot runtime op failed: ${op}`,
+                }
+              : { ok: true, data: msg.data ?? null };
           if (revalidate) {
             // The exact response is authenticated and parsed. Closing the
             // socket now prevents another frame from racing this result; the
