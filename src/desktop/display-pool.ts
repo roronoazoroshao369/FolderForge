@@ -27,9 +27,9 @@ export interface DisplayLease {
 }
 
 export interface SpawnedDisplayProcess {
-  readonly pid?: number;
-  readonly exitCode?: number | null;
-  readonly killed?: boolean;
+  readonly pid?: number | undefined;
+  readonly exitCode?: number | null | undefined;
+  readonly killed?: boolean | undefined;
   kill?(signal?: NodeJS.Signals | number): boolean;
   unref?(): void;
   once?(event: 'exit' | 'error', listener: (...args: unknown[]) => void): unknown;

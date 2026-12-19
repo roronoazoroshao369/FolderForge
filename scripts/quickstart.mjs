@@ -73,12 +73,10 @@ function checkNodeVersion() {
 
 function runNpmStep(label, args, cwd = ROOT) {
   console.log(`\n[FolderForge] ${label}...`);
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const res = spawnSync(npmCmd, args, {
-    cwd,
-    stdio: 'inherit',
-    shell: process.platform === 'win32',
-  });
+  const res =
+    process.platform === 'win32'
+      ? spawnSync(['npm.cmd', ...args].join(' '), { cwd, stdio: 'inherit', shell: true })
+      : spawnSync('npm', args, { cwd, stdio: 'inherit' });
   if (res.status !== 0) {
     console.error(`[FolderForge] Buoc "${label}" that bai (ma loi ${res.status ?? 1}).`);
     process.exit(res.status ?? 1);
@@ -102,18 +100,20 @@ function ensureBuilt() {
   console.log(' Cac lan mo sau se vao thang Dashboard trong ~1 giay!');
   console.log('====================================================================');
 
-  if (!rootMods) {
-    const installArgs = existsSync(join(ROOT, 'package-lock.json'))
-      ? ['ci', '--no-audit', '--no-fund']
-      : ['install', '--no-audit', '--no-fund'];
-    runNpmStep('1/3 Cai dat thu vien chinh (root dependencies)', installArgs, ROOT);
-  }
-
+  // Install Mission Control SPA dependencies FIRST so root `npm ci` (`prepare` -> `npm run build`)
+  // compiles adapter-godot + Mission Control SPA + root TypeScript in one clean pass.
   if (mcPkg && !existsSync(join(mcDir, 'node_modules'))) {
     const mcArgs = existsSync(join(mcDir, 'package-lock.json'))
       ? ['ci', '--no-audit', '--no-fund']
       : ['install', '--no-audit', '--no-fund'];
-    runNpmStep('2/3 Cai dat giao dien Mission Control Dashboard', mcArgs, mcDir);
+    runNpmStep('1/3 Cai dat giao dien Mission Control Dashboard', mcArgs, mcDir);
+  }
+
+  if (!rootMods) {
+    const installArgs = existsSync(join(ROOT, 'package-lock.json'))
+      ? ['ci', '--no-audit', '--no-fund']
+      : ['install', '--no-audit', '--no-fund'];
+    runNpmStep('2/3 Cai dat thu vien chinh & tu dong bien dich he thong', installArgs, ROOT);
   }
 
   if (!existsSync(join(ROOT, 'dist', 'main.js')) || !existsSync(join(ROOT, 'dist', 'dashboard', 'app', 'index.html'))) {

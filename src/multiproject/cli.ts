@@ -24,9 +24,11 @@ interface ManifestOAuth {
   scopes?: string[];
   readScope?: string;
   writeScope?: string;
+  clientRegistration?: "cimd" | "dcr" | "predefined";
   metadataUrl?: string;
   jwksUri?: string;
   allowInsecureLoopbackHttp?: boolean;
+  allowInsecureHttpForDevelopment?: boolean;
 }
 interface Manifest {
   parentRoot: string;
@@ -44,8 +46,8 @@ function parseManifestOAuth(raw: unknown): OAuthHttpAuthConfig {
   }
   const obj = raw as Record<string, unknown>;
   const allowedKeys = new Set([
-    "resource", "issuer", "scopes", "readScope", "writeScope",
-    "metadataUrl", "jwksUri", "allowInsecureLoopbackHttp",
+    "resource", "issuer", "scopes", "readScope", "writeScope", "clientRegistration",
+    "metadataUrl", "jwksUri", "allowInsecureLoopbackHttp", "allowInsecureHttpForDevelopment",
   ]);
   for (const key of Object.keys(obj)) {
     if (!allowedKeys.has(key)) throw new Error("Unknown gateway oauth key: " + key);
@@ -59,7 +61,7 @@ function parseManifestOAuth(raw: unknown): OAuthHttpAuthConfig {
   const scopes = obj.scopes === undefined
     ? ["mcp:read", "mcp:write"]
     : (Array.isArray(obj.scopes) && obj.scopes.every((s) => typeof s === "string" && s.trim().length > 0))
-      ? obj.scopes
+      ? (obj.scopes as string[])
       : (() => { throw new Error("Gateway oauth.scopes must be a string array"); })();
   const readScope = obj.readScope === undefined
     ? "mcp:read"
@@ -71,15 +73,22 @@ function parseManifestOAuth(raw: unknown): OAuthHttpAuthConfig {
     : typeof obj.writeScope === "string" && obj.writeScope.trim()
       ? obj.writeScope
       : (() => { throw new Error("Gateway oauth.writeScope must be a non-empty string"); })();
+  const clientRegistration = obj.clientRegistration === undefined
+    ? "cimd"
+    : (obj.clientRegistration === "cimd" || obj.clientRegistration === "dcr" || obj.clientRegistration === "predefined")
+      ? obj.clientRegistration
+      : (() => { throw new Error("Gateway oauth.clientRegistration must be cimd, dcr, or predefined"); })();
+  const allowInsecure = obj.allowInsecureHttpForDevelopment === true || obj.allowInsecureLoopbackHttp === true;
   return {
     resource: obj.resource.trim(),
     issuer: obj.issuer.trim(),
     scopes,
     readScope,
     writeScope,
+    clientRegistration,
     ...(typeof obj.metadataUrl === "string" && obj.metadataUrl.trim() ? { metadataUrl: obj.metadataUrl.trim() } : {}),
     ...(typeof obj.jwksUri === "string" && obj.jwksUri.trim() ? { jwksUri: obj.jwksUri.trim() } : {}),
-    ...(obj.allowInsecureLoopbackHttp === true ? { allowInsecureLoopbackHttp: true } : {}),
+    ...(allowInsecure ? { allowInsecureHttpForDevelopment: true } : {}),
   };
 }
 

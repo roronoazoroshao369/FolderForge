@@ -103,4 +103,28 @@ describe("F14 multi-project operator allowlist", () => {
     }), { mode: 0o600 });
     expect(() => loadProjectGatewaySpec(f.configPath, env)).toThrow(/policyMode/i);
   });
+
+  it("parses OAuth 2.1 manifest configuration without requiring a static gateway token", () => {
+    const f = fixture();
+    writeFileSync(f.configPath, JSON.stringify({
+      parentRoot: f.parent,
+      port: 7339,
+      oauth: {
+        resource: "https://mcp.example.com/mcp",
+        issuer: "https://auth.example.com",
+        allowInsecureLoopbackHttp: true,
+      },
+      projects: [{ id: "frontend", root: join(f.parent, "frontend") }],
+    }), { mode: 0o600 });
+    const resolved = loadProjectGatewaySpec(f.configPath, {});
+    expect(resolved.oauth).toEqual({
+      resource: "https://mcp.example.com/mcp",
+      issuer: "https://auth.example.com",
+      scopes: ["mcp:read", "mcp:write"],
+      readScope: "mcp:read",
+      writeScope: "mcp:write",
+      clientRegistration: "cimd",
+      allowInsecureHttpForDevelopment: true,
+    });
+  });
 });
