@@ -520,31 +520,52 @@ export function mediaOfficeTools(deps: MediaOfficeToolsDeps = {}): ToolDefinitio
           };
 
           try {
-            try {
-              await execFileFn(
-                sofficeBin,
-                [
-                  '--headless',
-                  `-env:UserInstallation=${userInstallUri}`,
-                  '--convert-to',
-                  targetFormat,
-                  '--outdir',
-                  tmpOutDir,
-                  safeInputPath,
-                ],
-                {
-                  timeout,
-                  maxBuffer: 16 * 1024 * 1024,
-                  ...(ctx.control?.signal ? { signal: ctx.control.signal } : {}),
-                  env: isolatedEnv,
-                },
-              );
-            } catch (error) {
-              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-                throw formatBinaryMissingError('LIBREOFFICE_UNAVAILABLE', sofficeBin, 'LibreOffice (soffice)');
+            let lastSofficeErr: unknown;
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+              const attemptProfileUri =
+                attempt === 0
+                  ? userInstallUri
+                  : pathToFileURL(join(uniqueTmpDir, `profile-retry-${attempt}`)).href;
+              try {
+                await execFileFn(
+                  sofficeBin,
+                  [
+                    '--headless',
+                    '--norestore',
+                    `-env:UserInstallation=${attemptProfileUri}`,
+                    '--convert-to',
+                    targetFormat,
+                    '--outdir',
+                    tmpOutDir,
+                    safeInputPath,
+                  ],
+                  {
+                    timeout,
+                    maxBuffer: 16 * 1024 * 1024,
+                    ...(ctx.control?.signal ? { signal: ctx.control.signal } : {}),
+                    env: isolatedEnv,
+                  },
+                );
+                lastSofficeErr = undefined;
+                break;
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                  throw formatBinaryMissingError('LIBREOFFICE_UNAVAILABLE', sofficeBin, 'LibreOffice (soffice)');
+                }
+                lastSofficeErr = error;
+                const msg = error instanceof Error ? error.message : String(error);
+                if (
+                  attempt === 0 &&
+                  !ctx.control?.signal?.aborted &&
+                  /WrappedTargetRuntimeException|Unspecified Application Error/i.test(msg)
+                ) {
+                  await new Promise((r) => setTimeout(r, 150 + Math.floor(Math.random() * 150)));
+                  continue;
+                }
+                throw error;
               }
-              throw error;
             }
+            if (lastSofficeErr !== undefined) throw lastSofficeErr;
 
             const stem = basename(safeInputPath, extname(safeInputPath));
             const expectedCandidate = join(tmpOutDir, `${stem}.${targetFormat}`);
