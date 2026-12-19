@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "benchmark": "folderforge-governance-microbenchmark-v1",
+  "generatedAt": "2026-07-27T08:47:01.294Z",
+  "runsPerWorkload": 5,
+  "system": {
+    "node": "v22.22.3",
+    "os": "darwin-x64",
+    "cpu": "Intel(R) Core(TM) i5-8257U CPU @ 1.40GHz",
+    "cpuCount": 8,
+    "memoryGiB": 16
+  },
+  "workloads": {
+    "registryBuild1000": {
+      "samplesMs": [
+        1175.553,
+        907.0197,
+        867.7543,
+        836.2239,
+        838.3968
+      ],
+      "minMs": 836.2239,
+      "medianMs": 867.7543,
+      "p95Ms": 1175.553,
+      "maxMs": 1175.553
+    },
+    "toolsList1000": {
+      "samplesMs": [
+        0.0619,
+        0.0059,
+        0.0065,
+        0.008,
+        0.0072
+      ],
+      "minMs": 0.0059,
+      "medianMs": 0.0072,
+      "p95Ms": 0.0619,
+      "maxMs": 0.0619
+    },
+    "policyEvaluate500Rules": {
+      "samplesMs": [
+        0.0835,
+        0.0785,
+        0.0997,
+        0.1465,
+        0.1538
+      ],
+      "minMs": 0.0785,
+      "medianMs": 0.0997,
+      "p95Ms": 0.1538,
+      "maxMs": 0.1538
+    },
+    "coldStdioInitializeAndToolsList": {
+      "samplesMs": [
+        1033.387,
+        874.4592,
+        932.2916,
+        1036.2546,
+        930.9003
+      ],
+      "minMs": 874.4592,
+      "medianMs": 932.2916,
+      "p95Ms": 1036.2546,
+      "maxMs": 1036.2546
+    }
+  },
+  "targets": {
+    "toolsList1000P95Ms": 250,
+    "policyEvaluate500RulesP95Ms": 5,
+    "coldStdioInitializeAndToolsListMedianMs": 2000
+  },
+  "pass": {
+    "toolsList1000": true,
+    "policyEvaluate500Rules": true,
+    "coldStdioInitializeAndToolsList": true
+  },
+  "releaseGate": {
+    "toolsList1000": true,
+    "policyEvaluate500Rules": true
+  },
+  "informational": {
+    "coldStdioInitializeAndToolsList": {
+      "withinTarget": true,
+      "targetMedianMs": 2000,
+      "observedMedianMs": 932.2916
+    }
+  },
+  "limitations": [
+    "This is a local FolderForge microbenchmark, not a competitor comparison.",
+    "Synthetic tool and policy catalogs isolate runtime overhead but do not model application handler cost.",
+    "Cold stdio timing includes fresh process startup, MCP initialization, and one tools/list call after one unmeasured filesystem-cache warm-up on the disclosed machine.",
+    "Cold process timing remains mandatory evidence but is informational outside a controlled runner because hardware, thermal throttling, filesystem cache, and concurrent host load materially change it; deterministic tools/list and policy workloads remain release-gating."
+  ]
+}

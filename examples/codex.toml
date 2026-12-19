@@ -1,0 +1,13 @@
+# Merge this block into ~/.codex/config.toml.
+[mcp_servers.folderforge]
+command = "npx"
+args = [
+  "-y",
+  "@musashishao/folderforge",
+  "--project",
+  "/absolute/path/to/project",
+  "--stdio",
+]
+
+[mcp_servers.folderforge.env]
+FOLDERFORGE_LOG_LEVEL = "info"

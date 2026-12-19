@@ -1,0 +1,183 @@
+name: publish-npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing semantic version tag to publish (for example v2.5.0)
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+  id-token: write
+  attestations: write
+  artifact-metadata: write
+
+concurrency:
+  group: npm-publish-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      FOLDERFORGE_SANDBOX_IMAGE: python@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df
+    steps:
+      - name: Check out exact tag
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+
+      - name: Set up Node for npm OIDC
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          # Avoid setup-node's empty NODE_AUTH_TOKEN placeholder in .npmrc:
+          # it can suppress npm's OIDC exchange and cause misleading E404.
+          # npm's default registry is https://registry.npmjs.org.
+          package-manager-cache: false
+
+      - name: Pin trusted-publishing-capable npm (validated release fixture compatibility)
+        # npm 12.0.1 returns an empty npm pack --json fixture under this repo's release tests.
+        # Verified: npm 11.6.2 passes the same provenance corpus on Node 24.
+        run: npm install --global npm@11.6.2
+
+      - name: Verify publishing toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          npm --version
+          test "$(node -p "process.versions.node.split('.')[0]")" -ge 24
+          npm_version="$(npm --version)"
+          node -e "const [major, minor] = process.argv[1].split('.').map(Number); if (major < 11 || (major === 11 && minor < 5)) process.exit(1)" "${npm_version}"
+
+      - name: Install without lifecycle execution
+        run: npm ci --ignore-scripts
+
+      - name: Verify tag, package version, clean tree, and release notes
+        run: node scripts/verify-release-ref.mjs --tag "${RELEASE_TAG}" --notes-file "${RUNNER_TEMP}/release-notes.md"
+
+      - name: Require successful CI for exact tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_sha="$(git rev-parse HEAD)"
+          test "${#release_sha}" -eq 40
+          ci_run_id="$(gh api --method GET \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
+            -f head_sha="${release_sha}" \
+            -f status=success \
+            -f per_page=100 \
+            --jq '.workflow_runs[0].id // empty')"
+          test -n "${ci_run_id}" || {
+            echo "No successful ci.yml run exists for exact tagged commit ${release_sha}." >&2
+            exit 1
+          }
+          echo "Exact-tag CI verified: ${release_sha} (run ${ci_run_id})"
+
+      - name: Prepare digest-pinned sandbox smoke image
+        run: docker pull --quiet "$FOLDERFORGE_SANDBOX_IMAGE"
+
+      - name: Run complete release gate
+        run: npm run release:check
+
+      - name: Refuse an already-published version
+        shell: bash
+        run: |
+          set -euo pipefail
+          package_name="$(node -p "require('./package.json').name")"
+          package_version="$(node -p "require('./package.json').version")"
+          if npm view "${package_name}@${package_version}" version >/dev/null 2>&1; then
+            echo "${package_name}@${package_version} already exists on npm." >&2
+            exit 1
+          fi
+
+      - name: Pack the exact publish artifact
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          pack_json="$(npm pack --json --ignore-scripts)"
+          printf '%s\n' "${pack_json}" > "${RUNNER_TEMP}/npm-pack.json"
+          tarball="$(node -e "const value=JSON.parse(process.argv[1]); if (!Array.isArray(value) || !value[0]?.filename) process.exit(1); process.stdout.write(value[0].filename)" "${pack_json}")"
+          test -f "${tarball}"
+          echo "filename=${tarball}" >> "${GITHUB_OUTPUT}"
+          echo "path=${GITHUB_WORKSPACE}/${tarball}" >> "${GITHUB_OUTPUT}"
+
+      - name: Generate CycloneDX SBOM
+        run: npm sbom --sbom-format cyclonedx --sbom-type library > "${RUNNER_TEMP}/folderforge.cdx.json"
+
+      - name: Create and verify immutable release bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_sha="$(git rev-parse HEAD)"
+          test "${#release_sha}" -eq 40
+          bundle_dir="${RUNNER_TEMP}/release-bundle"
+          node scripts/create-release-bundle.mjs \
+            --root "${GITHUB_WORKSPACE}" \
+            --tag "${RELEASE_TAG}" \
+            --commit "${release_sha}" \
+            --tarball "${{ steps.pack.outputs.path }}" \
+            --sbom "${RUNNER_TEMP}/folderforge.cdx.json" \
+            --notes "${RUNNER_TEMP}/release-notes.md" \
+            --pack-json "${RUNNER_TEMP}/npm-pack.json" \
+            --output-dir "${bundle_dir}"
+          node scripts/verify-release-bundle.mjs \
+            --bundle-dir "${bundle_dir}" \
+            --root "${GITHUB_WORKSPACE}"
+
+      - name: Attest tarball build provenance
+        uses: actions/attest@8328c6e79c9e5a3aad215ba0398509307198c365 # v4
+        with:
+          subject-path: ${{ runner.temp }}/release-bundle/${{ steps.pack.outputs.filename }}
+
+      - name: Attest tarball SBOM
+        uses: actions/attest@8328c6e79c9e5a3aad215ba0398509307198c365 # v4
+        with:
+          subject-path: ${{ runner.temp }}/release-bundle/${{ steps.pack.outputs.filename }}
+          sbom-path: ${{ runner.temp }}/release-bundle/folderforge.cdx.json
+
+      - name: Attest release manifest
+        uses: actions/attest@8328c6e79c9e5a3aad215ba0398509307198c365 # v4
+        with:
+          subject-path: ${{ runner.temp }}/release-bundle/release-bundle.json
+
+      - name: Upload review artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: npm-release-${{ inputs.tag }}
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            ${{ runner.temp }}/release-bundle
+
+      - name: Publish exact attested tarball with npm OIDC
+        run: npm publish "${RUNNER_TEMP}/release-bundle/${{ steps.pack.outputs.filename }}" --access public
+
+      - name: Verify registry package bytes and source metadata
+        run: node scripts/verify-release-bundle.mjs --bundle-dir "${RUNNER_TEMP}/release-bundle" --registry
+
+      - name: Attach immutable evidence to the existing GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null
+          gh release upload "${RELEASE_TAG}" \
+            "${RUNNER_TEMP}/release-bundle/${{ steps.pack.outputs.filename }}" \
+            "${RUNNER_TEMP}/release-bundle/folderforge.cdx.json" \
+            "${RUNNER_TEMP}/release-bundle/release-notes.md" \
+            "${RUNNER_TEMP}/release-bundle/npm-pack.json" \
+            "${RUNNER_TEMP}/release-bundle/release-bundle.json" \
+            "${RUNNER_TEMP}/release-bundle/SHA256SUMS" \
+            --repo "${GITHUB_REPOSITORY}"

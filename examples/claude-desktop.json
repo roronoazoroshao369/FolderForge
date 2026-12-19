@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "folderforge": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@musashishao/folderforge",
+        "--project",
+        "/absolute/path/to/project",
+        "--stdio"
+      ],
+      "env": {
+        "FOLDERFORGE_LOG_LEVEL": "info"
+      }
+    }
+  }
+}

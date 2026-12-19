@@ -1,0 +1,101 @@
+name: VS Code Remote-SSH verified handoff
+
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Independently approved branch tip (full 40-character lowercase SHA)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  vscode-ui:
+    name: Verified remote UI, security contract and installable VSIX
+    if: github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true
+    runs-on: [self-hosted, linux, x64, org-ci-linux, folderforge-disposable]
+    timeout-minutes: 15
+    steps:
+      - name: Validate reviewed branch and private runner before checkout
+        shell: bash
+        env:
+          EXPECTED: ${{ inputs.reviewed_sha }}
+          REVIEWED: ${{ vars.FF_CI_REVIEWED_SHA }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          EXECUTOR: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          [[ "$EXECUTOR" = self-hosted && "$RUNNER_OS" = Linux && "$RUNNER_ARCH" = X64 ]]
+          [[ "$GITHUB_REF" = refs/heads/* && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$WORKFLOW_SHA" = "$GITHUB_SHA" ]]
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch) [[ "$EXPECTED" = "$GITHUB_SHA" && "$REVIEWED" = "$GITHUB_SHA" ]] ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install tested source and frontend dependencies
+        run: |
+          npm ci --ignore-scripts
+          npm ci --prefix packages/mission-control --ignore-scripts
+      - name: Security regression for VS Code-owned SSH launcher
+        run: |
+          npx vitest run tests/unit/vscode-remote-ssh-bridge.test.ts \
+            tests/unit/vscode-remote-ssh-runtime.test.ts \
+            tests/unit/ssh-dashboard-launcher.test.ts \
+            tests/integration/ssh-local-bridge.test.ts \
+            --reporter=verbose
+      - name: Verify production Mission Control builds with the VS Code link
+        run: |
+          npm run build:adapter-godot
+          npm run build:mission-control
+          test -s packages/mission-control/dist/index.html
+      - name: Install actual Chromium for the verified owner browser handoff
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-vscode-chromium
+        run: node node_modules/playwright-core/cli.js install chromium
+      - name: Verify real owner cookie and Fleet enable/start/revoke E2E
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/folderforge-vscode-chromium
+          FOLDERFORGE_REQUIRE_BROWSER_E2E: '1'
+        run: npx vitest run tests/acceptance/ssh-browser-handoff.test.ts --reporter=verbose
+      - name: Build installable local VS Code extension VSIX
+        working-directory: packages/vscode-remote-ssh
+        run: |
+          npm exec --yes --package=@vscode/vsce@4.0.0 -- \
+            vsce package --no-dependencies --out "${RUNNER_TEMP}/folderforge-remote-ssh-0.1.0.vsix"
+      - name: Verify VSIX includes the actual extension and no source secrets
+        id: receipt_vsix
+        run: |
+          python3 - <<'PY'
+          import json, os, zipfile
+          path = os.path.join(os.environ['RUNNER_TEMP'], 'folderforge-remote-ssh-0.1.0.vsix')
+          with zipfile.ZipFile(path) as arc:
+              names = set(arc.namelist())
+              for required in ('extension/package.json', 'extension/src/extension.cjs',
+                               'extension/src/core.cjs', 'extension/readme.md'):
+                  assert required in names, f'Missing installed VSIX component {required}'
+              meta = json.loads(arc.read('extension/package.json'))
+              assert meta['extensionKind'] == ['ui']
+              assert meta['publisher'] + '.' + meta['name'] == 'musashishao.folderforge-remote-ssh'
+              assert all(not name.startswith('extension/node_modules/') for name in names)
+          print('VSIX_VERIFY_PASS')
+          PY
+      - name: Preserve verified VSIX locally
+        env:
+          FF_CI_EVIDENCE_DIR: ${{ vars.FF_CI_EVIDENCE_DIR }}
+          PRODUCER_RAN: ${{ steps.receipt_vsix.outcome == 'success' || steps.receipt_vsix.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PRODUCER_RAN" = true
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -I .github/scripts/ci-evidence.py vsix
