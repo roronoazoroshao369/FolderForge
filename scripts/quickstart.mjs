@@ -151,10 +151,16 @@ function loadOrCreateQuickstartToken(projectRoot) {
   return { token, authFile };
 }
 
-function probeHealth(port, timeoutMs = 800) {
+function probeDashboardReady(port, token, timeoutMs = 1000) {
   return new Promise((resolvePromise) => {
     const req = httpGet(
-      { host: '127.0.0.1', port, path: '/health', timeout: timeoutMs },
+      {
+        host: '127.0.0.1',
+        port,
+        path: '/status',
+        headers: token ? { authorization: `Bearer ${token}` } : {},
+        timeout: timeoutMs,
+      },
       (res) => {
         let body = '';
         res.setEncoding('utf8');
@@ -162,8 +168,25 @@ function probeHealth(port, timeoutMs = 800) {
           body += c;
         });
         res.on('end', () => {
-          resolvePromise(res.statusCode === 200 && body.includes('ok'));
+          resolvePromise(res.statusCode === 200 && body.includes('"server"'));
         });
+      },
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      resolvePromise(false);
+    });
+    req.on('error', () => resolvePromise(false));
+  });
+}
+
+function probeHttpReachable(port, path = '/mcp', timeoutMs = 1000) {
+  return new Promise((resolvePromise) => {
+    const req = httpGet(
+      { host: '127.0.0.1', port, path, timeout: timeoutMs },
+      (res) => {
+        res.resume();
+        resolvePromise(res.statusCode !== undefined && res.statusCode < 500);
       },
     );
     req.on('timeout', () => {
@@ -314,12 +337,12 @@ async function main() {
   if (!opts.selfTest && existsSync(stateFile)) {
     try {
       const prev = JSON.parse(readFileSync(stateFile, 'utf8'));
-      if (typeof prev.dashboardPort === 'number' && (await probeHealth(prev.dashboardPort))) {
+      if (typeof prev.dashboardPort === 'number' && (await probeDashboardReady(prev.dashboardPort, token))) {
         const hasSpa = existsSync(join(ROOT, 'dist', 'dashboard', 'app', 'index.html'));
-        const dashUrl = `http://127.0.0.1:${prev.dashboardPort}${hasSpa ? '/app' : '/'}?token=${encodeURIComponent(token)}`;
+        const dashUrl = `http://127.0.0.1:${prev.dashboardPort}${hasSpa ? '/app/' : '/'}?token=${encodeURIComponent(token)}`;
         console.log('====================================================================');
         console.log(' [FolderForge] He thong dang chay san! Dang mo lai Mission Control...');
-        console.log(` -> Dashboard : http://127.0.0.1:${prev.dashboardPort}${hasSpa ? '/app' : '/'}`);
+        console.log(` -> Dashboard : http://127.0.0.1:${prev.dashboardPort}${hasSpa ? '/app/' : '/'}`);
         console.log(` -> Web MCP   : http://127.0.0.1:${prev.mcpPort}/mcp`);
         console.log('====================================================================');
         if (opts.openBrowser) openSystemBrowser(dashUrl);
@@ -404,12 +427,16 @@ async function main() {
   process.on('SIGINT', () => forwardSignal('SIGINT'));
   process.on('SIGTERM', () => forwardSignal('SIGTERM'));
 
-  // Wait up to 15s for Dashboard /health
-  const deadline = Date.now() + 15_000;
+  // Wait up to 30s for BOTH Dashboard (/status with Bearer token) AND HTTP MCP listener
+  const deadline = Date.now() + 30_000;
   let ready = false;
   while (Date.now() < deadline) {
     if (child.exitCode !== null) break;
-    if (await probeHealth(dashboardPort, 600)) {
+    const [dashOk, mcpOk] = await Promise.all([
+      probeDashboardReady(dashboardPort, token, 1000),
+      probeHttpReachable(mcpPort, '/mcp', 1000),
+    ]);
+    if (dashOk && mcpOk) {
       ready = true;
       break;
     }
@@ -444,8 +471,8 @@ async function main() {
   );
 
   const hasSpa = existsSync(join(ROOT, 'dist', 'dashboard', 'app', 'index.html'));
-  const signedDashUrl = `http://127.0.0.1:${dashboardPort}${hasSpa ? '/app' : '/'}?token=${encodeURIComponent(token)}`;
-  const cleanDashUrl = `http://127.0.0.1:${dashboardPort}${hasSpa ? '/app' : '/'}`;
+  const signedDashUrl = `http://127.0.0.1:${dashboardPort}${hasSpa ? '/app/' : '/'}?token=${encodeURIComponent(token)}`;
+  const cleanDashUrl = `http://127.0.0.1:${dashboardPort}${hasSpa ? '/app/' : '/'}`;
   const mcpUrl = `http://127.0.0.1:${mcpPort}/mcp`;
 
   console.log('\n====================================================================');
@@ -460,8 +487,7 @@ async function main() {
   console.log(`  Web/CLI MCP   : ${mcpUrl}  (369 cong cu · preset=full)`);
   console.log(`  Khoa bao mat  : Luu an toan tai ${authFile}`);
   console.log('--------------------------------------------------------------------');
-  console.log('  Meo: Vao tab "Settings -> Quick MCP Client Config" tren Dashboard');
-  console.log('  de copy cau hinh ket noi cho ChatGPT, Claude, Cursor, Codex 1-click!');
+  console.log(`  Neu trinh duyet chua tu bat, mo link dang nhap nhanh:\n  ${signedDashUrl}`);
   console.log('  De dung FolderForge: Nhan Ctrl + C hoac dong cua so nay.');
   console.log('====================================================================\n');
 
@@ -481,10 +507,7 @@ async function main() {
   }
 
   if (opts.openBrowser) {
-    const opened = openSystemBrowser(signedDashUrl);
-    if (!opened) {
-      console.log(`  Mo trinh duyet va truy cap link dang nhap nhanh:\n  ${signedDashUrl}\n`);
-    }
+    openSystemBrowser(signedDashUrl);
   }
 }
 

@@ -206,6 +206,7 @@ const DEFAULT_DENIED_GLOBS = [
   '**/.folderforge/control-auth.json.*.tmp',
   '**/.folderforge/quickstart-auth.json',
   '**/.folderforge/quickstart-auth.json.*.tmp',
+  '**/.folderforge/quickstart-state.json',
   '**/.folderforge/openai-tunnel-config.json',
   '**/.folderforge/openai-tunnel-config.json.*.tmp',
 ];
