@@ -37,6 +37,9 @@ import { ProofPackManager } from '../proof/proof-pack-manager.js';
 import { MissionControlState } from '../operator/mission-control.js';
 import { RuntimeSettings } from '../operator/runtime-settings.js';
 import { VerificationManager } from '../verification/verification-manager.js';
+import { VirtualDisplayPool } from '../desktop/display-pool.js';
+import { DesktopController } from '../desktop/desktop-controller.js';
+import { ScopedCapabilityBroker } from '../operator/capability-broker.js';
 
 /**
  * Dependency container shared by every tool handler.
@@ -67,6 +70,9 @@ export class Container {
   readonly missionControl: MissionControlState;
   readonly runtimeSettings: RuntimeSettings;
   readonly verifications: VerificationManager;
+  readonly displayPool: VirtualDisplayPool;
+  readonly desktop: DesktopController;
+  readonly capabilityBroker: ScopedCapabilityBroker;
   workspaceStartupError: string | null = null;
   /**
    * Narrow routing contract assigned by `buildRegistry` after construction.
@@ -189,6 +195,9 @@ export class Container {
     this.patchTransactions = new PatchTransactionManager((path, projectRoot) =>
       this.policy.path.resolveSafe(path, projectRoot)
     );
+    this.displayPool = new VirtualDisplayPool();
+    this.desktop = new DesktopController();
+    this.capabilityBroker = new ScopedCapabilityBroker(config.workspace.defaultProject);
 
     // Auto-activate default project if it exists.
     if (config.workspace.defaultProject) {

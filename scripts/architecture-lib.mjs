@@ -108,6 +108,7 @@ export function checkArchitecture(projectRoot) {
     'browser',
     'chatgpt',
     'dashboard',
+    'desktop',
     'distributed',
     'managers',
     'marketplace',
