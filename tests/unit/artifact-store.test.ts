@@ -173,6 +173,25 @@ describe('ArtifactStore', () => {
     expect(store.stats().count).toBe(0);
   });
 
+  it('accepts a normal full-page high-DPI PNG screenshot (1440x4000) and rejects a 50000x50000 decompression bomb', () => {
+    const store = new ArtifactStore(root);
+    const fullPage = PNG.sync.write(new PNG({ width: 1440, height: 4000 }));
+    const memory = vi.spyOn(process, 'availableMemory').mockReturnValue(64 * 1024 * 1024);
+    try {
+      const stored = store.put(fullPage, 'image/png', { requireValidPng: true });
+      expect(stored).toMatchObject({ mimeType: 'image/png', width: 1440, height: 4000 });
+      expect(store.stats().count).toBe(1);
+    } finally {
+      memory.mockRestore();
+    }
+
+    const bomb = png(2, 2, [[0, 0, 0, 255]]);
+    bomb.writeUInt32BE(50_000, 16);
+    bomb.writeUInt32BE(50_000, 20);
+    expect(() => store.put(bomb, 'image/png', { requireValidPng: true })).toThrow(/memory/i);
+    expect(store.stats().count).toBe(1);
+  });
+
   it('does not certify a deduplicated screenshot when its stored bytes are corrupt', () => {
     const store = new ArtifactStore(root);
     const bytes = png(2, 2, [[0, 0, 0, 255]]);

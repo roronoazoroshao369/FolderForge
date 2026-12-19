@@ -15,11 +15,14 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import { PNG, type PNGWithMetadata } from 'pngjs';
 import type { ArtifactStorePort } from '../evidence/ports.js';
 
 const DEFAULT_MAX_ARTIFACT_BYTES = 20 * 1024 * 1024;
+const MAX_SCREENSHOT_PNG_PIXELS = 64 * 1024 * 1024; // 64M pixels (256 MiB RGBA buffer)
+const MIN_HEADROOM_AVAILABLE_MEMORY_BYTES = 1024 * 1024; // 1 MiB floor for totalmem fallback
 const ARTIFACT_ID = /^art_([a-f0-9]{64})$/;
 
 export interface ArtifactMetadata {
@@ -51,6 +54,7 @@ export interface ArtifactComparison {
 
 export interface ArtifactStoreOptions {
   maxArtifactBytes?: number;
+  maxScreenshotDecodeBytes?: number;
 }
 
 function positiveInteger(value: number | undefined, fallback: number, name: string): number {
@@ -120,7 +124,10 @@ function imageDimensions(mimeType: string, data: Buffer): { width?: number; heig
  * and chunk framing before the decoder can allocate image-sized buffers.
  * This is per-payload memory safety, not an aggregate artifact or usage limit.
  */
-function strictScreenshotPngDimensions(data: Buffer): { width: number; height: number } {
+function strictScreenshotPngDimensions(
+  data: Buffer,
+  maxDecodeBytes?: number
+): { width: number; height: number } {
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   if (data.length < 33 || !data.subarray(0, 8).equals(signature) ||
     data.readUInt32BE(8) !== 13 || data.toString('ascii', 12, 16) !== 'IHDR') {
@@ -133,12 +140,26 @@ function strictScreenshotPngDimensions(data: Buffer): { width: number; height: n
   }
   // pngjs's non-interlaced inflate bounds output by the scanline size; the
   // interlaced path has an unbounded inflate and is not a Playwright screenshot.
-  // Reserve headroom for decoded, unfiltered, bitmap and intermediate buffers.
-  const estimatedPeakBytes = width * height * 64 + height * 4 + data.length * 4;
+  // Enforce a hard decompression-bomb pixel cap (64M pixels / 256 MiB RGBA)
+  // plus realistic peak decode headroom (~16 bytes/pixel for inflate, unfilter,
+  // and RGBA bitmap). On Linux/Docker containers where page cache makes
+  // process.availableMemory() appear artificially small, fall back to at least
+  // 25% of totalmem() once availableMemory is above the 1 MiB critical floor.
+  const pixels = width * height;
+  const estimatedPeakBytes = pixels * 16 + height * 4 + data.length * 4;
   const availableMemory = process.availableMemory();
   if (!Number.isFinite(availableMemory) || availableMemory <= 0 ||
-    !Number.isSafeInteger(estimatedPeakBytes) || width * 64 >= 0x7fffffff ||
-    estimatedPeakBytes > availableMemory / 4) {
+    !Number.isSafeInteger(pixels) || pixels > MAX_SCREENSHOT_PNG_PIXELS ||
+    !Number.isSafeInteger(estimatedPeakBytes) || width * 16 >= 0x7fffffff) {
+    throw new Error('Screenshot PNG exceeds available decode memory.');
+  }
+  const headroomMemory = availableMemory >= MIN_HEADROOM_AVAILABLE_MEMORY_BYTES
+    ? Math.max(availableMemory, Math.floor(totalmem() * 0.25))
+    : availableMemory;
+  const decodeBudget = maxDecodeBytes !== undefined
+    ? Math.min(headroomMemory, maxDecodeBytes)
+    : Math.floor(headroomMemory * 0.75);
+  if (estimatedPeakBytes > decodeBudget) {
     throw new Error('Screenshot PNG exceeds available decode memory.');
   }
   let offset = 8;
@@ -203,6 +224,7 @@ export class ArtifactStore implements ArtifactStorePort<ArtifactMetadata> {
   private readonly objectsDir: string;
   private readonly metadataDir: string;
   private readonly maxArtifactBytes: number;
+  private readonly maxScreenshotDecodeBytes?: number;
 
   constructor(projectRoot: string, options: ArtifactStoreOptions = {}) {
     this.root = join(projectRoot, '.folderforge', 'artifacts');
@@ -213,6 +235,13 @@ export class ArtifactStore implements ArtifactStorePort<ArtifactMetadata> {
       DEFAULT_MAX_ARTIFACT_BYTES,
       'maxArtifactBytes'
     );
+    if (options.maxScreenshotDecodeBytes !== undefined) {
+      this.maxScreenshotDecodeBytes = positiveInteger(
+        options.maxScreenshotDecodeBytes,
+        options.maxScreenshotDecodeBytes,
+        'maxScreenshotDecodeBytes'
+      );
+    }
   }
 
   put(
@@ -234,7 +263,9 @@ export class ArtifactStore implements ArtifactStorePort<ArtifactMetadata> {
     if (details.requireValidPng && normalizedMime !== 'image/png') {
       throw new Error('Strict screenshot PNG validation requires image/png.');
     }
-    const validatedDimensions = details.requireValidPng ? strictScreenshotPngDimensions(data) : undefined;
+    const validatedDimensions = details.requireValidPng
+      ? strictScreenshotPngDimensions(data, this.maxScreenshotDecodeBytes)
+      : undefined;
     const sha256 = createHash('sha256').update(data).digest('hex');
     const id = `art_${sha256}`;
     const existing = this.tryMetadata(id);

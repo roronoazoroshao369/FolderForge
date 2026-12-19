@@ -1,0 +1,73 @@
+# ==============================================================================
+# FolderForge Self-Host Docker Compose
+# Brings up:
+#   - Mission Control Dashboard on http://localhost:${FOLDERFORGE_DASHBOARD_PORT:-7420}
+#   - Streamable HTTP MCP Endpoint on http://localhost:${FOLDERFORGE_HTTP_PORT:-7410}/mcp
+#   - Optional Cloudflare Tunnel profile (`docker compose --profile cloudflare up -d`)
+# ==============================================================================
+
+services:
+  folderforge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        INSTALL_PLAYWRIGHT_CHROMIUM: ${INSTALL_PLAYWRIGHT_CHROMIUM:-true}
+        INSTALL_MEDIA_TOOLS: ${INSTALL_MEDIA_TOOLS:-false}
+    image: folderforge-selfhost:local
+    container_name: folderforge-selfhost
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    environment:
+      FOLDERFORGE_WORKSPACE: /workspace
+      FOLDERFORGE_HOST: ${FOLDERFORGE_HOST:-0.0.0.0}
+      FOLDERFORGE_HTTP_PORT: ${FOLDERFORGE_HTTP_PORT:-7410}
+      FOLDERFORGE_DASHBOARD_HOST: ${FOLDERFORGE_DASHBOARD_HOST:-0.0.0.0}
+      FOLDERFORGE_DASHBOARD_PORT: ${FOLDERFORGE_DASHBOARD_PORT:-7420}
+      FOLDERFORGE_POLICY_MODE: ${FOLDERFORGE_POLICY_MODE:-dev}
+      FOLDERFORGE_TOOLS_PRESET: ${FOLDERFORGE_TOOLS_PRESET:-full}
+      FOLDERFORGE_MCP_TOKEN: ${FOLDERFORGE_MCP_TOKEN:?Set FOLDERFORGE_MCP_TOKEN in .env}
+      FOLDERFORGE_DASHBOARD_TOKEN: ${FOLDERFORGE_DASHBOARD_TOKEN:-}
+      FOLDERFORGE_AUTH_MODE: ${FOLDERFORGE_AUTH_MODE:-token}
+      FOLDERFORGE_OAUTH_ISSUER: ${FOLDERFORGE_OAUTH_ISSUER:-}
+      FOLDERFORGE_OAUTH_RESOURCE: ${FOLDERFORGE_OAUTH_RESOURCE:-}
+      FOLDERFORGE_OAUTH_SCOPES: ${FOLDERFORGE_OAUTH_SCOPES:-mcp:read,mcp:write}
+      FOLDERFORGE_ENABLE_XVFB: ${FOLDERFORGE_ENABLE_XVFB:-true}
+    ports:
+      - "${FOLDERFORGE_HTTP_BIND:-127.0.0.1}:${FOLDERFORGE_HTTP_PORT:-7410}:7410"
+      - "${FOLDERFORGE_DASHBOARD_BIND:-127.0.0.1}:${FOLDERFORGE_DASHBOARD_PORT:-7420}:7420"
+    volumes:
+      # Mount your host workspace directory (works on Linux, macOS, and Windows Docker Desktop)
+      - "${FOLDERFORGE_HOST_WORKSPACE:-./workspace}:/workspace"
+      # Persist FolderForge state, audit logs, artifacts, and capsules
+      - folderforge_state:/workspace/.folderforge
+    # Optional: uncomment to allow Docker-in-Docker sandbox delegation on trusted hosts
+    # volumes:
+    #   - /var/run/docker.sock:/var/run/docker.sock
+    shm_size: "1gb"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7420/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: folderforge-cloudflared
+    profiles: ["cloudflare"]
+    restart: unless-stopped
+    depends_on:
+      folderforge:
+        condition: service_healthy
+    command:
+      - tunnel
+      - --no-autoupdate
+      - run
+      - --token
+      - "${CLOUDFLARE_TUNNEL_TOKEN:?Set CLOUDFLARE_TUNNEL_TOKEN when using --profile cloudflare}"
+
+volumes:
+  folderforge_state:

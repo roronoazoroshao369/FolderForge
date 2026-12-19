@@ -68,8 +68,14 @@ import { MISSION_CONTROL_OPERATOR_ROLE } from "../operator/mission-control.js";
 import { GROUP_PRESETS, resolveActiveTools } from "../tools/index.js";
 import { paginate } from "../tools/pagination.js";
 import { readFolderForgeVersion } from "../core/version.js";
+import {
+  detectHostCapabilities,
+  type CapabilityManifest,
+} from "../doctor/capability-manifest.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const CAPABILITIES_CACHE_TTL_MS = 30_000;
+let capabilitiesCache: { manifest: CapabilityManifest; expiresAt: number } | null = null;
 
 export interface DashboardOptions {
   /** Enabled only by the host-owned SSH helper runtime; absent by default. */
@@ -2000,6 +2006,22 @@ async function handle(
       note: "Typed core + governed call_runtime_tool gateway. Listed tools vary by client scope.",
     };
     return sendJson(res, 200, { tools, presets });
+  }
+
+  if (method === "GET" && path === "/capabilities") {
+    const refresh =
+      url.searchParams.get("refresh") === "1" ||
+      url.searchParams.get("refresh") === "true";
+    const now = Date.now();
+    if (!refresh && capabilitiesCache && capabilitiesCache.expiresAt > now) {
+      return sendJson(res, 200, capabilitiesCache.manifest);
+    }
+    const manifest = await detectHostCapabilities();
+    capabilitiesCache = {
+      manifest,
+      expiresAt: Date.now() + CAPABILITIES_CACHE_TTL_MS,
+    };
+    return sendJson(res, 200, manifest);
   }
 
   if (method === "GET" && path === "/workspaces") {

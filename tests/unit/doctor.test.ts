@@ -51,6 +51,9 @@ describe('folderforge doctor', () => {
     expect(report.schemaVersion).toBe(1);
     expect(report.exitCode).toBe(0);
     expect(report.ok).toBe(true);
+    expect(report.capabilities.schemaVersion).toBe(1);
+    expect(report.capabilities.capabilities).toHaveLength(13);
+    expect(report.capabilities.summary.total).toBe(13);
     expect(report.findings.map((finding) => finding.id)).toEqual(
       [...report.findings.map((finding) => finding.id)].sort()
     );
@@ -381,6 +384,8 @@ describe('folderforge doctor', () => {
     expect(result.exitCode).toBe(2);
     expect(parsed.exitCode).toBe(2);
     expect(parsed.findings[0]?.id).toBe('invocation.arguments');
+    expect(parsed.capabilities.schemaVersion).toBe(1);
+    expect(parsed.capabilities.summary.total).toBe(13);
   });
 
   it('formats human-readable evidence and remediation', async () => {
@@ -391,6 +396,7 @@ describe('folderforge doctor', () => {
     expect(output).toContain('FolderForge doctor');
     expect(output).toContain('[WARN] config.discovery');
     expect(output).toContain('Evidence:');
+    expect(output).toContain('Host Capabilities:');
     expect(output).toContain('Result: exit 0');
   });
 });

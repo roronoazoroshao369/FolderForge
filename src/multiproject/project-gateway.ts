@@ -2,6 +2,12 @@ import { createServer, request as httpRequest, type Server, type ServerResponse 
 import { lstatSync, realpathSync } from "node:fs";
 import { timingSafeEqual } from "node:crypto";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import type { OAuthHttpAuthConfig } from "../core/types.js";
+import {
+  buildBearerChallenge,
+  createOAuthRuntime,
+  type OAuthRuntime,
+} from "../server/auth/oauth.js";
 import { AdmissionError, FairProjectScheduler, type FairSchedulingOptions } from "./fair-scheduler.js";
 
 export const ALLOWED_WORKER_PRESETS = [
@@ -44,7 +50,12 @@ export interface ProjectGatewayOptions {
   projects: ProjectSpec[];
   host: "127.0.0.1" | "::1";
   port: number;
-  token: string;
+  /** Static 32+ byte bearer token; required unless OAuth 2.1 (`oauth` or `oauthRuntime`) is configured. */
+  token?: string;
+  /** Optional OAuth 2.1 resource-server configuration (RFC 9728 + JWT access token verification). */
+  oauth?: OAuthHttpAuthConfig;
+  /** Injectable OAuth runtime for deterministic tests. */
+  oauthRuntime?: OAuthRuntime;
   sessionTtlMs?: number;
   maxBodyBytes?: number;
   /** Separate bounded ceiling for long-lived GET SSE listeners so they cannot starve POST/DELETE slots. */
@@ -99,7 +110,12 @@ function validate(options: ProjectGatewayOptions): Map<string, ProjectSpec> {
   if (!Number.isInteger(options.port) || options.port < 0 || options.port > 65535) {
     throw new Error("Gateway port is invalid");
   }
-  if (typeof options.token !== "string" || Buffer.byteLength(options.token) < 32) {
+  const hasOAuth = Boolean(options.oauth || options.oauthRuntime);
+  if (options.token !== undefined) {
+    if (typeof options.token !== "string" || Buffer.byteLength(options.token) < 32) {
+      throw new Error("Project gateway token must be at least 32 bytes");
+    }
+  } else if (!hasOAuth) {
     throw new Error("Project gateway token must be at least 32 bytes");
   }
   if (!isAbsolute(options.parentRoot)) throw new Error("Parent root must be absolute");
@@ -165,6 +181,8 @@ export async function createProjectGateway(
   if (!Number.isFinite(sessionTtlMs) || sessionTtlMs < 1000) {
     throw new Error("Invalid session lifetime");
   }
+  const oauthRuntime = options.oauthRuntime
+    ?? (options.oauth ? await createOAuthRuntime(options.oauth) : undefined);
   const scheduler = new FairProjectScheduler(options.scheduling, projects.size);
   let activeSseStreams = 0;
   const workers = new Map<string, Promise<ProjectWorker>>();
@@ -215,13 +233,81 @@ export async function createProjectGateway(
       if (uri.pathname === "/healthz" && req.method === "GET") {
         json(res, 200, "ok"); return;
       }
+      if (req.method === "GET" && oauthRuntime?.protectedResourceMetadataPaths.includes(uri.pathname)) {
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.end(JSON.stringify(oauthRuntime.protectedResourceMetadata));
+        return;
+      }
       if (uri.pathname !== "/mcp" && !/^\/projects\/[a-z][a-z0-9_-]{0,47}\/mcp$/.test(uri.pathname)) {
         json(res, 404, "not_found"); return;
       }
       if (req.headers.origin) { json(res, 403, "origin_not_allowed"); return; }
       const header = req.headers.authorization;
       const bearer = typeof header === "string" && header.startsWith("Bearer ") ? header.slice(7) : undefined;
-      if (!exactToken(bearer, options.token)) { json(res, 401, "unauthorized"); return; }
+      const staticAuthorized = options.token !== undefined && exactToken(bearer, options.token);
+      if (!staticAuthorized) {
+        if (!oauthRuntime) {
+          json(res, 401, "unauthorized");
+          return;
+        }
+        if (!bearer) {
+          res.setHeader(
+            "www-authenticate",
+            buildBearerChallenge({
+              resourceMetadataUrl: oauthRuntime.resourceMetadataUrl,
+              scopes: oauthRuntime.config.scopes,
+            }),
+          );
+          json(res, 401, "unauthorized");
+          return;
+        }
+        let verified;
+        try {
+          verified = await oauthRuntime.verifyAccessToken(bearer);
+        } catch {
+          res.setHeader(
+            "www-authenticate",
+            buildBearerChallenge({
+              resourceMetadataUrl: oauthRuntime.resourceMetadataUrl,
+              scopes: oauthRuntime.config.scopes,
+              error: "invalid_token",
+              errorDescription: "OAuth access token is invalid or expired",
+            }),
+          );
+          json(res, 401, "unauthorized");
+          return;
+        }
+        if (verified.expiresAt * 1000 <= Date.now()) {
+          res.setHeader(
+            "www-authenticate",
+            buildBearerChallenge({
+              resourceMetadataUrl: oauthRuntime.resourceMetadataUrl,
+              scopes: oauthRuntime.config.scopes,
+              error: "invalid_token",
+              errorDescription: "OAuth access token has expired",
+            }),
+          );
+          json(res, 401, "unauthorized");
+          return;
+        }
+        const requiredScopes = req.method === "GET"
+          ? [oauthRuntime.config.readScope]
+          : [oauthRuntime.config.readScope, oauthRuntime.config.writeScope];
+        const allowedScopes = requiredScopes.filter((s): s is string => typeof s === "string" && s.length > 0);
+        if (allowedScopes.length > 0 && !allowedScopes.some((s) => verified.scopes.includes(s))) {
+          res.setHeader(
+            "www-authenticate",
+            buildBearerChallenge({
+              resourceMetadataUrl: oauthRuntime.resourceMetadataUrl,
+              scopes: allowedScopes,
+              error: "insufficient_scope",
+              errorDescription: "Token lacks required MCP scope",
+            }),
+          );
+          json(res, 403, "insufficient_scope");
+          return;
+        }
+      }
       if (!["POST", "GET", "DELETE"].includes(req.method ?? "")) {
         json(res, 405, "method_not_allowed"); return;
       }

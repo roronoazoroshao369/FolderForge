@@ -1,5 +1,6 @@
 import { openSync, readFileSync, closeSync, fstatSync, constants } from "node:fs";
 import { isAbsolute } from "node:path";
+import type { OAuthHttpAuthConfig } from "../core/types.js";
 import {
   createProjectGateway,
   isWorkerPolicyMode,
@@ -17,13 +18,69 @@ interface ManifestProject {
   toolsPreset?: WorkerToolPreset;
   policyMode?: WorkerPolicyMode;
 }
+interface ManifestOAuth {
+  resource: string;
+  issuer: string;
+  scopes?: string[];
+  readScope?: string;
+  writeScope?: string;
+  metadataUrl?: string;
+  jwksUri?: string;
+  allowInsecureLoopbackHttp?: boolean;
+}
 interface Manifest {
   parentRoot: string;
   port: number;
   scheduling?: FairSchedulingOptions;
   toolsPreset?: WorkerToolPreset;
   policyMode?: WorkerPolicyMode;
+  oauth?: ManifestOAuth;
   projects: ManifestProject[];
+}
+
+function parseManifestOAuth(raw: unknown): OAuthHttpAuthConfig {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Invalid gateway oauth configuration");
+  }
+  const obj = raw as Record<string, unknown>;
+  const allowedKeys = new Set([
+    "resource", "issuer", "scopes", "readScope", "writeScope",
+    "metadataUrl", "jwksUri", "allowInsecureLoopbackHttp",
+  ]);
+  for (const key of Object.keys(obj)) {
+    if (!allowedKeys.has(key)) throw new Error("Unknown gateway oauth key: " + key);
+  }
+  if (typeof obj.resource !== "string" || !obj.resource.trim()) {
+    throw new Error("Gateway oauth.resource must be a non-empty URL string");
+  }
+  if (typeof obj.issuer !== "string" || !obj.issuer.trim()) {
+    throw new Error("Gateway oauth.issuer must be a non-empty URL string");
+  }
+  const scopes = obj.scopes === undefined
+    ? ["mcp:read", "mcp:write"]
+    : (Array.isArray(obj.scopes) && obj.scopes.every((s) => typeof s === "string" && s.trim().length > 0))
+      ? obj.scopes
+      : (() => { throw new Error("Gateway oauth.scopes must be a string array"); })();
+  const readScope = obj.readScope === undefined
+    ? "mcp:read"
+    : typeof obj.readScope === "string" && obj.readScope.trim()
+      ? obj.readScope
+      : (() => { throw new Error("Gateway oauth.readScope must be a non-empty string"); })();
+  const writeScope = obj.writeScope === undefined
+    ? "mcp:write"
+    : typeof obj.writeScope === "string" && obj.writeScope.trim()
+      ? obj.writeScope
+      : (() => { throw new Error("Gateway oauth.writeScope must be a non-empty string"); })();
+  return {
+    resource: obj.resource.trim(),
+    issuer: obj.issuer.trim(),
+    scopes,
+    readScope,
+    writeScope,
+    ...(typeof obj.metadataUrl === "string" && obj.metadataUrl.trim() ? { metadataUrl: obj.metadataUrl.trim() } : {}),
+    ...(typeof obj.jwksUri === "string" && obj.jwksUri.trim() ? { jwksUri: obj.jwksUri.trim() } : {}),
+    ...(obj.allowInsecureLoopbackHttp === true ? { allowInsecureLoopbackHttp: true } : {}),
+  };
 }
 
 export function loadProjectGatewaySpec(
@@ -32,9 +89,6 @@ export function loadProjectGatewaySpec(
 ): ProjectGatewayOptions {
   if (!isAbsolute(filePath)) throw new Error("Gateway config path must be absolute");
   const token = environment.FOLDERFORGE_MULTI_PROJECT_GATEWAY_TOKEN;
-  if (!token || Buffer.byteLength(token) < 32) {
-    throw new Error("FOLDERFORGE_MULTI_PROJECT_GATEWAY_TOKEN must be at least 32 bytes");
-  }
   let fd: number;
   try {
     fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -62,11 +116,19 @@ export function loadProjectGatewaySpec(
   if ("host" in manifest) {
     throw new Error("Project gateway must remain loopback-only; host override refused");
   }
-  const allowed = new Set(["parentRoot", "port", "projects", "scheduling", "toolsPreset", "policyMode"]);
+  const allowed = new Set(["parentRoot", "port", "projects", "scheduling", "toolsPreset", "policyMode", "oauth"]);
   for (const key of Object.keys(manifest)) {
     // Retired usage setting is inert; preserve the original owner file.
     if (key === "maxSessions" || key === "maxWorkers") continue;
     if (!allowed.has(key)) throw new Error("Unknown gateway configuration key: " + key);
+  }
+  const oauth = manifest.oauth !== undefined ? parseManifestOAuth(manifest.oauth) : undefined;
+  if (token !== undefined) {
+    if (Buffer.byteLength(token) < 32) {
+      throw new Error("FOLDERFORGE_MULTI_PROJECT_GATEWAY_TOKEN must be at least 32 bytes");
+    }
+  } else if (!oauth) {
+    throw new Error("FOLDERFORGE_MULTI_PROJECT_GATEWAY_TOKEN must be at least 32 bytes");
   }
   if (manifest.toolsPreset !== undefined && !isWorkerToolPreset(manifest.toolsPreset)) {
     throw new Error("Invalid gateway toolsPreset");
@@ -121,7 +183,8 @@ export function loadProjectGatewaySpec(
     projects,
     host: "127.0.0.1",
     port: manifest.port,
-    token,
+    ...(token !== undefined ? { token } : {}),
+    ...(oauth ? { oauth } : {}),
     ...(scheduling ? { scheduling } : {}),
   };
 }

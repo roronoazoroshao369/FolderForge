@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import type { ToolsCatalog } from '../../packages/mission-control/src/types.js';
+import type { CapabilityManifest, ToolsCatalog } from '../../packages/mission-control/src/types.js';
 
 const poll = vi.hoisted(() => vi.fn());
 vi.mock('../../packages/mission-control/src/hooks', () => ({ useApi: poll }));
@@ -13,27 +13,78 @@ const required = process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_JOB
   Boolean(process.env.GITHUB_REPOSITORY) && process.env.GITHUB_WORKFLOW_REF?.startsWith(`${process.env.GITHUB_REPOSITORY}/.github/workflows/ci.yml@`);
 const uiRequire = createRequire(new URL('../../packages/mission-control/package.json', import.meta.url));
 type Snapshot = { loading: boolean; data: ToolsCatalog | null; error: string | null };
+type CapSnapshot = { loading: boolean; data: CapabilityManifest | null; error: string | null; reload?: () => void };
 const fresh = (data: ToolsCatalog): Snapshot => ({ loading: false, data, error: null });
 const failed = (data: ToolsCatalog | null = null): Snapshot => ({ loading: false, data, error: 'fixture transport message' });
 const sample: ToolsCatalog = {
   tools: [{ name: 'palette_preview', group: 'art', risk: 'LOW', mutates: false, description: 'Preview a palette' }],
   presets: { creative: { groups: ['art'], toolCount: 1 } },
 };
+const sampleCapabilities: CapabilityManifest = {
+  schemaVersion: 1,
+  detectedAt: '2026-12-19T10:00:00.000Z',
+  platform: 'linux',
+  arch: 'x64',
+  nodeVersion: 'v22.12.0',
+  summary: {
+    total: 3,
+    available: 1,
+    degraded: 1,
+    missing: 1,
+    sensesReady: ['browser'],
+  },
+  capabilities: [
+    {
+      id: 'playwright',
+      label: 'Playwright',
+      category: 'browser',
+      status: 'available',
+      available: true,
+      version: '1.50.0',
+    },
+    {
+      id: 'ffmpeg',
+      label: 'FFmpeg',
+      category: 'media',
+      status: 'degraded',
+      available: false,
+      detail: 'libx264 encoder missing',
+    },
+    {
+      id: 'blender',
+      label: 'Blender',
+      category: 'creative',
+      status: 'missing',
+      available: false,
+      detail: 'not found on PATH',
+    },
+  ],
+};
 
 describe.skipIf(!installed && !required)('Mission Control Tools catalog observations', () => {
-  let render: (snapshot: Snapshot, filter?: string) => string;
+  let render: (snapshot: Snapshot, filter?: string, capabilities?: CapSnapshot) => string;
   beforeAll(async () => {
     if (!installed) throw new Error('Mission Control dependencies required in ci/compatibility for Tools catalog tests.');
     const { createElement } = uiRequire('react');
     const { renderToStaticMarkup } = uiRequire('react-dom/server');
     const screens = await import('../../packages/mission-control/src/screens/Tools.js');
-    render = (snapshot, filter) => {
+    render = (snapshot, filter, capabilities) => {
       poll.mockImplementation((route: string) => {
-        expect(route).toBe('/tools');
+        expect(['/tools', '/capabilities']).toContain(route);
+        if (route === '/capabilities') {
+          return capabilities ?? { loading: false, data: null, error: null, reload: () => {} };
+        }
         return snapshot;
       });
-      const element = filter === undefined ? createElement(screens.ToolsScreen)
-        : createElement(screens.ToolsCatalogView, { catalog: snapshot, filter, onFilterChange: () => {} });
+      const element =
+        filter === undefined && capabilities === undefined
+          ? createElement(screens.ToolsScreen)
+          : createElement(screens.ToolsCatalogView, {
+              catalog: snapshot,
+              ...(capabilities !== undefined ? { capabilities } : {}),
+              filter: filter ?? '',
+              onFilterChange: () => {},
+            });
       return renderToStaticMarkup(element).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
     };
   });
@@ -89,5 +140,26 @@ describe.skipIf(!installed && !required)('Mission Control Tools catalog observat
     expect(miss).toContain('No tools match');
     expect(miss).not.toContain('No tools listed');
     expect(render(failed(sample), 'missing')).toContain('No matches in the last known catalog');
+  });
+
+  it('renders Host Capabilities & Senses summary counts and available, degraded, and missing badges', () => {
+    const text = render(fresh(sample), '', {
+      loading: false,
+      data: sampleCapabilities,
+      error: null,
+      reload: () => {},
+    });
+    expect(text).toContain('Host Capabilities & Senses');
+    expect(text).toContain('1 / 3 ready');
+    expect(text).toContain('linux/x64');
+    expect(text).toContain('Re-scan');
+    expect(text).toContain('Playwright');
+    expect(text).toContain('1.50.0');
+    expect(text).toContain('available');
+    expect(text).toContain('FFmpeg');
+    expect(text).toContain('degraded');
+    expect(text).toContain('Blender');
+    expect(text).toContain('missing');
+    expect(text).toContain('Senses ready: browser');
   });
 });

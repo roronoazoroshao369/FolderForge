@@ -158,3 +158,54 @@ export interface BrowseResult {
   nextOffset: number | null;
   truncated: boolean;
 }
+
+export type CapabilityStatus = 'available' | 'missing' | 'degraded';
+
+export type CapabilityCategory =
+  | 'browser'
+  | 'creative'
+  | 'media'
+  | 'office'
+  | 'sandbox'
+  | 'display'
+  | 'compute';
+
+export interface HostCapabilityEntry {
+  id:
+    | 'playwright'
+    | 'chromium'
+    | 'godot'
+    | 'blender'
+    | 'gimp'
+    | 'inkscape'
+    | 'ffmpeg'
+    | 'libreoffice'
+    | 'docker'
+    | 'podman'
+    | 'display'
+    | 'xvfb'
+    | 'gpu';
+  label: string;
+  category: CapabilityCategory;
+  status: CapabilityStatus;
+  available: boolean;
+  version?: string;
+  path?: string;
+  detail?: string;
+}
+
+export interface CapabilityManifest {
+  schemaVersion: 1;
+  detectedAt: string;
+  platform: string;
+  arch: string;
+  nodeVersion: string;
+  summary: {
+    total: number;
+    available: number;
+    degraded: number;
+    missing: number;
+    sensesReady: string[];
+  };
+  capabilities: HostCapabilityEntry[];
+}

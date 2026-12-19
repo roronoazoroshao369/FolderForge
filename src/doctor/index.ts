@@ -30,6 +30,19 @@ import { applySandboxLaunch, sandboxSummary } from '../sandbox/launcher.js';
 import { verifyAuditChain } from '../evidence/audit-chain.js';
 import { verifyLegacyAuditLog } from '../evidence/migration.js';
 import { loadOpenAiTunnelConfig } from '../control/openai-tunnel-store.js';
+import {
+  detectHostCapabilities,
+  type CapabilityManifest,
+  type CapabilityProbeDeps,
+  type HostCapabilityEntry,
+} from './capability-manifest.js';
+
+export {
+  detectHostCapabilities,
+  type CapabilityManifest,
+  type CapabilityProbeDeps,
+  type HostCapabilityEntry,
+};
 
 export type DoctorStatus = 'pass' | 'warn' | 'fail';
 export type DoctorSeverity = 'info' | 'warning' | 'error' | 'blocker';
@@ -53,6 +66,7 @@ export interface DoctorReport {
   generatedAt: string;
   exitCode: DoctorExitCode;
   findings: DoctorFinding[];
+  capabilities: CapabilityManifest;
 }
 
 export interface AdapterReadinessProbeResult {
@@ -83,6 +97,8 @@ export interface DoctorOptions {
   ) => Promise<AdapterReadinessProbeResult>;
   /** Injectable binary probe (defaults to a spawnSync PATH lookup) for share/tunnel checks. */
   binaryProbe?: (name: string) => boolean;
+  /** Injectable host capability probe dependencies for testing. */
+  capabilityDeps?: Partial<CapabilityProbeDeps>;
 }
 
 export interface DoctorCliResult {
@@ -1442,6 +1458,11 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   const env = options.env ?? process.env;
   const now = options.now ?? Date.now();
   const findings: DoctorFinding[] = [];
+  const capabilities = detectHostCapabilities({
+    env,
+    now,
+    ...(options.capabilityDeps ?? {}),
+  });
 
   if (!existsSync(projectRoot)) {
     findings.push(
@@ -1454,7 +1475,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         'Pass an existing directory with --project.'
       )
     );
-    return finalizeReport(projectRoot, findings, true, now);
+    return finalizeReport(projectRoot, findings, true, now, capabilities);
   }
   try {
     if (!statSync(projectRoot).isDirectory()) throw new Error('path is not a directory');
@@ -1469,7 +1490,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         'Pass an existing directory with --project.'
       )
     );
-    return finalizeReport(projectRoot, findings, true, now);
+    return finalizeReport(projectRoot, findings, true, now, capabilities);
   }
 
   checkNode(findings);
@@ -1487,14 +1508,15 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   checkState(projectRoot, now, findings);
   checkDistributedAndMarketplaceState(projectRoot, findings);
 
-  return finalizeReport(projectRoot, findings, configResult.invocationInvalid, now);
+  return finalizeReport(projectRoot, findings, configResult.invocationInvalid, now, capabilities);
 }
 
 function finalizeReport(
   projectRoot: string,
   findings: DoctorFinding[],
   invocationInvalid: boolean,
-  now: number
+  now: number,
+  capabilities: CapabilityManifest = detectHostCapabilities({ now })
 ): DoctorReport {
   const sorted = [...findings].sort((a, b) => a.id.localeCompare(b.id));
   const exitCode: DoctorExitCode = invocationInvalid ? 2 : sorted.some((item) => item.status === 'fail') ? 1 : 0;
@@ -1506,6 +1528,7 @@ function finalizeReport(
     generatedAt: new Date(now).toISOString(),
     exitCode,
     findings: sorted,
+    capabilities,
   };
 }
 
@@ -1521,6 +1544,12 @@ export function formatDoctorHuman(report: DoctorReport): string {
     if (item.evidence) lines.push(`  Evidence: ${item.evidence}`);
     if (item.remediation) lines.push(`  Remediation: ${item.remediation}`);
   }
+  const { summary } = report.capabilities;
+  lines.push(
+    '',
+    `Host Capabilities: ${summary.available}/${summary.total} available, ${summary.degraded} degraded, ${summary.missing} missing`,
+    `  Senses ready: ${summary.sensesReady.length > 0 ? summary.sensesReady.join(', ') : 'none'}`
+  );
   const warnings = report.findings.filter((item) => item.status === 'warn').length;
   const failures = report.findings.filter((item) => item.status === 'fail').length;
   lines.push('', `Result: exit ${report.exitCode}; ${failures} failure(s), ${warnings} warning(s).`, '');

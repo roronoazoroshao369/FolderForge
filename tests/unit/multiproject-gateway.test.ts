@@ -504,4 +504,91 @@ describe("F14 approved independent-project gateway (test-first)", () => {
     const replies = await Promise.all(allowlist.slice(0, 6).map(({ id }) => sendChunked(id)));
     expect(replies).toEqual([200, 200, 200, 200, 200, 200]);
   });
+
+  it("supports OAuth 2.1 resource metadata, bearer challenges, scope checks, and token isolation", async () => {
+    const p = projects();
+    const fakeOAuthRuntime = {
+      config: {
+        resource: "https://mcp.example.com/mcp",
+        issuer: "https://auth.example.com",
+        scopes: ["mcp:read", "mcp:write"],
+        readScope: "mcp:read",
+        writeScope: "mcp:write",
+      },
+      authorizationServerMetadata: {
+        issuer: "https://auth.example.com",
+        authorization_endpoint: "https://auth.example.com/authorize",
+        token_endpoint: "https://auth.example.com/token",
+      },
+      protectedResourceMetadata: {
+        resource: "https://mcp.example.com/mcp",
+        authorization_servers: ["https://auth.example.com"],
+        scopes_supported: ["mcp:read", "mcp:write"],
+        bearer_methods_supported: ["header"],
+      },
+      protectedResourceMetadataPaths: [
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/mcp",
+      ],
+      resourceMetadataUrl: "https://mcp.example.com/.well-known/oauth-protected-resource/mcp",
+      async verifyAccessToken(token: string) {
+        if (token === "valid.oauth.jwt") {
+          return {
+            subject: "user-1",
+            clientId: "chatgpt-web",
+            scopes: ["mcp:read", "mcp:write"],
+            expiresAt: Math.floor(Date.now() / 1000) + 300,
+            payload: { sub: "user-1" },
+          };
+        }
+        if (token === "noscope.oauth.jwt") {
+          return {
+            subject: "user-2",
+            clientId: "chatgpt-web",
+            scopes: ["other:scope"],
+            expiresAt: Math.floor(Date.now() / 1000) + 300,
+            payload: { sub: "user-2" },
+          };
+        }
+        throw new Error("invalid signature");
+      },
+      principalFor() {
+        return { id: "oauth:user-1", role: "agent" as const };
+      },
+    };
+    const g = await createProjectGateway({
+      parentRoot: p.parent,
+      host: "127.0.0.1",
+      port: 0,
+      oauthRuntime: fakeOAuthRuntime,
+      projects: [{ id: "frontend", root: p.frontend }],
+    }, ({ id }) => fakeWorker(id));
+    created.push(g.server);
+    const url = await listenUrl(g.server);
+
+    const meta = await fetch(url + "/.well-known/oauth-protected-resource");
+    expect(meta.status).toBe(200);
+    expect(await meta.json()).toMatchObject({ resource: "https://mcp.example.com/mcp" });
+
+    const missing = await fetch(url + "/projects/frontend/mcp", { method: "POST" });
+    expect(missing.status).toBe(401);
+    expect(missing.headers.get("www-authenticate")).toContain("resource_metadata=");
+
+    const badScope = await fetch(url + "/projects/frontend/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer noscope.oauth.jwt", "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(badScope.status).toBe(403);
+    expect(badScope.headers.get("www-authenticate")).toContain('error="insufficient_scope"');
+
+    const ok = await fetch(url + "/projects/frontend/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer valid.oauth.jwt", "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+    });
+    expect(ok.status).toBe(200);
+    const body = await ok.json() as { project: string; sawGatewaySecret?: boolean };
+    expect(body.project).toBe("frontend");
+  });
 });

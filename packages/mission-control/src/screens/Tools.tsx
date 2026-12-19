@@ -1,17 +1,111 @@
 import { useState } from 'react';
-import { Wrench } from 'lucide-react';
+import { RefreshCw, Wrench } from 'lucide-react';
+import { api } from '../api';
 import { useApi } from '../hooks';
-import { Card, Code, EmptyState, PageHeader, RiskBadge, SearchInput, SkeletonRows } from '../ui';
-import type { ToolRecord, ToolsCatalog } from '../types';
+import {
+  Button,
+  Card,
+  Code,
+  cx,
+  EmptyState,
+  PageHeader,
+  RiskBadge,
+  SearchInput,
+  SkeletonRows,
+} from '../ui';
+import type {
+  CapabilityManifest,
+  CapabilityStatus,
+  HostCapabilityEntry,
+  ToolRecord,
+  ToolsCatalog,
+} from '../types';
+
+export interface CapabilitiesSnapshot {
+  data: CapabilityManifest | null;
+  loading: boolean;
+  error: string | null;
+  reload?: () => void;
+}
+
+const CAPABILITY_BADGE_STYLES: Record<CapabilityStatus, { dot: string; pill: string }> = {
+  available: { dot: 'bg-accent', pill: 'bg-accent-deep/60 text-accent' },
+  degraded: { dot: 'bg-warn', pill: 'bg-[#403410]/70 text-warn' },
+  missing: { dot: 'bg-muted', pill: 'bg-raised text-muted' },
+};
+
+function CapabilityBadge({ status }: { status: CapabilityStatus }) {
+  const style = CAPABILITY_BADGE_STYLES[status] ?? CAPABILITY_BADGE_STYLES.missing;
+  return (
+    <span
+      className={cx(
+        'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-mono text-[10px] shrink-0',
+        style.pill,
+      )}
+    >
+      <span className={cx('w-1.5 h-1.5 rounded-full', style.dot)} aria-hidden />
+      {status}
+    </span>
+  );
+}
+
+function capabilityTooltip(entry: HostCapabilityEntry): string {
+  const parts = [entry.version, entry.path, entry.detail].filter(
+    (part): part is string => typeof part === 'string' && part.trim().length > 0,
+  );
+  return parts.length > 0 ? `${entry.label}: ${parts.join(' · ')}` : entry.label;
+}
 
 export function ToolsScreen() {
   const catalog = useApi<ToolsCatalog>('/tools');
+  const capabilities = useApi<CapabilityManifest>('/capabilities', 30000);
   const [filter, setFilter] = useState('');
-  return <ToolsCatalogView catalog={catalog} filter={filter} onFilterChange={setFilter} />;
+  const [rescanning, setRescanning] = useState(false);
+  const [rescanData, setRescanData] = useState<CapabilityManifest | null>(null);
+
+  const handleRescan = async () => {
+    setRescanning(true);
+    try {
+      const fresh = await api<CapabilityManifest>('/capabilities?refresh=1');
+      setRescanData(fresh);
+      capabilities.reload();
+    } catch {
+      capabilities.reload();
+    } finally {
+      setRescanning(false);
+    }
+  };
+
+  const effectiveCapabilities: CapabilitiesSnapshot =
+    rescanData &&
+    (!capabilities.data || rescanData.detectedAt >= capabilities.data.detectedAt)
+      ? { ...capabilities, data: rescanData }
+      : capabilities;
+
+  return (
+    <ToolsCatalogView
+      catalog={catalog}
+      capabilities={effectiveCapabilities}
+      onRescan={() => void handleRescan()}
+      rescanning={rescanning}
+      filter={filter}
+      onFilterChange={setFilter}
+    />
+  );
 }
 
-export function ToolsCatalogView({ catalog, filter, onFilterChange }: {
+export function ToolsCatalogView({
+  catalog,
+  capabilities,
+  onRescan,
+  rescanning,
+  filter,
+  onFilterChange,
+}: {
   catalog: { data: ToolsCatalog | null; loading: boolean; error: string | null };
+  capabilities?: CapabilitiesSnapshot;
+  onRescan?: () => void;
+  rescanning?: boolean;
   filter: string;
   onFilterChange: (value: string) => void;
 }) {
@@ -39,6 +133,20 @@ export function ToolsCatalogView({ catalog, filter, onFilterChange }: {
     ? `${stale ? 'Last known: ' : ''}${filtered.length} of ${tools.length} tools`
     : catalog.loading ? 'Loading catalog…' : 'Tool count unavailable';
 
+  const manifest = capabilities?.data ?? null;
+  const capSummaryPill = manifest ? (
+    <span className="inline-flex items-center gap-2 rounded-full border border-border bg-[#0c1220] px-2.5 py-0.5 font-mono text-[11px] text-fg">
+      <span className="text-accent font-semibold">
+        {manifest.summary.available} / {manifest.summary.total} ready
+      </span>
+      <span className="text-muted">
+        {manifest.platform}/{manifest.arch}
+      </span>
+    </span>
+  ) : null;
+
+  const triggerRescan = onRescan ?? capabilities?.reload;
+
   return (
     <div className="grid gap-6">
       <PageHeader title="Tools" subtitle="Every governed tool in the registry, grouped by capability." />
@@ -57,6 +165,58 @@ export function ToolsCatalogView({ catalog, filter, onFilterChange }: {
           </div>
         ))}
       </div>
+
+      {capabilities !== undefined ? (
+        <Card
+          title="Host Capabilities & Senses"
+          hint={capSummaryPill}
+          actions={
+            <Button
+              size="sm"
+              variant="subtle"
+              busy={Boolean(rescanning)}
+              disabled={Boolean(rescanning) || !triggerRescan}
+              onClick={triggerRescan}
+            >
+              <RefreshCw size={12} aria-hidden /> Re-scan
+            </Button>
+          }
+        >
+          {!manifest && capabilities.loading ? (
+            <SkeletonRows rows={2} />
+          ) : !manifest ? (
+            <p className="m-0 text-xs text-muted">Host capability scan pending.</p>
+          ) : (
+            <div className="grid gap-3">
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {manifest.capabilities.map((entry) => (
+                  <div
+                    key={entry.id}
+                    title={capabilityTooltip(entry)}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-border bg-[#0c1220] px-3 py-2 min-w-0 hover:border-[#344360] transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-fg truncate">{entry.label}</div>
+                      <div className="text-[11px] text-muted truncate">
+                        {entry.version ?? entry.detail ?? entry.category}
+                      </div>
+                    </div>
+                    <CapabilityBadge status={entry.status} />
+                  </div>
+                ))}
+              </div>
+              {manifest.summary.sensesReady.length > 0 ? (
+                <div className="text-xs text-muted">
+                  Senses ready:{' '}
+                  <span className="font-mono text-fg">
+                    {manifest.summary.sensesReady.join(', ')}
+                  </span>
+                </div>
+              ) : null}
+            </div>
+          )}
+        </Card>
+      ) : null}
 
       <Card title="Catalog" hint={count}>
         <div className="mb-4 max-w-md">

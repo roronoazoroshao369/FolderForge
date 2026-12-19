@@ -13,9 +13,63 @@ const PW_MAP: Record<string, string> = {
   browser_network: 'browser_network_requests',
   browser_screenshot: 'browser_take_screenshot',
   browser_set_viewport: 'browser_resize',
+  browser_resize: 'browser_resize',
+  browser_tabs: 'browser_tabs',
+  browser_pdf: 'browser_pdf_save',
+  browser_pdf_save: 'browser_pdf_save',
   browser_close: 'browser_close',
   browser_eval: 'browser_evaluate',
 };
+
+/**
+ * Capability groups introduced in @playwright/mcp@0.0.87.
+ * Multi-tab workflows (`browser_tabs` list/new/select/close) and viewport
+ * resizing (`browser_resize`) are core; `vision`, `pdf`, and `testing` tools
+ * require enabling their respective `--caps` flag on the Playwright adapter.
+ */
+export const PLAYWRIGHT_MCP_CAPABILITIES = {
+  core: [
+    'browser_navigate',
+    'browser_snapshot',
+    'browser_click',
+    'browser_type',
+    'browser_console_messages',
+    'browser_network_requests',
+    'browser_take_screenshot',
+    'browser_resize',
+    'browser_tabs',
+    'browser_close',
+    'browser_evaluate',
+  ],
+  vision: [
+    'browser_mouse_click_xy',
+    'browser_mouse_move_xy',
+    'browser_mouse_drag_xy',
+  ],
+  pdf: ['browser_pdf_save'],
+  testing: [
+    'browser_verify_element_visible',
+    'browser_verify_text_visible',
+    'browser_verify_list_visible',
+    'browser_verify_value',
+    'browser_generate_locator',
+  ],
+} as const;
+
+export type PlaywrightCapability = keyof typeof PLAYWRIGHT_MCP_CAPABILITIES;
+
+export function playwrightCapabilityHint(childTool: string): PlaywrightCapability | null {
+  for (const capability of ['vision', 'pdf', 'testing'] as const) {
+    if ((PLAYWRIGHT_MCP_CAPABILITIES[capability] as readonly string[]).includes(childTool)) {
+      return capability;
+    }
+  }
+  return null;
+}
+
+export function resolvePlaywrightToolName(toolName: string): string {
+  return PW_MAP[toolName] ?? toolName;
+}
 
 export const A11Y_AUDIT_FUNCTION = String.raw`() => {
   const violations = [];
@@ -223,6 +277,97 @@ function isLocalOrAllowed(url: string, _ctx: ToolContext): boolean {
   }
 }
 
+const PLAYWRIGHT_TOOLS_CACHE_TTL_MS = 30_000;
+const CACHE_INVALIDATION_ERROR = /not found|unknown tool|closed|disconnected|connection|broken pipe|not started|epipe|reset|terminated|crashed/i;
+
+interface PlaywrightCatalogCacheEntry {
+  tools: ChildToolDescriptor[];
+  argsKey: string;
+  client: object;
+  expiresAt: number;
+}
+
+interface PlaywrightCatalogInFlight {
+  argsKey: string;
+  client: object;
+  promise: Promise<ChildToolDescriptor[]>;
+}
+
+const playwrightToolsCache = new WeakMap<object, PlaywrightCatalogCacheEntry>();
+const playwrightToolsInFlight = new WeakMap<object, PlaywrightCatalogInFlight>();
+
+export function invalidatePlaywrightToolsCache(adapters: object | null | undefined): void {
+  if (!adapters || typeof adapters !== 'object') return;
+  playwrightToolsCache.delete(adapters);
+  playwrightToolsInFlight.delete(adapters);
+}
+
+function getAbortSignal(ctx: ToolContext): AbortSignal | undefined {
+  return ctx.control?.signal ?? (ctx as { signal?: AbortSignal }).signal;
+}
+
+function playwrightArgsKey(adapters: { definition?: (name: string) => { args?: string[] } | null }): string {
+  const def = typeof adapters.definition === 'function' ? adapters.definition('playwright') : null;
+  return JSON.stringify(def?.args ?? []);
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(new Error('Browser action cancelled before dispatch.'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error('Browser action cancelled.'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
+async function getPlaywrightToolCatalog(
+  adapters: object & { definition?: (name: string) => { args?: string[] } | null },
+  client: object & { listTools: (options?: { signal?: AbortSignal }) => Promise<ChildToolDescriptor[]> },
+  signal: AbortSignal | undefined
+): Promise<ChildToolDescriptor[]> {
+  if (signal?.aborted) {
+    throw new Error('Browser action cancelled before dispatch.');
+  }
+  const argsKey = playwrightArgsKey(adapters);
+  const now = Date.now();
+  const cached = playwrightToolsCache.get(adapters);
+  if (cached && cached.argsKey === argsKey && cached.client === client && cached.expiresAt > now) {
+    return cached.tools;
+  }
+
+  const inFlight = playwrightToolsInFlight.get(adapters);
+  if (inFlight && inFlight.argsKey === argsKey && inFlight.client === client) {
+    return raceWithAbort(inFlight.promise, signal);
+  }
+
+  const fetchPromise = client.listTools().then((tools) => {
+    playwrightToolsCache.set(adapters, {
+      tools,
+      argsKey,
+      client,
+      expiresAt: Date.now() + PLAYWRIGHT_TOOLS_CACHE_TTL_MS,
+    });
+    return tools;
+  }).finally(() => {
+    const current = playwrightToolsInFlight.get(adapters);
+    if (current?.promise === fetchPromise) {
+      playwrightToolsInFlight.delete(adapters);
+    }
+  });
+  playwrightToolsInFlight.set(adapters, { argsKey, client, promise: fetchPromise });
+  return raceWithAbort(fetchPromise, signal);
+}
+
 async function callPlaywright(
   ctx: ToolContext,
   childTool: string,
@@ -231,6 +376,10 @@ async function callPlaywright(
 ): Promise<ToolResult> {
   if (!ctx.container.adapters.isEnabled('playwright')) {
     return { ok: false, error: 'Playwright adapter is disabled. Enable adapters.playwright in config.' };
+  }
+  const signal = getAbortSignal(ctx);
+  if (signal?.aborted) {
+    return { ok: false, error: 'Browser action cancelled before dispatch.' };
   }
   try {
     const targetedAction = childTool === 'browser_click' || childTool === 'browser_type';
@@ -253,11 +402,19 @@ async function callPlaywright(
       }
     }
     const client = await ctx.container.adapters.ensure('playwright');
+    if (signal?.aborted) {
+      throw new Error('Browser action cancelled before dispatch.');
+    }
     if (targeted) {
-      // Discover on the same client we will call. Modern pinned Playwright
-      // uses target; configured older children may still use ref. Do not
-      // guess, send both, retry a mutation or silently capture the viewport.
-      const catalog: ChildToolDescriptor[] = await client.listTools({ signal: ctx.control?.signal });
+      // Discover on the same client we will call (cached per registry + args
+      // with single-flight deduplication). Modern pinned Playwright uses target;
+      // configured older children may still use ref. Do not guess, send both,
+      // retry a mutation or silently capture the viewport.
+      const catalog: ChildToolDescriptor[] = await getPlaywrightToolCatalog(
+        ctx.container.adapters,
+        client,
+        signal
+      );
       const descriptors = catalog.filter((tool) => tool.name === childTool);
       const schema = descriptors.length === 1 ? descriptors[0]?.inputSchema : undefined;
       const properties = schema?.type === 'object' && isRecord(schema.properties) ? schema.properties : {};
@@ -268,14 +425,24 @@ async function callPlaywright(
       if (hasRef === hasTarget || !isRecord(targetSchema) || targetSchema.type !== 'string') {
         throw new Error('Playwright child does not advertise an unambiguous element target schema.');
       }
-      if (ctx.control?.signal?.aborted) throw new Error('Browser action cancelled before dispatch.');
+      if (signal?.aborted) throw new Error('Browser action cancelled before dispatch.');
       delete childArgs.ref;
       childArgs[key] = ref;
     }
-    const result = await client.callTool(childTool, childArgs);
+    const result = signal
+      ? await client.callTool(childTool, childArgs, { signal })
+      : await client.callTool(childTool, childArgs);
     return childCallToToolResult(result, label);
   } catch (error) {
-    return { ok: false, error: `Playwright call failed: ${String(error)}` };
+    const message = String(error);
+    if (CACHE_INVALIDATION_ERROR.test(message)) {
+      invalidatePlaywrightToolsCache(ctx.container.adapters);
+    }
+    const capability = playwrightCapabilityHint(childTool);
+    const hint = capability && /not found|unknown tool/i.test(message)
+      ? ` (Hint: enable --caps=${capability} on the Playwright adapter for ${childTool}.)`
+      : '';
+    return { ok: false, error: `Playwright call failed: ${message}${hint}` };
   }
 }
 
@@ -505,6 +672,9 @@ async function routeToPlaywright(
   toolName: string,
   args: Record<string, unknown>
 ): Promise<ToolResult> {
+  if (getAbortSignal(ctx)?.aborted) {
+    return { ok: false, error: 'Browser action cancelled before dispatch.' };
+  }
   if (toolName === 'browser_open' && typeof args.url === 'string') {
     if (!isLocalOrAllowed(args.url, ctx) && ctx.container.policy.getMode() !== 'danger') {
       return {
@@ -513,7 +683,10 @@ async function routeToPlaywright(
       };
     }
   }
-  const result = await callPlaywright(ctx, PW_MAP[toolName] ?? toolName, args, toolName);
+  const result = await callPlaywright(ctx, resolvePlaywrightToolName(toolName), args, toolName);
+  if (toolName === 'browser_screenshot' && getAbortSignal(ctx)?.aborted) {
+    return { ok: false, error: 'Browser screenshot cancelled.' };
+  }
   return toolName === 'browser_screenshot'
     ? persistBrowserImage(
       result, ctx, toolName, typeof args.filename === 'string' ? args.filename : undefined,
@@ -801,6 +974,9 @@ export function browserTools(): ToolDefinition[] {
         required: ['baselineId'],
       },
       handler: async (args, ctx) => {
+        if (getAbortSignal(ctx)?.aborted) {
+          return { ok: false, error: 'Browser visual comparison cancelled before dispatch.' };
+        }
         const type = 'png';
         const screenshotArgs: Record<string, unknown> = { type };
         for (const key of ['element', 'ref', 'fullPage', 'target'] as const) {
@@ -814,6 +990,9 @@ export function browserTools(): ToolDefinition[] {
           type,
         );
         if (!captured.ok) return captured;
+        if (getAbortSignal(ctx)?.aborted) {
+          return { ok: false, error: 'Browser visual comparison cancelled.', data: captured.data };
+        }
         const artifact = isRecord(captured.data) && isRecord(captured.data.artifact)
           ? captured.data.artifact
           : null;
@@ -854,6 +1033,9 @@ export function browserTools(): ToolDefinition[] {
       mutates: false,
       inputSchema: { type: 'object', properties: {} },
       handler: async (_args, ctx) => {
+        if (getAbortSignal(ctx)?.aborted) {
+          return { ok: false, error: 'Browser accessibility audit cancelled before dispatch.' };
+        }
         const raw = await callPlaywright(
           ctx,
           'browser_evaluate',
@@ -861,6 +1043,9 @@ export function browserTools(): ToolDefinition[] {
           'browser_accessibility_audit'
         );
         if (!raw.ok) return raw;
+        if (getAbortSignal(ctx)?.aborted) {
+          return { ok: false, error: 'Browser accessibility audit cancelled.' };
+        }
         const report = accessibilityReport(raw.content);
         if (!report) {
           return {
@@ -885,7 +1070,7 @@ export function browserTools(): ToolDefinition[] {
     }),
     defineTool({
       name: 'browser_emulate',
-      description: 'Restart the Playwright child with a bounded device/viewport/user-agent profile and optional loopback offline/latency/bandwidth shaping.',
+      description: 'Apply a bounded device/viewport/user-agent profile and optional loopback offline/latency/bandwidth shaping, resizing in place when possible and restarting the Playwright child only when launch flags change.',
       group: 'browser',
       mutates: true,
       risk: 'MEDIUM',
@@ -919,8 +1104,23 @@ export function browserTools(): ToolDefinition[] {
       },
       outputSchema: { type: 'object', additionalProperties: true },
       handler: async (args, ctx) => {
-        try { return { ok: true, data: await ctx.container.browserEmulation.apply(args as BrowserEmulationInput) }; }
-        catch (error) { return { ok: false, error: `Browser emulation failed: ${String(error)}` }; }
+        if (getAbortSignal(ctx)?.aborted) {
+          return { ok: false, error: 'Browser emulation cancelled before dispatch.' };
+        }
+        try {
+          const status = await ctx.container.browserEmulation.apply(args as BrowserEmulationInput, {
+            inPlaceResize: async (vp: { width: number; height: number }) => {
+              const resized = await callPlaywright(ctx, 'browser_resize', vp, 'browser_emulate');
+              return resized.ok;
+            },
+          });
+          if (status.restartedAdapter) {
+            invalidatePlaywrightToolsCache(ctx.container.adapters);
+          }
+          return { ok: true, data: status };
+        } catch (error) {
+          return { ok: false, error: `Browser emulation failed: ${String(error)}` };
+        }
       },
     }),
     defineTool({

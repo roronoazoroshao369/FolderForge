@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Cloud, MessageSquare, Share2 } from 'lucide-react';
+import { Cloud, Copy, MessageSquare, Share2 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import {
@@ -401,9 +401,48 @@ export function TunnelsScreen() {
               ),
               <Code key="t">{t.targetUrl}</Code>,
               t.publicUrl ? (
-                <a key="u" href={t.publicUrl} target="_blank" rel="noreferrer" className="text-blue hover:underline font-mono text-xs break-all">
-                  {t.publicUrl}
-                </a>
+                <div key="u" className="flex flex-col gap-1.5">
+                  <a href={t.publicUrl} target="_blank" rel="noreferrer" className="text-blue hover:underline font-mono text-xs break-all">
+                    {t.publicUrl}
+                  </a>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="subtle"
+                      onClick={() => {
+                        const mcpUrl = `${(t.publicUrl ?? '').replace(/\/+$/, '')}/mcp`;
+                        void navigator.clipboard
+                          .writeText(mcpUrl)
+                          .then(() => toast('success', 'Copied MCP URL'))
+                          .catch(() => toast('error', 'Failed to copy MCP URL'));
+                      }}
+                    >
+                      <Copy size={11} aria-hidden /> Copy MCP URL
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        const mcpUrl = `${(t.publicUrl ?? '').replace(/\/+$/, '')}/mcp`;
+                        const snippet = JSON.stringify(
+                          {
+                            url: mcpUrl,
+                            transport: 'streamable-http',
+                            headers: { Authorization: 'Bearer <YOUR_MCP_TOKEN>' },
+                          },
+                          null,
+                          2,
+                        );
+                        void navigator.clipboard
+                          .writeText(snippet)
+                          .then(() => toast('success', 'Copied Web MCP JSON'))
+                          .catch(() => toast('error', 'Failed to copy Web MCP JSON'));
+                      }}
+                    >
+                      <Copy size={11} aria-hidden /> Copy Web MCP JSON
+                    </Button>
+                  </div>
+                </div>
               ) : (
                 <span key="u" className="text-muted">—</span>
               ),
