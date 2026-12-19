@@ -14,7 +14,7 @@ permissions:
 jobs:
   one-click-visual:
     name: Real Chromium Fleet consent UI
-    if: github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true
+    if: github.repository == 'roronoazoroshao369/FolderForge'
     runs-on: [self-hosted, linux, x64, org-ci-linux, folderforge-disposable]
     timeout-minutes: 15
     env:

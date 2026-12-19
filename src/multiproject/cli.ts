@@ -1,14 +1,29 @@
 import { openSync, readFileSync, closeSync, fstatSync, constants } from "node:fs";
 import { isAbsolute } from "node:path";
-import { createProjectGateway, type ProjectGatewayOptions } from "./project-gateway.js";
+import {
+  createProjectGateway,
+  isWorkerPolicyMode,
+  isWorkerToolPreset,
+  type ProjectGatewayOptions,
+  type WorkerPolicyMode,
+  type WorkerToolPreset,
+} from "./project-gateway.js";
 import { spawnProjectWorker } from "./project-worker.js";
 import { FairProjectScheduler, type FairSchedulingOptions } from "./fair-scheduler.js";
 
+interface ManifestProject {
+  id: string;
+  root: string;
+  toolsPreset?: WorkerToolPreset;
+  policyMode?: WorkerPolicyMode;
+}
 interface Manifest {
   parentRoot: string;
   port: number;
   scheduling?: FairSchedulingOptions;
-  projects: Array<{ id: string; root: string }>;
+  toolsPreset?: WorkerToolPreset;
+  policyMode?: WorkerPolicyMode;
+  projects: ManifestProject[];
 }
 
 export function loadProjectGatewaySpec(
@@ -47,18 +62,38 @@ export function loadProjectGatewaySpec(
   if ("host" in manifest) {
     throw new Error("Project gateway must remain loopback-only; host override refused");
   }
-  const allowed = new Set(["parentRoot", "port", "projects", "scheduling"]);
+  const allowed = new Set(["parentRoot", "port", "projects", "scheduling", "toolsPreset", "policyMode"]);
   for (const key of Object.keys(manifest)) {
     // Retired usage setting is inert; preserve the original owner file.
     if (key === "maxSessions" || key === "maxWorkers") continue;
     if (!allowed.has(key)) throw new Error("Unknown gateway configuration key: " + key);
   }
+  if (manifest.toolsPreset !== undefined && !isWorkerToolPreset(manifest.toolsPreset)) {
+    throw new Error("Invalid gateway toolsPreset");
+  }
+  if (manifest.policyMode !== undefined && !isWorkerPolicyMode(manifest.policyMode)) {
+    throw new Error("Invalid gateway policyMode");
+  }
+  const projectAllowed = new Set(["id", "root", "toolsPreset", "policyMode"]);
   if (typeof manifest.parentRoot !== "string" || !Array.isArray(manifest.projects) ||
     typeof manifest.port !== "number" ||
     !manifest.projects.every((project) => project && typeof project.id === "string" &&
-      typeof project.root === "string" && Object.keys(project).every((key) => key === "id" || key === "root"))) {
+      typeof project.root === "string" &&
+      Object.keys(project).every((key) => projectAllowed.has(key)) &&
+      (project.toolsPreset === undefined || isWorkerToolPreset(project.toolsPreset)) &&
+      (project.policyMode === undefined || isWorkerPolicyMode(project.policyMode)))) {
     throw new Error("Invalid gateway projects manifest");
   }
+  const projects = manifest.projects.map((project) => {
+    const toolsPreset = project.toolsPreset ?? manifest.toolsPreset;
+    const policyMode = project.policyMode ?? manifest.policyMode;
+    return {
+      id: project.id,
+      root: project.root,
+      ...(toolsPreset !== undefined ? { toolsPreset } : {}),
+      ...(policyMode !== undefined ? { policyMode } : {}),
+    };
+  });
   let scheduling: FairSchedulingOptions | undefined;
   if (manifest.scheduling !== undefined) {
     if (!manifest.scheduling || typeof manifest.scheduling !== "object" ||
@@ -78,12 +113,12 @@ export function loadProjectGatewaySpec(
       migrated[key] = value;
     }
     scheduling = migrated;
-    // Apply the exact same cross-field invariants as the request runtime.
-    new FairProjectScheduler(scheduling);
+    // Apply the exact same cross-field invariants and project count as the request runtime.
+    new FairProjectScheduler(scheduling, Math.max(1, projects.length));
   }
   return {
     parentRoot: manifest.parentRoot,
-    projects: manifest.projects,
+    projects,
     host: "127.0.0.1",
     port: manifest.port,
     token,

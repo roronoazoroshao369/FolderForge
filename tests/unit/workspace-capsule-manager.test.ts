@@ -386,4 +386,58 @@ describe('WorkspaceCapsuleManager', () => {
     expect(() => manager(projectRoot)).toThrow(/integrity/);
   });
 
+  it('unlocks only sandboxed command tools when docker/podman sandbox is active while preserving network and length limits', () => {
+    const projectRoot = root();
+    const dockerCapsules = new WorkspaceCapsuleManager(
+      [projectRoot], 'optional', 60_000, 3_600_000, projectRoot,
+      () => false, () => undefined, 'docker',
+    );
+    dockerCapsules.create({
+      workspaceRoot: projectRoot,
+      principalId: 'principal:docker',
+      profile: 'develop',
+      grantedScopes: ['group:terminal', 'group:process', 'group:build'],
+    });
+    const p = principal(projectRoot, { id: 'principal:docker' });
+    expect(dockerCapsules.check(p, projectRoot, {
+      name: 'shell_exec', group: 'terminal', risk: 'HIGH', mutates: true, args: { command: 'pwd' },
+    }).kind).toBe('allow');
+    expect(dockerCapsules.check(p, projectRoot, {
+      name: 'process_start', group: 'process', risk: 'MEDIUM', mutates: true, args: { command: 'echo ok' },
+    }).kind).toBe('allow');
+    // Unsandboxed build-tools commands remain strictly denied inside capsules.
+    expect(dockerCapsules.check(p, projectRoot, {
+      name: 'run_test', group: 'build', risk: 'LOW', mutates: false, args: {},
+    })).toMatchObject({ kind: 'deny', reason: expect.stringMatching(/process sandbox/) });
+    expect(dockerCapsules.check(p, projectRoot, {
+      name: 'shell_exec', group: 'terminal', risk: 'HIGH', mutates: true, args: { command: 'x'.repeat(8001) },
+    })).toMatchObject({ kind: 'deny', reason: expect.stringMatching(/length/) });
+
+    dockerCapsules.create({
+      workspaceRoot: projectRoot,
+      principalId: 'principal:offline',
+      profile: 'develop',
+      networkPolicy: 'none',
+      grantedScopes: ['group:terminal'],
+    });
+    expect(dockerCapsules.check(principal(projectRoot, { id: 'principal:offline' }), projectRoot, {
+      name: 'shell_exec', group: 'terminal', risk: 'HIGH', mutates: true, args: { command: 'curl https://example.com' },
+    })).toMatchObject({ kind: 'deny', reason: expect.stringMatching(/network/) });
+  });
+
+  it('prevents a stale manager instance from resurrecting a capsule revoked by another instance', () => {
+    const projectRoot = root();
+    const writer = manager(projectRoot);
+    const revoker = manager(projectRoot);
+    const capsule = writer.create({
+      workspaceRoot: projectRoot,
+      principalId: 'principal:race',
+      profile: 'develop',
+    });
+    expect(revoker.revoke(capsule.id, 'admin:operator')?.revokedAt).toBeDefined();
+    expect(() => writer.reserve(capsule.id, false)).toThrow(/revoked/i);
+    const reloaded = manager(projectRoot);
+    expect(reloaded.get(capsule.id)?.revokedAt).toBeDefined();
+  });
+
 });

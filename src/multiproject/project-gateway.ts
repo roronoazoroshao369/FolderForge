@@ -4,11 +4,33 @@ import { timingSafeEqual } from "node:crypto";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { AdmissionError, FairProjectScheduler, type FairSchedulingOptions } from "./fair-scheduler.js";
 
+export const ALLOWED_WORKER_PRESETS = [
+  "vibe", "vibe-lite", "readonly", "full", "godot", "adaptive",
+] as const;
+export type WorkerToolPreset = typeof ALLOWED_WORKER_PRESETS[number];
+
+export const ALLOWED_WORKER_POLICY_MODES = [
+  "readonly", "safe", "dev", "danger",
+] as const;
+export type WorkerPolicyMode = typeof ALLOWED_WORKER_POLICY_MODES[number];
+
+export function isWorkerToolPreset(value: unknown): value is WorkerToolPreset {
+  return typeof value === "string" && (ALLOWED_WORKER_PRESETS as readonly string[]).includes(value);
+}
+
+export function isWorkerPolicyMode(value: unknown): value is WorkerPolicyMode {
+  return typeof value === "string" && (ALLOWED_WORKER_POLICY_MODES as readonly string[]).includes(value);
+}
+
 export interface ProjectSpec {
   id: string;
   root: string;
   /** Canonical dev:ino identity assigned by the trusted gateway; never from user manifests. */
   rootIdentity?: string;
+  /** Optional owner-manifest tool preset forwarded to the worker (never from repo YAML). */
+  toolsPreset?: WorkerToolPreset;
+  /** Optional owner-manifest policy mode forwarded to the worker (never from repo YAML). */
+  policyMode?: WorkerPolicyMode;
 }
 export interface ProjectWorker {
   port: number;
@@ -25,6 +47,8 @@ export interface ProjectGatewayOptions {
   token: string;
   sessionTtlMs?: number;
   maxBodyBytes?: number;
+  /** Separate bounded ceiling for long-lived GET SSE listeners so they cannot starve POST/DELETE slots. */
+  maxSseStreams?: number;
   /** Independently bounded live concurrency and retained queue resources. */
   scheduling?: FairSchedulingOptions;
 }
@@ -95,8 +119,20 @@ function validate(options: ProjectGatewayOptions): Map<string, ProjectSpec> {
     const root = guardedRoot(item.root, parent);
     if (roots.has(root)) throw new Error("Duplicate project root");
     roots.add(root);
+    if (item.toolsPreset !== undefined && !isWorkerToolPreset(item.toolsPreset)) {
+      throw new Error("Invalid worker toolsPreset");
+    }
+    if (item.policyMode !== undefined && !isWorkerPolicyMode(item.policyMode)) {
+      throw new Error("Invalid worker policyMode");
+    }
     const st = lstatSync(root);
-    found.set(item.id, { id: item.id, root, rootIdentity: String(st.dev) + ":" + String(st.ino) });
+    found.set(item.id, {
+      id: item.id,
+      root,
+      rootIdentity: String(st.dev) + ":" + String(st.ino),
+      ...(item.toolsPreset !== undefined ? { toolsPreset: item.toolsPreset } : {}),
+      ...(item.policyMode !== undefined ? { policyMode: item.policyMode } : {}),
+    });
   }
   return found;
 }
@@ -118,14 +154,19 @@ export async function createProjectGateway(
   const projects = validate(options);
   const parent = resolve(options.parentRoot);
   const maxBodyBytes = options.maxBodyBytes ?? 1024 * 1024;
+  const maxSseStreams = options.maxSseStreams ?? 256;
   const sessionTtlMs = options.sessionTtlMs ?? 30 * 60_000;
   if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1 || maxBodyBytes > 8 * 1024 * 1024) {
     throw new Error("Invalid request body limit");
+  }
+  if (!Number.isInteger(maxSseStreams) || maxSseStreams < 1 || maxSseStreams > 4096) {
+    throw new Error("Invalid SSE stream limit");
   }
   if (!Number.isFinite(sessionTtlMs) || sessionTtlMs < 1000) {
     throw new Error("Invalid session lifetime");
   }
   const scheduler = new FairProjectScheduler(options.scheduling, projects.size);
+  let activeSseStreams = 0;
   const workers = new Map<string, Promise<ProjectWorker>>();
   const sessions = new Map<string, SessionAffinity>();
   function pruneExpiredSessions(): void {
@@ -211,7 +252,9 @@ export async function createProjectGateway(
       const project = projects.get(projectId);
       if (!project) { json(res, 404, "unknown_project"); return; }
       const rawLength = req.headers["content-length"];
-      const declaredBytes = rawLength !== undefined ? Number(rawLength) : maxBodyBytes;
+      // Chunked/bodyless requests do not retain body bytes while waiting for
+      // admission; streaming reads still enforce maxBodyBytes strictly below.
+      const declaredBytes = rawLength !== undefined ? Number(rawLength) : 0;
       if (!Number.isSafeInteger(declaredBytes) || declaredBytes < 0) {
         json(res, 400, "invalid_content_length"); return;
       }
@@ -222,19 +265,36 @@ export async function createProjectGateway(
       const cancelled = new AbortController();
       res.once("close", () => cancelled.abort());
       let release: () => void;
-      try {
-        // Admit BEFORE reading or retaining the request body and before
-        // creating a child worker; queued requests retain only bounded metadata.
-        release = await scheduler.acquire(projectId, declaredBytes, cancelled.signal);
-      } catch (error) {
-        if (res.destroyed) return;
-        if (error instanceof AdmissionError) {
-          if (error.status === 503) res.setHeader("retry-after", "1");
-          json(res, error.status === 499 ? 503 : error.status, error.code);
-        } else {
-          json(res, 503, "admission_unavailable");
+      if (req.method === "GET") {
+        // Long-lived SSE streams must not occupy execution slots reserved for
+        // POST/DELETE MCP calls; enforce a separate bounded FD-safety cap.
+        if (activeSseStreams >= maxSseStreams) {
+          res.setHeader("retry-after", "1");
+          json(res, 503, "sse_limit_reached");
+          return;
         }
-        return;
+        activeSseStreams++;
+        let released = false;
+        release = () => {
+          if (released) return;
+          released = true;
+          activeSseStreams--;
+        };
+      } else {
+        try {
+          // Admit BEFORE reading or retaining the request body and before
+          // creating a child worker; queued requests retain only bounded metadata.
+          release = await scheduler.acquire(projectId, declaredBytes, cancelled.signal);
+        } catch (error) {
+          if (res.destroyed) return;
+          if (error instanceof AdmissionError) {
+            if (error.status === 503) res.setHeader("retry-after", "1");
+            json(res, error.status === 499 ? 503 : error.status, error.code);
+          } else {
+            json(res, 503, "admission_unavailable");
+          }
+          return;
+        }
       }
       res.once("close", release);
       if (res.destroyed || cancelled.signal.aborted) {

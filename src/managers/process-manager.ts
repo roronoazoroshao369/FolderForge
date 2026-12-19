@@ -25,6 +25,8 @@ interface InternalSession extends ProcessSession {
   settled: boolean;
   /** Child stdio can outlive the supervisor, for example when inherited. */
   outputClosed: boolean;
+  /** Timestamp when both exit and pipe close have been observed (GC ordering). */
+  endedAt?: number;
   output: string;
   cursor: number;
   /** Resolvers waiting for new output or exit (long-poll / streaming tail). */
@@ -79,6 +81,8 @@ export class ProcessManager {
   private sessions = new Map<string, InternalSession>();
   private maxBuffer = 1_000_000;
   private exitListeners = new Map<string, Set<() => void>>();
+
+  constructor(private readonly maxRetainedExitedSessions = 100) {}
 
   start(command: string, cwd: string, shell: string, env?: Record<string, string>): ProcessSession {
     return this.startArgv(
@@ -195,13 +199,16 @@ export class ProcessManager {
     // no more bytes can be delivered on the child's stdout and stderr pipes.
     child.once('close', () => {
       session.outputClosed = true;
+      session.endedAt = Date.now();
       // A destroyed pipe can close without an end event. Flush both before
       // resolving any final readers, including a pending incomplete suffix.
       append(stdout.end() + stderr.end());
       wakeWaiters(session);
+      this.pruneExitedSessions();
     });
 
     this.sessions.set(sessionId, session);
+    this.pruneExitedSessions();
     return this.publicView(session);
   }
 
@@ -377,6 +384,25 @@ export class ProcessManager {
 
   isManaged(sessionId: string): boolean {
     return this.sessions.has(sessionId);
+  }
+
+  private pruneExitedSessions(): void {
+    if (this.sessions.size <= this.maxRetainedExitedSessions) return;
+    const candidates: InternalSession[] = [];
+    for (const session of this.sessions.values()) {
+      if (hasExited(session) && session.outputClosed &&
+          session.waiters.size === 0 && session.pendingWrites.size === 0) {
+        candidates.push(session);
+      }
+    }
+    const overflow = candidates.length - this.maxRetainedExitedSessions;
+    if (overflow <= 0) return;
+    candidates.sort((a, b) => (a.endedAt ?? a.startedAt) - (b.endedAt ?? b.startedAt));
+    for (let i = 0; i < overflow; i++) {
+      const victim = candidates[i]!;
+      this.sessions.delete(victim.sessionId);
+      this.exitListeners.delete(victim.sessionId);
+    }
   }
 
   private require(sessionId: string): InternalSession {

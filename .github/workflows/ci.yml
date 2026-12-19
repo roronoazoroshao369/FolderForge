@@ -22,7 +22,7 @@ concurrency:
 jobs:
   visual-pixels:
     name: Pinned Chromium visual baseline and responsive layout
-    if: github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true
+    if: github.repository == 'roronoazoroshao369/FolderForge'
     runs-on: [self-hosted, linux, x64, org-ci-linux]
     timeout-minutes: 20
     env:
@@ -112,7 +112,7 @@ jobs:
   # are retained in commit 7b9bf2d for a reviewed restoration.
   compatibility:
     name: ${{ matrix.os }} / Node ${{ matrix.node }}
-    if: github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true
+    if: github.repository == 'roronoazoroshao369/FolderForge'
     runs-on: [self-hosted, linux, x64, org-ci-linux]
     defaults:
       run:

@@ -10,8 +10,16 @@ import { withExecutionContext } from "../core/principal.js";
 import { stopManagedProcessTrees } from "../runtime/shutdown.js";
 import type { ToolPrincipal } from "../core/types.js";
 import type { Server } from "node:http";
+import { isWorkerPolicyMode, isWorkerToolPreset } from "./project-gateway.js";
 
-interface StartMessage { type: "start"; projectRoot: string; rootIdentity: string; token: string }
+interface StartMessage {
+  type: "start";
+  projectRoot: string;
+  rootIdentity: string;
+  token: string;
+  toolsPreset?: string;
+  policyMode?: string;
+}
 let started = false;
 let closing = false;
 let server: Server | undefined;
@@ -41,18 +49,23 @@ process.on("message", (data: unknown) => {
         String(lstatSync(message.projectRoot).ino)) throw new Error("Invalid worker root identity");
     // Deliberately load trusted defaults, not project-supplied YAML that could
     // broaden allowed roots, enable danger mode or silently loosen approvals.
+    // Only explicit owner-manifest presets/modes forwarded over private IPC apply.
+    const policyMode = message.policyMode === undefined ? "safe" : message.policyMode;
+    if (!isWorkerPolicyMode(policyMode)) throw new Error("Invalid worker policyMode");
+    const toolsPreset = message.toolsPreset === undefined ? "vibe" : message.toolsPreset;
+    if (!isWorkerToolPreset(toolsPreset)) throw new Error("Invalid worker toolsPreset");
     const config = defaultConfig(message.projectRoot);
     config.workspace.defaultProject = message.projectRoot;
     config.workspace.allowedDirectories = [message.projectRoot];
     config.server.transport = "http";
     config.server.mcpProtocol = { mode: "dual" };
     config.server.dashboard.enabled = false;
-    config.policy.defaultMode = "safe";
+    config.policy.defaultMode = policyMode;
     config.audit.durability = "required";
     const localContainer = new Container(config);
     container = localContainer;
     const registry = buildRegistry(localContainer);
-    const active = resolveActiveTools(registry, { preset: "vibe" });
+    const active = resolveActiveTools(registry, { preset: toolsPreset });
     if (active) registry.setActive(active);
     const makeServer = (principal: ToolPrincipal) =>
       createMcpServer(registry, {

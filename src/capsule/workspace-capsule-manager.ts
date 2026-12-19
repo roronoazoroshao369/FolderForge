@@ -1,9 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  closeSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
@@ -194,6 +198,7 @@ export class WorkspaceCapsuleManager {
     projectRoot: string,
     private readonly isManagedWorktree: (root: string) => boolean = () => false,
     private readonly managedWorktreeForPath: (path: string) => string | undefined = () => undefined,
+    private readonly sandboxMode: 'process' | 'docker' | 'podman' = 'process',
   ) {
     this.persistPath = resolve(projectRoot, '.folderforge', 'capsules.json');
     this.load();
@@ -262,9 +267,12 @@ export class WorkspaceCapsuleManager {
       usage: { calls: 0, mutations: 0 },
     };
     this.assertEvidenceDestination(capsule);
-    this.capsules.set(capsule.id, capsule);
-    this.persist();
-    return cloneCapsule(capsule);
+    return this.withStoreLock(() => {
+      this.reloadFromDisk();
+      this.capsules.set(capsule.id, capsule);
+      this.persist();
+      return cloneCapsule(capsule);
+    });
   }
 
   list(): WorkspaceCapsule[] {
@@ -279,14 +287,17 @@ export class WorkspaceCapsuleManager {
   }
 
   revoke(id: string, actorId: string): WorkspaceCapsule | undefined {
-    const capsule = this.capsules.get(id);
-    if (!capsule) return undefined;
-    if (!capsule.revokedAt) {
-      capsule.revokedAt = new Date().toISOString();
-      capsule.revokedBy = actorId;
-      this.persist();
-    }
-    return cloneCapsule(capsule);
+    return this.withStoreLock(() => {
+      this.reloadFromDisk();
+      const capsule = this.capsules.get(id);
+      if (!capsule) return undefined;
+      if (!capsule.revokedAt) {
+        capsule.revokedAt = new Date().toISOString();
+        capsule.revokedBy = actorId;
+        this.persist();
+      }
+      return cloneCapsule(capsule);
+    });
   }
 
   matching(principal: ToolPrincipal, projectRoot: string): WorkspaceCapsule | undefined {
@@ -399,12 +410,14 @@ export class WorkspaceCapsuleManager {
         reason: `Call references ${fileCount} files; capsule limit is ${capsule.limits.maxFilesPerCall}.`,
       };
     }
+    const sandboxedCommandTools = new Set(['shell_exec', 'process_start']);
     const commandTools = new Set([
-      'shell_exec', 'process_start', 'project_verify', 'run_test', 'run_lint',
+      ...sandboxedCommandTools, 'project_verify', 'run_test', 'run_lint',
       'run_typecheck', 'run_build', 'run_coverage', 'pkg_run', 'pkg_add',
       'pkg_remove', 'format_check', 'format_apply',
     ]);
-    if (commandTools.has(call.name)) {
+    const containerSandboxActive = this.sandboxMode === 'docker' || this.sandboxMode === 'podman';
+    if (commandTools.has(call.name) && !(containerSandboxActive && sandboxedCommandTools.has(call.name))) {
       return {
         kind: 'deny',
         capsule,
@@ -435,20 +448,23 @@ export class WorkspaceCapsuleManager {
   }
 
   reserve(id: string, mutates: boolean): WorkspaceCapsule {
-    const capsule = this.capsules.get(id);
-    if (!capsule) throw new Error(`Capsule not found: ${id}`);
-    // Recheck the authorization state after asynchronous policy/approval steps.
-    if (capsule.revokedAt) throw new Error('Workspace Capsule has been revoked.');
-    if (Date.parse(capsule.expiresAt) <= Date.now()) throw new Error('Workspace Capsule has expired.');
-    if (capsule.authorityRestriction === 'blocked') throw new Error('Legacy capsule authority requires fresh owner approval.');
-    if (capsule.authorityRestriction === 'read-only' && mutates) throw new Error('Legacy capsule authority permits reads only.');
-    if (capsule.profile === 'observe' && mutates) throw new Error('Observe profile blocks all mutations.');
-    // Telemetry cannot exhaust authority, even if a counter reaches numeric precision.
-    capsule.usage.calls = Math.min(Number.MAX_SAFE_INTEGER, capsule.usage.calls + 1);
-    if (mutates) capsule.usage.mutations = Math.min(Number.MAX_SAFE_INTEGER, capsule.usage.mutations + 1);
-    capsule.usage.lastUsedAt = new Date().toISOString();
-    this.persist();
-    return cloneCapsule(capsule);
+    return this.withStoreLock(() => {
+      this.reloadFromDisk();
+      const capsule = this.capsules.get(id);
+      if (!capsule) throw new Error(`Capsule not found: ${id}`);
+      // Recheck the authorization state after asynchronous policy/approval steps.
+      if (capsule.revokedAt) throw new Error('Workspace Capsule has been revoked.');
+      if (Date.parse(capsule.expiresAt) <= Date.now()) throw new Error('Workspace Capsule has expired.');
+      if (capsule.authorityRestriction === 'blocked') throw new Error('Legacy capsule authority requires fresh owner approval.');
+      if (capsule.authorityRestriction === 'read-only' && mutates) throw new Error('Legacy capsule authority permits reads only.');
+      if (capsule.profile === 'observe' && mutates) throw new Error('Observe profile blocks all mutations.');
+      // Telemetry cannot exhaust authority, even if a counter reaches numeric precision.
+      capsule.usage.calls = Math.min(Number.MAX_SAFE_INTEGER, capsule.usage.calls + 1);
+      if (mutates) capsule.usage.mutations = Math.min(Number.MAX_SAFE_INTEGER, capsule.usage.mutations + 1);
+      capsule.usage.lastUsedAt = new Date().toISOString();
+      this.persist();
+      return cloneCapsule(capsule);
+    });
   }
 
   describe(): {
@@ -628,7 +644,21 @@ export class WorkspaceCapsuleManager {
   }
 
   private load(): void {
-    if (!existsSync(this.persistPath)) return;
+    const loaded = this.readStoreFromDisk();
+    if (!loaded) return;
+    for (const [id, capsule] of loaded) this.capsules.set(id, capsule);
+  }
+
+  private reloadFromDisk(): void {
+    const loaded = this.readStoreFromDisk();
+    if (!loaded) return;
+    // Swap only after full JSON, digest, and schema validation succeeds.
+    this.capsules.clear();
+    for (const [id, capsule] of loaded) this.capsules.set(id, capsule);
+  }
+
+  private readStoreFromDisk(): Map<string, WorkspaceCapsule> | null {
+    if (!existsSync(this.persistPath)) return null;
     const parsed = JSON.parse(readFileSync(this.persistPath, 'utf8')) as CapsuleStore;
     if (parsed.version !== 1 || !Array.isArray(parsed.capsules) || typeof parsed.digest !== 'string') {
       throw new Error('Unsupported or invalid capsule state file.');
@@ -636,12 +666,60 @@ export class WorkspaceCapsuleManager {
     if (parsed.digest !== storeDigest(parsed.capsules)) {
       throw new Error('Capsule state integrity check failed.');
     }
-    const seen = new Set<string>();
+    const loaded = new Map<string, WorkspaceCapsule>();
     for (const value of parsed.capsules) {
       const capsule = this.validatePersistedCapsule(value);
-      if (seen.has(capsule.id)) throw new Error(`Duplicate capsule id: ${capsule.id}`);
-      seen.add(capsule.id);
-      this.capsules.set(capsule.id, capsule);
+      if (loaded.has(capsule.id)) throw new Error(`Duplicate capsule id: ${capsule.id}`);
+      loaded.set(capsule.id, capsule);
+    }
+    return loaded;
+  }
+
+  private withStoreLock<T>(fn: () => T): T {
+    mkdirSync(dirname(this.persistPath), { recursive: true, mode: 0o700 });
+    const lockPath = `${this.persistPath}.lock`;
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    let acquired = false;
+    for (let attempt = 0; attempt < 500; attempt++) {
+      try {
+        const fd = openSync(lockPath, 'wx', 0o600);
+        try {
+          writeFileSync(fd, String(process.pid));
+        } finally {
+          closeSync(fd);
+        }
+        acquired = true;
+        break;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== 'EEXIST') throw err;
+        try {
+          const ownerPid = Number(readFileSync(lockPath, 'utf8').trim());
+          if (Number.isInteger(ownerPid) && ownerPid > 0 && ownerPid !== process.pid) {
+            try {
+              process.kill(ownerPid, 0);
+            } catch (killErr) {
+              if ((killErr as NodeJS.ErrnoException)?.code === 'ESRCH') {
+                unlinkSync(lockPath);
+                continue;
+              }
+            }
+          }
+        } catch {
+          // Lock vanished or unreadable; retry acquisition.
+        }
+        Atomics.wait(pause, 0, 0, 10);
+      }
+    }
+    if (!acquired) throw new Error('Timed out acquiring capsule store lock.');
+    try {
+      return fn();
+    } finally {
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        // Ignore if already removed during shutdown cleanup.
+      }
     }
   }
 
@@ -650,7 +728,18 @@ export class WorkspaceCapsuleManager {
     const temp = `${this.persistPath}.${process.pid}.${randomUUID()}.tmp`;
     const capsules = this.list();
     const state: CapsuleStore = { version: 1, capsules, digest: storeDigest(capsules) };
-    writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-    renameSync(temp, this.persistPath);
+    const fd = openSync(temp, 'w', 0o600);
+    try {
+      try {
+        writeFileSync(fd, `${JSON.stringify(state, null, 2)}\n`);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(temp, this.persistPath);
+    } catch (err) {
+      try { unlinkSync(temp); } catch { /* best-effort cleanup */ }
+      throw err;
+    }
   }
 }

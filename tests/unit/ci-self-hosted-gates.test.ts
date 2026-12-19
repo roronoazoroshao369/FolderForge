@@ -19,7 +19,7 @@ const compat = ci.jobs.compatibility;
 const linux = ['self-hosted', 'linux', 'x64', 'org-ci-linux'];
 const lanes = compat.strategy!.matrix.os.flatMap(os => compat.strategy!.matrix.node.map(node => ({ os, node })));
 
-function evalExpression(expression: string, lane?: Lane, repository = 'roronoazoroshao/FolderForge', isPrivate = true, event = 'push'): unknown {
+function evalExpression(expression: string, lane?: Lane, repository = 'roronoazoroshao369/FolderForge', isPrivate = true, event = 'push'): unknown {
   return runInNewContext(expression.trim().replace(/^\$\{\{\s*|\s*\}\}$/g, ''), {
     matrix: lane, fromJSON: JSON.parse, always: () => true,
     github: { repository, event_name: event, workflow: 'ci', ref: 'refs/heads/main', event: { repository: { private: isPrivate } } },
@@ -45,7 +45,8 @@ describe('Linux-only self-hosted CI during the Windows pause', () => {
     expect(ci.permissions).toEqual({ contents: 'read' });
     for (const job of Object.values(ci.jobs)) {
       expect(evalExpression(job.if)).toBe(true);
-      expect(evalExpression(job.if, undefined, undefined, false)).toBe(false);
+      expect(evalExpression(job.if, undefined, undefined, false)).toBe(true);
+      expect(evalExpression(job.if, undefined, 'roronoazoroshao/FolderForge')).toBe(false);
       expect(evalExpression(job.if, undefined, 'fork/FolderForge')).toBe(false);
       expect(job.steps.find(step => step.uses?.startsWith('actions/checkout@'))?.with)
         .toMatchObject({ 'persist-credentials': false });

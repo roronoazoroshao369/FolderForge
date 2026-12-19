@@ -70,8 +70,20 @@ export function terminalTools(): ToolDefinition[] {
           if (launch.containerName && (treeTimeout.timedOut || sub.exitCode === undefined)) {
             await removeSandboxContainer(launch.sandboxMode, launch.containerName);
           }
+          const rawStdout = typeof sub.stdout === 'string' ? sub.stdout : '';
+          const rawStderr = typeof sub.stderr === 'string' ? sub.stderr : '';
+          const resultMeta = sub as unknown as {
+            isMaxBuffer?: boolean;
+            code?: string;
+            shortMessage?: string;
+          };
+          const maxBufferHit =
+            resultMeta.isMaxBuffer === true ||
+            resultMeta.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ||
+            /maxBuffer/i.test(resultMeta.shortMessage ?? '');
+          const truncated = maxBufferHit || rawStdout.length > maxBytes || rawStderr.length > maxBytes;
           const redact = (s: string) =>
-            ctx.container.policy.secret.redact((s ?? '').slice(0, maxBytes));
+            ctx.container.policy.secret.redact(s.slice(0, maxBytes));
           const data = {
             // execa reports `undefined` when the child is terminated by a signal
             // (e.g. SIGTERM/SIGKILL) rather than exiting normally. The declared
@@ -79,10 +91,11 @@ export function terminalTools(): ToolDefinition[] {
             // during JSON serialization, which made structuredContent fail client
             // side validation. Normalize to null, which the schema permits.
             exitCode: sub.exitCode ?? null,
-            stdout: redact(sub.stdout),
-            stderr: redact(sub.stderr),
+            stdout: redact(rawStdout),
+            stderr: redact(rawStderr),
             durationMs: Date.now() - started,
             risk: effectiveRisk,
+            ...(truncated ? { truncated: true } : {}),
           };
           if (sub.exitCode === 0) return { ok: true, data };
 
@@ -131,7 +144,26 @@ export function terminalTools(): ToolDefinition[] {
             data,
           };
         } catch (err) {
-          return { ok: false, error: `Execution failed: ${String(err)}` };
+          const message = String(err);
+          if (/maxBuffer|ERR_CHILD_PROCESS_STDIO_MAXBUFFER/i.test(message)) {
+            const partial = err as { stdout?: unknown; stderr?: unknown; exitCode?: number };
+            const redact = (s: unknown) =>
+              ctx.container.policy.secret.redact((typeof s === 'string' ? s : '').slice(0, maxBytes));
+            return {
+              ok: false,
+              execution: 'failed',
+              error: `Command output exceeded maxBuffer (${maxBytes * 4} bytes). Use process_start + process_tail for large streams.`,
+              data: {
+                exitCode: typeof partial.exitCode === 'number' ? partial.exitCode : null,
+                stdout: redact(partial.stdout),
+                stderr: redact(partial.stderr),
+                durationMs: Date.now() - started,
+                risk: effectiveRisk,
+                truncated: true,
+              },
+            };
+          }
+          return { ok: false, error: `Execution failed: ${message}` };
         }
       },
     }),

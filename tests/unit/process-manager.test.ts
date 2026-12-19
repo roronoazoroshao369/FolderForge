@@ -168,4 +168,20 @@ describe('ProcessManager', () => {
     await pm.readUntil(exited.sessionId, 2_000);
     await expect(pm.stopAllAndWait()).resolves.toBeUndefined();
   });
+
+  itPosix('evicts oldest exited sessions past the retention cap while keeping recent output readable', async () => {
+    const pm = new ProcessManager(2);
+    const sessions = [];
+    for (let i = 0; i < 4; i += 1) {
+      const s = pm.start(`echo "s-${i}"`, process.cwd(), SHELL);
+      await pm.readUntil(s.sessionId, 2_000);
+      sessions.push(s);
+    }
+    expect(pm.list()).toHaveLength(2);
+    expect(pm.isManaged(sessions[0]!.sessionId)).toBe(false);
+    expect(pm.isManaged(sessions[1]!.sessionId)).toBe(false);
+    expect(pm.isManaged(sessions[2]!.sessionId)).toBe(true);
+    expect(pm.isManaged(sessions[3]!.sessionId)).toBe(true);
+    expect(pm.peek(sessions[3]!.sessionId).output).toContain('s-3');
+  });
 });

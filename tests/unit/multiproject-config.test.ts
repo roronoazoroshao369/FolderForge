@@ -72,4 +72,35 @@ describe("F14 multi-project operator allowlist", () => {
     writeFileSync(f.configPath, JSON.stringify({ ...json, rootOverride: "/tmp" }));
     expect(() => loadProjectGatewaySpec(f.configPath, env)).toThrow(/unknown/i);
   });
+
+  it("supports allowlisted owner-manifest toolsPreset and policyMode overrides", () => {
+    const f = fixture();
+    mkdirSync(join(f.parent, "backend"));
+    const env = { FOLDERFORGE_MULTI_PROJECT_GATEWAY_TOKEN: token };
+    writeFileSync(f.configPath, JSON.stringify({
+      parentRoot: f.parent, port: 7339,
+      toolsPreset: "full", policyMode: "dev",
+      projects: [
+        { id: "frontend", root: join(f.parent, "frontend") },
+        { id: "backend", root: join(f.parent, "backend"), toolsPreset: "readonly", policyMode: "readonly" },
+      ],
+    }), { mode: 0o600 });
+    const resolved = loadProjectGatewaySpec(f.configPath, env);
+    expect(resolved.projects).toEqual([
+      { id: "frontend", root: join(f.parent, "frontend"), toolsPreset: "full", policyMode: "dev" },
+      { id: "backend", root: join(f.parent, "backend"), toolsPreset: "readonly", policyMode: "readonly" },
+    ]);
+
+    writeFileSync(f.configPath, JSON.stringify({
+      parentRoot: f.parent, port: 7339, toolsPreset: "unbounded",
+      projects: [{ id: "frontend", root: join(f.parent, "frontend") }],
+    }), { mode: 0o600 });
+    expect(() => loadProjectGatewaySpec(f.configPath, env)).toThrow(/toolsPreset/i);
+
+    writeFileSync(f.configPath, JSON.stringify({
+      parentRoot: f.parent, port: 7339, policyMode: "root",
+      projects: [{ id: "frontend", root: join(f.parent, "frontend") }],
+    }), { mode: 0o600 });
+    expect(() => loadProjectGatewaySpec(f.configPath, env)).toThrow(/policyMode/i);
+  });
 });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { createServer, type Server } from "node:http";
+import { createServer, request as httpRequest, type Server } from "node:http";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, renameSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -400,5 +400,108 @@ describe("F14 approved independent-project gateway (test-first)", () => {
     expect((await call(url, "/mcp", { "x-folderforge-project": "frontend" })).status).toBe(200);
     expect((await call(url, "/mcp", { "x-folderforge-project": "backend" })).status).toBe(200);
     expect(starts).toEqual(["frontend", "backend"]);
+  });
+
+  it("keeps GET SSE streams from starving POST execution slots and enforces its own cap", async () => {
+    const p = projects();
+    const openStreams: Array<() => void> = [];
+    const g = await createProjectGateway({
+      parentRoot: p.parent, host: "127.0.0.1", port: 0, token: secret,
+      projects: [{ id: "frontend", root: p.frontend }],
+      scheduling: { globalConcurrency: 1, perProjectConcurrency: 1, queueTimeoutMs: 500 },
+      maxSseStreams: 2,
+    }, async ({ id }) => {
+      const server = createServer((req, res) => {
+        if (req.method === "GET") {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.write("data: ok\n\n");
+          const end = () => { if (!res.writableEnded) res.end(); };
+          openStreams.push(end);
+          req.once("close", end);
+          return;
+        }
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ id, ok: true }));
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      created.push(server);
+      const addr = server.address();
+      if (!addr || typeof addr === "string") throw new Error("worker address");
+      return { port: addr.port, token: "internal-sse-" + id, close: async () => undefined };
+    });
+    created.push(g.server);
+    const addr = g.server.address();
+    if (!addr || typeof addr === "string") throw new Error("gateway address");
+    const url = "http://127.0.0.1:" + addr.port;
+    const ac1 = new AbortController();
+    const ac2 = new AbortController();
+    try {
+      const s1 = await fetch(url + "/mcp", {
+        method: "GET",
+        headers: { authorization: "Bearer " + secret, "x-folderforge-project": "frontend" },
+        signal: ac1.signal,
+      });
+      const s2 = await fetch(url + "/mcp", {
+        method: "GET",
+        headers: { authorization: "Bearer " + secret, "x-folderforge-project": "frontend" },
+        signal: ac2.signal,
+      });
+      expect([s1.status, s2.status]).toEqual([200, 200]);
+      // Third SSE stream hits dedicated SSE cap instead of starving POST.
+      const s3 = await fetch(url + "/mcp", {
+        method: "GET",
+        headers: { authorization: "Bearer " + secret, "x-folderforge-project": "frontend" },
+      });
+      expect(s3.status).toBe(503);
+      expect((await s3.json() as { error: string }).error).toBe("sse_limit_reached");
+      // POST still succeeds immediately even while all SSE slots are open.
+      const post = await call(url, "/mcp", { "x-folderforge-project": "frontend" });
+      expect(post.status).toBe(200);
+      expect(g.snapshot()).toMatchObject({ active: 0, queued: 0 });
+    } finally {
+      ac1.abort();
+      ac2.abort();
+      for (const end of openStreams) end();
+    }
+  });
+
+  it("admits chunked POST requests across more than 16 authorized projects without reserving maxBodyBytes", async () => {
+    const p = projects();
+    const allowlist = Array.from({ length: 20 }, (_, i) => {
+      const id = "p" + i;
+      const root = join(p.parent, id);
+      mkdirSync(root);
+      return { id, root };
+    });
+    const g = await createProjectGateway({
+      parentRoot: p.parent, host: "127.0.0.1", port: 0, token: secret,
+      projects: allowlist,
+      scheduling: { globalConcurrency: 1, perProjectConcurrency: 1, maxQueuedBytes: 16 * 1024 * 1024 },
+      maxBodyBytes: 1024 * 1024,
+    }, ({ id }) => fakeWorker(id));
+    created.push(g.server);
+    const addr = g.server.address();
+    if (!addr || typeof addr === "string") throw new Error("gateway address");
+    const sendChunked = (id: string) => new Promise<number>((resolveStatus, reject) => {
+      const req = httpRequest({
+        hostname: "127.0.0.1",
+        port: addr.port,
+        path: "/projects/" + id + "/mcp",
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + secret,
+          "content-type": "application/json",
+          "transfer-encoding": "chunked",
+        },
+      }, (res) => {
+        res.resume();
+        res.once("end", () => resolveStatus(res.statusCode ?? 0));
+      });
+      req.once("error", reject);
+      req.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }));
+      req.end();
+    });
+    const replies = await Promise.all(allowlist.slice(0, 6).map(({ id }) => sendChunked(id)));
+    expect(replies).toEqual([200, 200, 200, 200, 200, 200]);
   });
 });

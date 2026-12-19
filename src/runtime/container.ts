@@ -96,6 +96,7 @@ export class Container {
       config.workspace.defaultProject,
       (root) => this.isolation.isManagedRoot(root),
       (path) => this.isolation.managedRootForPath(path),
+      config.terminal.sandbox?.mode ?? 'process',
     );
     this.mcpTasks = new McpTaskManager(
       config.workspace.defaultProject,

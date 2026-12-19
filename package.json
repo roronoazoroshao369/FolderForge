@@ -16,13 +16,13 @@
     "stdio",
     "cli"
   ],
-  "homepage": "https://github.com/roronoazoroshao/FolderForge#readme",
+  "homepage": "https://github.com/roronoazoroshao369/FolderForge#readme",
   "bugs": {
-    "url": "https://github.com/roronoazoroshao/FolderForge/issues"
+    "url": "https://github.com/roronoazoroshao369/FolderForge/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/roronoazoroshao/FolderForge.git"
+    "url": "git+https://github.com/roronoazoroshao369/FolderForge.git"
   },
   "license": "Apache-2.0",
   "author": "",

@@ -20,7 +20,7 @@ const expected = [
 ].join('\n');
 
 describe('creative_generate_svg (source only)', () => {
-  it('registers one low-risk closed-world source tool without adding it to a curated preset', () => {
+  it('registers one low-risk closed-world source tool in the full preset only', () => {
     expect(registry.get(name)).toMatchObject({
       name, group: 'creative', audience: 'agent', risk: 'LOW', mutates: false,
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
@@ -29,7 +29,8 @@ describe('creative_generate_svg (source only)', () => {
     });
     expect(frozenTool(name)).toEqual({ name, mutates: false, risk: 'LOW' });
     expect(resolveActiveTools(registry, { enabledGroups: ['creative'] })).toContain(name);
-    for (const preset of ['vibe', 'vibe-lite', 'readonly', 'full', 'godot', 'adaptive']) {
+    expect(resolveActiveTools(registry, { preset: 'full' })).toContain(name);
+    for (const preset of ['vibe', 'vibe-lite', 'readonly', 'godot', 'adaptive']) {
       expect(resolveActiveTools(registry, { preset })).not.toContain(name);
     }
   });

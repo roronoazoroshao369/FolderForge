@@ -22,7 +22,7 @@ describe('trusted manual workflow routing', () => {
     expect(workflow.permissions).toEqual({ contents: 'read' });
     for (const job of Object.values(workflow.jobs)) {
       expect(job['runs-on']).toEqual(name === 'ci' ? linux : [...linux, 'folderforge-disposable']);
-      expect(job.if).toBe("github.repository == 'roronoazoroshao/FolderForge' && github.event.repository.private == true");
+      expect(job.if).toBe("github.repository == 'roronoazoroshao369/FolderForge'");
       const [guard, checkout] = job.steps;
       expect(guard.env).toMatchObject({
         EXPECTED: '${{ inputs.reviewed_sha }}', REVIEWED: '${{ vars.FF_CI_REVIEWED_SHA }}',

@@ -60,7 +60,14 @@ export async function spawnProjectWorker(project: ProjectSpec): Promise<ProjectW
       child.on("message", onMessage);
       child.once("error", onError);
       child.once("exit", onExit);
-      child.send({ type: "start", projectRoot: project.root, rootIdentity: project.rootIdentity, token }, (error) => {
+      child.send({
+        type: "start",
+        projectRoot: project.root,
+        rootIdentity: project.rootIdentity,
+        token,
+        ...(project.toolsPreset !== undefined ? { toolsPreset: project.toolsPreset } : {}),
+        ...(project.policyMode !== undefined ? { policyMode: project.policyMode } : {}),
+      }, (error) => {
         if (error) fail("worker_ipc_start_failed");
       });
     });

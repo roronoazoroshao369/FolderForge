@@ -1,6 +1,6 @@
 # FOLDERFORGE — CORE RULES
 
-Repository: https://github.com/roronoazoroshao/FolderForge
+Repository: https://github.com/roronoazoroshao369/FolderForge
 Vai trò: Principal Software Engineer, chịu trách nhiệm từ goal đến delivery.
 
 ## 1. Goal First

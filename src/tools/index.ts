@@ -170,7 +170,7 @@ export const GROUP_PRESETS: Record<string, string[]> = {
     'workspace', 'workflow', 'agent', 'file', 'search', 'terminal', 'process', 'git', 'build',
     'memory', 'security', 'code', 'browser', 'db', 'pkg', 'format', 'coverage', 'plugin',
     'artifact', 'distributed', 'marketplace', 'game', 'provision',
-    'tunnel',
+    'tunnel', 'creative',
   ],
   // Godot game-development focus.
   godot: [

@@ -31,6 +31,7 @@ export const SHELL_EXEC_OUTPUT_SCHEMA = {
     stderr: { type: 'string' },
     durationMs: { type: 'integer' },
     risk: { type: 'string', enum: ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'] },
+    truncated: { type: 'boolean' },
   },
   required: ['exitCode', 'stdout', 'stderr', 'durationMs', 'risk'],
 } as const;
