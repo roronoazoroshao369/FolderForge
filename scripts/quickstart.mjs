@@ -486,7 +486,7 @@ async function main() {
       : '  Che do chay   : Native Host truc tiep (KHONG CAN DOCKER)',
   );
   console.log(`  Dashboard URL : ${cleanDashUrl}  (tu dong dang nhap)`);
-  console.log(`  Web/CLI MCP   : ${mcpUrl}  (369 cong cu · preset=full)`);
+  console.log(`  Web/CLI MCP   : ${mcpUrl}  (369+ cong cu · preset=unrestricted · ∞ AI)`);
   console.log(`  Khoa bao mat  : Luu an toan tai ${authFile}`);
   console.log('--------------------------------------------------------------------');
   console.log(`  Neu trinh duyet chua tu bat, mo link dang nhap nhanh:\n  ${signedDashUrl}`);

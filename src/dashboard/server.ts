@@ -1917,7 +1917,7 @@ async function handle(
       return sendJson(res, 400, {
         error: "invalid_preset",
         message:
-          "toolsPreset must be one of: vibe, vibe-lite, readonly, full, godot.",
+          "toolsPreset must be one of: vibe, vibe-lite, readonly, full, unrestricted, godot, adaptive.",
       });
     }
     const result = await runOperatorTool(

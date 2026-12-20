@@ -756,7 +756,7 @@ export async function startHttpTransport(
     const session: HttpMcpSession = {
       id,
       authorizationContext: authorizationContext(principal),
-      authMode: principal.authMode,
+      authMode: principal.authMode ?? authMode,
       server,
       transport,
       connectedAt: nowMs,
