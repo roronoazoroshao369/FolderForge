@@ -2398,6 +2398,38 @@ async function handle(
     return sendJson(res, 200, { ok: true });
   }
 
+  if (method === "GET" && path === "/tunnels/providers") {
+    return sendJson(res, 200, { providers: container.tunnels.providers() });
+  }
+
+  if (method === "POST" && path === "/tunnels/providers/install") {
+    const body = await readJsonBody(req);
+    const provider = typeof body?.provider === "string" ? body.provider.trim() : "";
+    if (provider !== "cloudflare" && provider !== "bore") {
+      return sendJson(res, 400, {
+        error: "invalid_provider",
+        message: "provider must be 'cloudflare' or 'bore'.",
+      });
+    }
+    try {
+      const installed = await container.tunnels.installProvider(provider);
+      container.audit.record({
+        type: "dashboard_action",
+        summary: `tunnel_provider_installed:${provider} (principal ${principal.id})`,
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        ...installed,
+        providers: container.tunnels.providers(),
+      });
+    } catch (error) {
+      return sendJson(res, 409, {
+        error: "provider_install_failed",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   if (method === "GET" && path === "/tunnels") {
     const result = await runOperatorTool(
       registry,
@@ -2440,9 +2472,38 @@ async function handle(
       "tunnel_start",
       {
         targetPort: body.targetPort,
+        ...(typeof body?.provider === "string" && body.provider.trim()
+          ? { provider: body.provider.trim() }
+          : {}),
+        ...(typeof body?.subdomain === "string" && body.subdomain.trim()
+          ? { subdomain: body.subdomain.trim() }
+          : {}),
+        ...(typeof body?.ngrokAuthtoken === "string" && body.ngrokAuthtoken.trim()
+          ? { ngrokAuthtoken: body.ngrokAuthtoken.trim() }
+          : {}),
       },
     );
     return sendJson(res, result.ok ? 201 : 409, result);
+  }
+
+  const tunnelDismissMatch = /^\/tunnels\/([^/]+)$/.exec(path);
+  if (method === "DELETE" && tunnelDismissMatch) {
+    const id = decodeURIComponent(tunnelDismissMatch[1]!);
+    if (id !== "providers") {
+      try {
+        const out = container.tunnels.dismiss(id);
+        container.audit.record({
+          type: "dashboard_action",
+          summary: `tunnel ${id} record dismissed (principal ${principal.id})`,
+        });
+        return sendJson(res, 200, { ok: true, ...out });
+      } catch (error) {
+        return sendJson(res, 409, {
+          error: "tunnel_dismiss_refused",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
   }
 
   const tunnelStopMatch = /^\/tunnels\/([^/]+)\/stop$/.exec(path);
@@ -2757,6 +2818,15 @@ async function handle(
       "tunnel_start",
       {
         targetPort: instance.port,
+        ...(typeof body?.provider === "string" && body.provider.trim()
+          ? { provider: body.provider.trim() }
+          : {}),
+        ...(typeof body?.subdomain === "string" && body.subdomain.trim()
+          ? { subdomain: body.subdomain.trim() }
+          : {}),
+        ...(typeof body?.ngrokAuthtoken === "string" && body.ngrokAuthtoken.trim()
+          ? { ngrokAuthtoken: body.ngrokAuthtoken.trim() }
+          : {}),
       },
     );
     return sendJson(res, result.ok ? 200 : 409, result);

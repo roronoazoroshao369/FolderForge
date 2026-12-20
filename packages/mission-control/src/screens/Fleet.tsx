@@ -16,6 +16,7 @@ import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { openAiTunnelUiState, openAiTunnelStopToast } from '../fleet-openai-tunnel';
 import { FolderPicker } from '../FolderPicker';
+import { FleetPublicTunnelModal } from '../TunnelProviderPicker';
 import { fleetDeleteRetryChoices, retryFleetDeletion, type FleetDeleteFailure, type FleetDeleteResponse } from '../fleet-delete-retry';
 import { fleetPortEditBlockReason, FleetCreatePort, FleetPortEditor, useFleetPortDraft } from '../FleetPorts';
 import {
@@ -903,11 +904,46 @@ export function FleetScreen() {
                     </div>
                   ) : null}
                   {tunnel?.publicUrl && canShowPublicUrl(instance) ? (
-                    <div className="rounded-[4px] border border-info-border bg-info-surface px-2.5 py-2 text-xs">
-                      <span className="text-muted">Cloudflare: </span>
-                      <a href={`${tunnel.publicUrl}/mcp`} target="_blank" rel="noreferrer" className="break-all font-mono text-blue hover:underline">
-                        {tunnel.publicUrl}/mcp
-                      </a>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-info-border bg-info-surface px-2.5 py-2 text-xs">
+                      <div className="min-w-0">
+                        <span className="text-muted">Public tunnel ({tunnel.provider ?? (tunnel.kind === 'named' ? 'cloudflare-dns' : 'cloudflare')}): </span>
+                        <a href={`${tunnel.publicUrl}/mcp`} target="_blank" rel="noreferrer" className="break-all font-mono text-blue hover:underline">
+                          {tunnel.publicUrl}/mcp
+                        </a>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="subtle"
+                          onClick={() => {
+                            void navigator.clipboard
+                              .writeText(`${tunnel.publicUrl!.replace(/\/+$/, '')}/mcp`)
+                              .then(() => toast('success', 'Copied public MCP URL'))
+                              .catch(() => toast('error', 'Failed to copy MCP URL'));
+                          }}
+                        >
+                          <Copy size={11} aria-hidden /> Copy MCP URL
+                        </Button>
+                        {tunnel.state !== 'stopped' ? (
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            disabled={action.busy}
+                            onClick={() =>
+                              void action
+                                .run(`/tunnels/${encodeURIComponent(tunnel.id)}/stop`)
+                                .then((ok) => {
+                                  if (ok) {
+                                    tunnels.reload();
+                                    toast('success', `${tunnel.id} stop requested`);
+                                  }
+                                })
+                            }
+                          >
+                            {tunnel.state === 'stopping' ? 'Retry stop' : 'Stop tunnel'}
+                          </Button>
+                        ) : null}
+                      </div>
                     </div>
                   ) : null}
                   {instance.openAiTunnel ? (
@@ -988,7 +1024,7 @@ export function FleetScreen() {
                     <Button size="sm" variant="ghost" onClick={() => setConnectId(instance.id)}><Plug size={13} aria-hidden /> Connect</Button>
                     {instance.state === 'running' && !tunnel && instance.authMode !== 'none' ? (
                       <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => setTunnelFor(instance)}>
-                        <Share2 size={13} aria-hidden /> Cloudflare
+                        <Share2 size={13} aria-hidden /> Public Tunnel
                       </Button>
                     ) : null}
                     {openAi.canStop ? (
@@ -1014,7 +1050,7 @@ export function FleetScreen() {
                     )}
                   </div>
                   {instance.authMode === 'none' && instance.state === 'running' && !tunnel ? (
-                    <div className="text-xs text-muted">Cloudflare exposure is disabled until authentication is enabled.</div>
+                    <div className="text-xs text-muted">Public tunnel exposure is disabled until authentication is enabled.</div>
                   ) : null}
                 </div>
               );
@@ -1146,17 +1182,26 @@ export function FleetScreen() {
       ) : null}
       {credential ? <CredentialModal credential={credential} onClose={() => setCredential(null)} /> : null}
       {tunnelFor ? (
-        <TunnelModal
+        <FleetPublicTunnelModal
           instance={tunnelFor}
           cf={cf.data}
           busy={action.busy}
           error={action.error}
           onClose={() => setTunnelFor(null)}
-          onStart={(hostname) => {
+          onStart={(opts) => {
+            const payload = opts.hostname
+              ? { hostname: opts.hostname }
+              : {
+                  provider: opts.provider ?? 'auto',
+                  ...(opts.subdomain ? { subdomain: opts.subdomain } : {}),
+                  ...(opts.ngrokAuthtoken ? { ngrokAuthtoken: opts.ngrokAuthtoken } : {}),
+                };
             void call(
               `/fleet/${encodeURIComponent(tunnelFor.id)}/tunnel`,
-              hostname ? { hostname } : undefined,
-              hostname ? `Named tunnel ${hostname} starting` : `Cloudflare tunnel starting for ${tunnelFor.id}`,
+              payload,
+              opts.hostname
+                ? `Named tunnel ${opts.hostname} starting`
+                : `Public tunnel (${opts.provider ?? 'auto'}) starting for ${tunnelFor.id}`,
             ).then((ok) => { if (ok) setTunnelFor(null); });
           }}
         />
@@ -1472,40 +1517,6 @@ function AuthModal(props: {
         ) : null}
         <ErrorNote message={error ?? action.error} />
         <div className="flex justify-end gap-2"><Button variant="ghost" onClick={props.onClose}>Cancel</Button><Button variant="primary" busy={action.busy} onClick={() => void save()}>Apply auth</Button></div>
-      </div>
-    </Modal>
-  );
-}
-
-function TunnelModal(props: {
-  instance: FleetInstance;
-  cf: CloudflareStatus | null;
-  busy: boolean;
-  error: string | null;
-  onClose: () => void;
-  onStart: (hostname?: string) => void;
-}) {
-  const [mode, setMode] = useState<'quick' | 'named'>('quick');
-  const [sub, setSub] = useState('');
-  const domain = props.cf?.configured ? props.cf.domain : undefined;
-  const subClean = sub.trim().toLowerCase();
-  const subValid = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(subClean);
-  const hostname = mode === 'named' && domain && subValid ? `${subClean}.${domain}` : undefined;
-  return (
-    <Modal open title={`Cloudflare exposure — ${props.instance.id}`} onClose={props.onClose}>
-      <div className="grid gap-3">
-        <Banner tone="warn">Public exposure keeps the instance authentication requirement. No-auth Fleet instances cannot be published.</Banner>
-        <label className="flex items-start gap-2 rounded-lg border border-border-soft px-3 py-2 text-sm">
-          <input type="radio" name="tunnel-mode" checked={mode === 'quick'} onChange={() => setMode('quick')} />
-          <span><strong>Quick tunnel</strong><span className="block text-xs text-muted">Temporary random <Code>*.trycloudflare.com</Code> URL.</span></span>
-        </label>
-        <label className="flex items-start gap-2 rounded-lg border border-border-soft px-3 py-2 text-sm">
-          <input type="radio" name="tunnel-mode" checked={mode === 'named'} onChange={() => setMode('named')} disabled={!domain} />
-          <span><strong>Named tunnel + DNS</strong><span className="block text-xs text-muted">{domain ? `Stable subdomain on ${domain}.` : 'Link Cloudflare on the Tunnels screen first.'}</span></span>
-        </label>
-        {mode === 'named' && domain ? <Field label="Subdomain"><div className="flex items-center gap-1.5"><Input value={sub} onChange={(event) => setSub(event.target.value)} placeholder="mcp1" className="w-44" /><span className="text-sm text-muted">.{domain}</span></div></Field> : null}
-        <ErrorNote message={props.error} />
-        <div className="flex justify-end gap-2"><Button variant="ghost" onClick={props.onClose}>Cancel</Button><Button variant="primary" busy={props.busy} disabled={mode === 'named' && !hostname} onClick={() => props.onStart(hostname)}><Share2 size={13} aria-hidden /> Start Cloudflare</Button></div>
       </div>
     </Modal>
   );

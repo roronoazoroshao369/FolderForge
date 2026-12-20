@@ -43,9 +43,33 @@ export interface FleetInstance {
   runtimeRecovered?: true;
 }
 
+export type TunnelProviderId =
+  | 'auto'
+  | 'cloudflare'
+  | 'localhost-run'
+  | 'pinggy'
+  | 'serveo'
+  | 'localtunnel'
+  | 'bore'
+  | 'tailscale'
+  | 'ngrok';
+
+export interface TunnelProviderStatus {
+  id: TunnelProviderId;
+  label: string;
+  badge: string;
+  freeTierSummary: string;
+  requiresAccount: boolean;
+  protocol: 'https' | 'http';
+  availability: 'ready' | 'auto-install' | 'needs-cli';
+  binaryPath?: string;
+  detail: string;
+}
+
 export interface TunnelRecord {
   id: string;
   kind?: 'quick' | 'named';
+  provider?: TunnelProviderId;
   targetPort: number;
   targetUrl: string;
   publicUrl?: string;

@@ -1,18 +1,31 @@
 /**
- * Quick-tunnel manager (ADR-0012, Phase 3).
+ * Multi-provider public tunnel manager (ADR-0012 + Free Tunnel Hub).
  *
- * Exposes a local port through a `cloudflared` quick tunnel. Tunnels are
- * spawned through ProcessManager (injected here), so Mission Control process
- * containment applies unchanged. Quick tunnels are PUBLIC by nature: the
- * agent-facing tool that starts one is HIGH risk and policy-gated, and no
- * credentials are stored anywhere in tunnel state.
+ * Exposes a local port through 9 free tunnel modes (`auto` smart failover,
+ * `cloudflare` quick tunnel with 1-click binary auto-setup, `localhost-run`,
+ * `pinggy` over HTTPS port 443, `serveo`, pure-Node `localtunnel` bridge,
+ * `bore`, `tailscale` Funnel, and `ngrok`), plus named Cloudflare DNS tunnels.
+ * Tunnels are spawned through ProcessManager (injected here), so Mission Control
+ * process containment applies unchanged.
  */
 
 import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import type { CloudflareClient } from '../cloudflare/api-client.js';
 import type { CloudflareConfig } from '../cloudflare/config-store.js';
+import {
+  autoFailoverOrder,
+  buildProviderLaunchSpec,
+  defaultTunnelBinDir,
+  ensureProviderBinary,
+  listTunnelProvidersStatus,
+  quoteShellArg,
+  stripAnsi,
+  type TunnelProviderId,
+  type TunnelProviderStatus,
+} from './tunnel-providers.js';
 
 export type TunnelState = 'starting' | 'running' | 'stopping' | 'stopped' | 'failed';
 
@@ -21,6 +34,7 @@ export type TunnelKind = 'quick' | 'named';
 export interface TunnelRecord {
   id: string;
   kind: TunnelKind;
+  provider?: TunnelProviderId;
   targetPort: number;
   targetUrl: string;
   publicUrl?: string;
@@ -65,6 +79,12 @@ export interface TunnelManagerOptions {
   hasObservedExit?: (sessionId: string) => boolean;
   /** cloudflared binary name or path (default: 'cloudflared'). */
   binary?: string;
+  /** Enable real-host binary detection, auto-download, and multi-provider launch specs. */
+  enableProviderRuntime?: boolean;
+  /** Override managed tunnel binary cache directory. */
+  binDir?: string;
+  /** Override path to compiled localtunnel-bridge script. */
+  bridgeScriptPath?: string;
   /** Max wait for the public URL to appear in tunnel output (default 15s). */
   urlTimeoutMs?: number;
   /** Poll interval while waiting for the public URL (default 250ms). */
@@ -79,7 +99,40 @@ export interface TunnelManagerOptions {
   now?: () => number;
 }
 
+export interface TunnelStartInput {
+  targetPort: number;
+  actor?: string;
+  provider?: TunnelProviderId;
+  subdomain?: string;
+  ngrokAuthtoken?: string;
+}
+
 const QUICK_TUNNEL_URL = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
+
+function defaultBridgeScriptPath(): string {
+  try {
+    return fileURLToPath(new URL('./localtunnel-bridge.js', import.meta.url));
+  } catch {
+    return 'dist/tunnels/localtunnel-bridge.js';
+  }
+}
+
+function summarizeExitOutput(rawOutput: string): string | undefined {
+  const cleaned = stripAnsi(rawOutput).trim();
+  if (!cleaned) return undefined;
+  const lines = cleaned
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !/^[+|=-]{5,}$/.test(line));
+  // Ignore pure readiness lines so an exited readiness fixture still reports the standard message
+  const errorLines = lines.filter(
+    (line) =>
+      !/trycloudflare\.com|Your quick Tunnel has been created|LOCALTUNNEL_URL=|Welcome to localhost\.run/i.test(line),
+  );
+  const candidate = errorLines[errorLines.length - 1];
+  if (!candidate) return undefined;
+  return candidate.length > 220 ? `${candidate.slice(0, 217)}...` : candidate;
+}
 
 /**
  * Process-table snapshot for the named-tunnel duplicate guard. POSIX only —
@@ -111,6 +164,9 @@ export class TunnelManager {
   private readonly hasObservedExitFn: TunnelManagerOptions['hasObservedExit'];
   private readonly cloudflare: CloudflareHook | undefined;
   private readonly binary: string;
+  private readonly enableProviderRuntime: boolean;
+  private readonly binDir: string;
+  private readonly bridgeScriptPath: string;
   private readonly listProcessArgs: () => Array<{ pid: number; args: string }>;
   private readonly platform: NodeJS.Platform;
   private readonly urlTimeoutMs: number;
@@ -129,8 +185,11 @@ export class TunnelManager {
     this.hasObservedExitFn = options.hasObservedExit;
     this.cloudflare = options.cloudflare;
     this.binary = options.binary ?? 'cloudflared';
-    this.listProcessArgs = options.listProcessArgs ?? defaultListProcessArgs;
+    this.enableProviderRuntime = options.enableProviderRuntime === true;
     this.platform = options.platform ?? process.platform;
+    this.binDir = options.binDir ?? defaultTunnelBinDir(this.platform);
+    this.bridgeScriptPath = options.bridgeScriptPath ?? defaultBridgeScriptPath();
+    this.listProcessArgs = options.listProcessArgs ?? defaultListProcessArgs;
     this.urlTimeoutMs = options.urlTimeoutMs ?? 15_000;
     this.urlPollMs = options.urlPollMs ?? 250;
     this.now = options.now ?? (() => Date.now());
@@ -144,11 +203,36 @@ export class TunnelManager {
     return { ...this.mutable(id) };
   }
 
+  providers(): TunnelProviderStatus[] {
+    return listTunnelProvidersStatus(this.binDir);
+  }
+
+  async installProvider(provider: 'cloudflare' | 'bore'): Promise<{ provider: 'cloudflare' | 'bore'; binaryPath: string }> {
+    const binaryPath = await ensureProviderBinary(provider, this.binDir);
+    return { provider, binaryPath };
+  }
+
   /**
-   * Start a quick tunnel for a local port. Resolves once cloudflared prints
-   * the public trycloudflare URL, or throws when startup fails/times out.
+   * Dismiss a settled quick-tunnel record once its supervisor process has exited
+   * and no external Cloudflare DNS/tunnel cleanup remains pending.
    */
-  async start(input: { targetPort: number; actor?: string }): Promise<TunnelRecord> {
+  dismiss(id: string): { dismissed: string } {
+    const record = this.mutable(id);
+    if (this.processUnsettled(record)) {
+      throw new Error(`Tunnel ${id} is still active or stopping; stop it and wait for process exit first.`);
+    }
+    if (record.cfTunnelId || record.dnsRecordId || record.providerCleanup === 'pending') {
+      throw new Error(`Tunnel ${id} still has unverified Cloudflare DNS/tunnel resources; run provider cleanup first.`);
+    }
+    this.tunnels = this.tunnels.filter((item) => item.id !== id);
+    return { dismissed: id };
+  }
+
+  /**
+   * Start a public tunnel for a local port using any supported free provider
+   * (or 'auto' smart multi-provider failover).
+   */
+  async start(input: TunnelStartInput): Promise<TunnelRecord> {
     const { targetPort } = input;
     if (!Number.isInteger(targetPort) || targetPort < 1024 || targetPort > 65535) {
       throw new Error(`Invalid target port: ${targetPort} (expected an integer in 1024-65535).`);
@@ -165,10 +249,61 @@ export class TunnelManager {
       throw new Error('No process spawner is wired; tunnel start is unavailable.');
     }
 
+    const requestedProvider: TunnelProviderId = input.provider ?? 'cloudflare';
+    if (requestedProvider === 'auto') {
+      const candidates = autoFailoverOrder();
+      const errors: string[] = [];
+      let lastFailedRecordId: string | undefined;
+      for (const candidate of candidates) {
+        if (lastFailedRecordId) {
+          const prev = this.tunnels.find((t) => t.id === lastFailedRecordId);
+          if (prev && !this.processUnsettled(prev) && !prev.publicUrl) {
+            this.tunnels = this.tunnels.filter((t) => t.id !== lastFailedRecordId);
+          }
+          lastFailedRecordId = undefined;
+        }
+        try {
+          return await this.startSingleProvider({
+            ...input,
+            provider: candidate,
+            timeoutOverrideMs: Math.min(this.urlTimeoutMs, 10_000),
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          errors.push(`${candidate}: ${msg}`);
+          const latest = this.tunnels[this.tunnels.length - 1];
+          if (latest && latest.targetPort === targetPort && latest.state !== 'running') {
+            if (this.processUnsettled(latest)) {
+              // Cannot try next provider while previous supervisor still holds unsettled process
+              break;
+            }
+            lastFailedRecordId = latest.id;
+          }
+        }
+      }
+      const summary = `Auto-tunnel tried ${errors.length} free provider(s) and none succeeded — ${errors.join(' | ')}`;
+      if (lastFailedRecordId) {
+        const lastRec = this.tunnels.find((t) => t.id === lastFailedRecordId);
+        if (lastRec) {
+          lastRec.lastError = summary;
+          this.touch(lastRec);
+        }
+      }
+      throw new Error(summary);
+    }
+
+    return this.startSingleProvider({ ...input, provider: requestedProvider });
+  }
+
+  private async startSingleProvider(
+    input: TunnelStartInput & { provider: Exclude<TunnelProviderId, 'auto'>; timeoutOverrideMs?: number },
+  ): Promise<TunnelRecord> {
+    const { targetPort, provider } = input;
     const timestamp = new Date(this.now()).toISOString();
     const record: TunnelRecord = {
       id: `tun_${randomUUID().slice(0, 8)}`,
       kind: 'quick',
+      provider,
       targetPort,
       targetUrl: `http://127.0.0.1:${targetPort}`,
       state: 'starting',
@@ -179,30 +314,63 @@ export class TunnelManager {
     this.tunnels.push(record);
 
     try {
-      const command = `${this.binary} tunnel --url ${JSON.stringify(record.targetUrl)} --no-autoupdate`;
-      const session = this.spawnFn(command, process.cwd());
+      let command: string;
+      let extractUrl: (rawOutput: string) => string | undefined;
+
+      if (!this.enableProviderRuntime && provider === 'cloudflare') {
+        command = `${this.binary} tunnel --url ${JSON.stringify(record.targetUrl)} --no-autoupdate`;
+        extractUrl = (rawOutput: string) => QUICK_TUNNEL_URL.exec(stripAnsi(rawOutput))?.[0];
+      } else {
+        let resolvedBinary: string | undefined;
+        if (this.enableProviderRuntime && (provider === 'cloudflare' || provider === 'bore')) {
+          resolvedBinary =
+            provider === 'cloudflare' && this.binary !== 'cloudflared'
+              ? this.binary
+              : await ensureProviderBinary(provider, this.binDir);
+        }
+        const spec = buildProviderLaunchSpec({
+          provider,
+          port: targetPort,
+          binDir: this.binDir,
+          bridgeScriptPath: this.bridgeScriptPath,
+          platform: this.platform,
+          ...(resolvedBinary !== undefined ? { binaryPath: resolvedBinary } : {}),
+          ...(input.subdomain !== undefined ? { subdomain: input.subdomain } : {}),
+          ...(input.ngrokAuthtoken !== undefined ? { ngrokAuthtoken: input.ngrokAuthtoken } : {}),
+        });
+        command = spec.commandLine;
+        extractUrl = spec.extractUrl;
+      }
+
+      const session = this.spawnFn!(command, process.cwd());
       record.sessionId = session.sessionId;
       if (session.pid !== undefined) record.pid = session.pid;
       if (this.onExitFn) {
         this.onExitFn(session.sessionId, () => this.handleExit(record.id, session.sessionId));
       }
-      const deadline = this.now() + this.urlTimeoutMs;
+
+      const waitBudget = input.timeoutOverrideMs ?? this.urlTimeoutMs;
+      const deadline = this.now() + waitBudget;
+      let accumulated = '';
       while (this.now() < deadline) {
         this.assertStarting(record);
-        const output = record.sessionId && this.readFn ? this.readFn(record.sessionId) : '';
-        const match = QUICK_TUNNEL_URL.exec(output);
-        if (match) {
-          // The log can contain readiness text from an already-exited
-          // supervisor, even if onExit subscribed too late.
+        const chunk = record.sessionId && this.readFn ? this.readFn(record.sessionId) : '';
+        if (chunk) {
+          accumulated = chunk.length >= accumulated.length && chunk.includes(accumulated.slice(0, 32))
+            ? chunk
+            : (accumulated + '\n' + chunk).slice(-64_000);
+        }
+        const foundUrl = extractUrl(accumulated || chunk);
+        if (foundUrl) {
           this.assertStarting(record);
-          record.publicUrl = match[0];
+          record.publicUrl = foundUrl.replace(/\/+$/, '');
           record.state = 'running';
           this.touch(record);
           return { ...record };
         }
         await new Promise((resolve) => setTimeout(resolve, this.urlPollMs));
       }
-      throw new Error(`Timed out after ${this.urlTimeoutMs}ms waiting for the public tunnel URL.`);
+      throw new Error(`Timed out after ${waitBudget}ms waiting for the ${provider} public tunnel URL.`);
     } catch (error) {
       this.failStartup(record, error instanceof Error ? error.message : String(error));
       throw error;
@@ -211,11 +379,7 @@ export class TunnelManager {
 
   /**
    * Best-effort duplicate guard (proposal 009): refuse when an EXTERNAL
-   * cloudflared already serves this hostname via a `--config <file>` run —
-   * parallel long-lived connections to one named tunnel are a known source
-   * of intermittent origin_bad_gateway (502). Read-only: never signals or
-   * kills anything; a scan failure proceeds (the in-state dupe check still
-   * applies to tunnels this manager started).
+   * cloudflared already serves this hostname via a `--config <file>` run.
    */
   private assertHostnameFree(hostname: string): void {
     if (this.platform === 'win32') return;
@@ -235,7 +399,7 @@ export class TunnelManager {
       try {
         content = readFileSync(configMatch[1], 'utf8');
       } catch {
-        continue; // unreadable config: nothing to match against
+        continue;
       }
       if (hostnamePattern.test(content)) {
         throw new Error(
@@ -249,9 +413,7 @@ export class TunnelManager {
   /**
    * Start a NAMED tunnel: creates a Cloudflare tunnel + DNS record via the API
    * (hostname must sit under the linked zone domain), then runs cloudflared
-   * with the tunnel token. publicUrl is https://<hostname> — stable across
-   * restarts, unlike quick tunnels. Any failure rolls back created CF
-   * resources best-effort.
+   * with the tunnel token.
    */
   async startNamed(input: {
     targetPort: number;
@@ -296,6 +458,7 @@ export class TunnelManager {
     const record: TunnelRecord = {
       id: `tun_${randomUUID().slice(0, 8)}`,
       kind: 'named',
+      provider: 'cloudflare',
       targetPort,
       targetUrl: `http://127.0.0.1:${targetPort}`,
       hostname,
@@ -311,6 +474,10 @@ export class TunnelManager {
     this.provisioning.add(record.id);
     let client: CloudflareClient | undefined;
     try {
+      const cfBin =
+        this.enableProviderRuntime && this.binary === 'cloudflared'
+          ? quoteShellArg(await ensureProviderBinary('cloudflare', this.binDir), this.platform)
+          : this.binary;
       client = this.cloudflare.makeClient(apiToken);
       const secret = randomBytes(32).toString('base64');
       const tunnel = await client.createTunnel(accountId, `ff-${hostname}`, secret);
@@ -322,7 +489,8 @@ export class TunnelManager {
       record.dnsRecordId = dns.id;
       this.assertStarting(record);
 
-      const command = `${this.binary} tunnel --no-autoupdate run --token ${JSON.stringify(tunnel.token)}`;
+      const protocolArg = this.enableProviderRuntime ? '--protocol http2 ' : '';
+      const command = `${cfBin} tunnel ${protocolArg}--no-autoupdate run --token ${JSON.stringify(tunnel.token)}`;
       const session = this.spawnFn(command, process.cwd());
       record.sessionId = session.sessionId;
       if (session.pid !== undefined) record.pid = session.pid;
@@ -379,7 +547,6 @@ export class TunnelManager {
       const cleanup = async (): Promise<void> => {
         try {
           const config = this.cloudflare?.loadConfig();
-          // A relinked account must not be allowed to retarget cleanup.
           if (!config || config.accountId !== this.providerAccounts.get(id) || !this.cloudflare) return;
           await this.deleteKnownProviderResources(record, this.cloudflare.makeClient(config.apiToken), config.accountId);
         } catch {
@@ -405,7 +572,6 @@ export class TunnelManager {
       record.state = 'stopping';
       record.lastError = 'TUNNEL_SUPERVISOR_STOP_UNVERIFIED';
       this.touch(record);
-      // Fence first; a synchronous observed-exit callback can settle this request.
       try { this.stopFn?.(sessionId); } catch { /* retain uncertain identity */ }
       try {
         if (this.hasObservedExitFn?.(sessionId) === true) this.handleExit(id, sessionId);
@@ -467,7 +633,7 @@ export class TunnelManager {
     this.touch(record);
   }
 
-  /** Record the observed supervisor exit; this is NOT descendant/port proof. */
+  /** Record the observed supervisor exit; include buffered diagnostic hint when available. */
   private handleExit(id: string, sessionId: string): void {
     const record = this.tunnels.find((tunnel) => tunnel.id === id);
     if (!record || record.sessionId !== sessionId) return; // stale session
@@ -475,8 +641,16 @@ export class TunnelManager {
       record.state = 'stopped';
       if (record.lastError === 'TUNNEL_SUPERVISOR_STOP_UNVERIFIED') delete record.lastError;
     } else {
+      let detail: string | undefined;
+      try {
+        detail = this.readFn ? summarizeExitOutput(this.readFn(sessionId)) : undefined;
+      } catch {
+        detail = undefined;
+      }
       record.state = 'failed';
-      record.lastError = 'Tunnel process exited unexpectedly.';
+      record.lastError = detail
+        ? `Tunnel process exited unexpectedly: ${detail}`
+        : 'Tunnel process exited unexpectedly.';
     }
     delete record.sessionId;
     delete record.pid;

@@ -10,12 +10,15 @@ import { readFileSync } from 'node:fs';
  * "none".
  */
 export const TUNNEL_CLIENT_PATTERNS: ReadonlyArray<{ name: string; pattern: RegExp }> = [
-  { name: 'cloudflared', pattern: /(^|[/\s])cloudflared(\s|$)/ },
-  { name: 'ngrok', pattern: /(^|[/\s])ngrok(\s|$)/ },
-  { name: 'localtunnel', pattern: /(^|[/\s])(localtunnel|lt)\s+--port/ },
-  { name: 'tailscale-funnel', pattern: /tailscale\s+(funnel|serve)/ },
-  { name: 'bore', pattern: /(^|[/\s])bore\s+local/ },
-  { name: 'frpc', pattern: /(^|[/\s])frpc(\s|$)/ },
+  { name: 'cloudflared', pattern: /(^|[/\s"])cloudflared(?:\.exe)?(["\s]|$)/i },
+  { name: 'ngrok', pattern: /(^|[/\s"])ngrok(?:\.exe)?(["\s]|$)/i },
+  { name: 'localtunnel', pattern: /(?:(^|[/\s])(localtunnel|lt)\s+--port|localtunnel-bridge(?:\.[cm]?[jt]s)?\s+.*--port)/ },
+  { name: 'tailscale-funnel', pattern: /tailscale(?:\.exe)?\s+(funnel|serve)/i },
+  { name: 'bore', pattern: /(^|[/\s"])bore(?:\.exe)?["']?\s+local/i },
+  { name: 'frpc', pattern: /(^|[/\s"])frpc(?:\.exe)?(["\s]|$)/i },
+  { name: 'localhost-run', pattern: /\bssh(?:\.exe)?\b.*-R\s*\S*:(?:127\.0\.0\.1|localhost|\[::1\]):\d+.*localhost\.run/i },
+  { name: 'pinggy', pattern: /\bssh(?:\.exe)?\b.*-R\s*\S*:(?:127\.0\.0\.1|localhost|\[::1\]):\d+.*pinggy\.io/i },
+  { name: 'serveo', pattern: /\bssh(?:\.exe)?\b.*-R\s*\S*:(?:127\.0\.0\.1|localhost|\[::1\]):\d+.*serveo\.net/i },
 ];
 
 export interface TunnelExposure {
@@ -117,7 +120,7 @@ function extractPublishedPorts(
       return { ports: [], unknown: true };
     }
     case 'bore': {
-      const port = /\bbore\s+local\s+(\d+)/.exec(line);
+      const port = /\bbore(?:\.exe)?["']?\s+local\s+(\d+)/i.exec(line);
       if (port) {
         addPort(port[1]);
         return { ports: [...ports], unknown: false };
@@ -125,12 +128,27 @@ function extractPublishedPorts(
       return { ports: [], unknown: true };
     }
     case 'tailscale-funnel': {
+      const directPort = /\btailscale(?:\.exe)?\s+(?:funnel|serve)\s+(\d+)\b/i.exec(line);
+      if (directPort) {
+        addPort(directPort[1]);
+        return { ports: [...ports], unknown: false };
+      }
       for (const token of line.split(/\s+/)) {
         const port = token.startsWith('http') ? loopbackUrlPort(token) : null;
         if (port !== null) {
           addPort(port);
           return { ports: [...ports], unknown: false };
         }
+      }
+      return { ports: [], unknown: true };
+    }
+    case 'localhost-run':
+    case 'pinggy':
+    case 'serveo': {
+      const sshPort = /-R\s*\S*:(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)/i.exec(line);
+      if (sshPort) {
+        addPort(sshPort[1]);
+        return { ports: [...ports], unknown: false };
       }
       return { ports: [], unknown: true };
     }

@@ -109,13 +109,16 @@ node scripts/check-roadmap-coverage.mjs
 3. **Tạo cấu hình kết nối Đa AI Agent chỉ với 1 cú nhấp chuột**:
    - Vào mục **Settings & MCP -> Quick MCP Client Config**.
    - Chọn loại Client (**Web AI / ChatGPT**, **Claude Desktop**, **Cursor IDE**, **Codex CLI**, **Parallel SDK** cho dàn AI chạy đồng thời qua `Promise.all`, hoặc **cURL Smoke**), chọn chế độ xác thực (**Bearer Token**, **API Key**, **OAuth 2.1**) và nhóm công cụ (**unrestricted**, **full**, **vibe**, **vibe-lite**, **godot**, **readonly**, **adaptive**) -> bấm **Copy config**.
-4. **Mở kết nối ra Internet cho Web AI Agent (ChatGPT / Claude Web)**:
-   - **Cách A — Qua tab Tunnels trên Dashboard**: Vào mục **Tunnels**, khởi tạo Quick Tunnel (`trycloudflare.com`), liên kết tài khoản Cloudflare để tạo tên miền phụ cố định (`mcp.tenmiencuaban.com`), hoặc liên kết **OpenAI Secure MCP Tunnel**.
-   - **Cách B — Qua Docker Compose Cloudflare Profile**: Điền `CLOUDFLARE_TUNNEL_TOKEN` vào `.env` và chạy:
-     ```bash
-     docker compose --profile cloudflare up -d
-     ```
-   - **Cách C — Bật OAuth 2.1 Resource Server**: Đặt `FOLDERFORGE_AUTH_MODE=oauth`, `FOLDERFORGE_OAUTH_ISSUER`, `FOLDERFORGE_OAUTH_RESOURCE` trong `.env` (hỗ trợ cả chế độ đơn dự án lẫn Multi-Project Gateway qua `/.well-known/oauth-protected-resource`).
+4. **Mở kết nối ra Internet miễn phí cho Web AI Agent (ChatGPT / Claude Web) — Free Tunnel Hub**:
+   - **Cách A — Free Tunnel Hub 1 chạm (Không cần tài khoản, không cần cài đặt thủ công)**:
+     - Ngay trên thẻ Fleet đang chạy (bấm nút **Public Tunnel**) hoặc vào tab **Tunnels**, chọn một trong **9 chế độ Tunnel miễn phí**:
+       - **Smart Auto (Khuyên dùng)**: Tự động thử lần lượt **Cloudflare Quick Tunnel** -> **localhost.run** -> **Pinggy.io** -> **Serveo.net** -> **Localtunnel** để đảm bảo luôn lấy được link HTTPS công khai kể cả khi nhà mạng chặn một dịch vụ.
+       - **Cloudflare Quick Tunnel (`*.trycloudflare.com`)**: Nếu máy Windows/macOS/Linux chưa có `cloudflared`, FolderForge **tự động tải bản chính thức vào bộ nhớ đệm riêng** ngay lần bấm đầu tiên và chạy qua HTTP/2 vượt tường lửa UDP.
+       - **localhost.run (`*.lhr.life`)**, **Pinggy.io (`*.pinggy.link` qua cổng HTTPS 443)**, **Serveo.net (`*.serveo.net`)**: Dùng trực tiếp OpenSSH (`ssh`) có sẵn trên Windows 10/11, macOS và Linux (tự sinh khóa phiên nội bộ, không hỏi mật khẩu).
+       - **Localtunnel (`*.loca.lt`)**: Cầu nối thuần Node.js tích hợp sẵn bên trong FolderForge (chạy được ngay cả khi máy không có `ssh` hay `cloudflared`).
+       - **Bore.pub** (tự tải binary Rust mã nguồn mở), **Tailscale Funnel (`*.ts.net`)** và **ngrok Free (`*.ngrok-free.app`)**.
+   - **Cách B — Tên miền riêng cố định (Cloudflare Named Tunnel + DNS / OpenAI Secure Tunnel)**: Liên kết tài khoản Cloudflare để tạo tên miền phụ cố định (`mcp.tenmiencuaban.com`), hoặc liên kết **OpenAI Secure MCP Tunnel** ngay trên trang **Tunnels**.
+   - **Cách C — Qua Docker Compose Cloudflare Profile / OAuth 2.1**: Điền `CLOUDFLARE_TUNNEL_TOKEN` vào `.env` và chạy `docker compose --profile cloudflare up -d`, hoặc bật `FOLDERFORGE_AUTH_MODE=oauth` cho OAuth 2.1 Resource Server.
 
 ---
 

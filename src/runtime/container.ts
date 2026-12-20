@@ -148,9 +148,10 @@ export class Container {
     this.tunnels = new TunnelManager({
       spawn: (command, cwd) => this.processes.start(command, cwd, config.terminal.shell),
       stopSession: (sessionId) => this.processes.stop(sessionId),
-      readSession: (sessionId) => this.processes.read(sessionId).output,
+      readSession: (sessionId) => this.processes.peek(sessionId, 64_000).output,
       onExit: (sessionId, listener) => this.processes.onExit(sessionId, listener),
       hasObservedExit: (sessionId) => this.processes.hasObservedExit(sessionId),
+      enableProviderRuntime: true,
       cloudflare: {
         loadConfig: () => loadCloudflareConfig(config.workspace.defaultProject),
         makeClient: (apiToken) => makeCloudflareClient(apiToken),
