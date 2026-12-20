@@ -68,11 +68,14 @@ export class MissionControlState {
   constructor(
     projectRoot: string,
     private readonly policy: PolicyEngine,
+    options: { ignorePersistedPolicyMode?: boolean } = {},
   ) {
     this.path = resolve(projectRoot, '.folderforge', 'mission-control.json');
     this.load();
     if (this.state?.writeFreeze) this.policy.setMode('readonly');
-    else if (this.state?.selectedPolicyMode) this.policy.setMode(this.state.selectedPolicyMode);
+    else if (!options.ignorePersistedPolicyMode && this.state?.selectedPolicyMode) {
+      this.policy.setMode(this.state.selectedPolicyMode);
+    }
   }
 
   describe(): MissionControlStateView {

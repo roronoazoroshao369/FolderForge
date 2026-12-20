@@ -34,18 +34,36 @@ const PRIVATE_DIR = 0o700;
 const PRIVATE_FILE = 0o600;
 const REQUEST_RE = /^req_[a-zA-Z0-9_-]{3,72}$/;
 const SCOPE_RE = /^[a-f0-9]{64}$/;
+const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+const O_DIRECTORY = constants.O_DIRECTORY ?? 0;
+
+function hasUnsafePosixMode(mode: number): boolean {
+  // Windows libuv synthesizes 0o666/0o777 on NTFS; per-user AppData ACLs govern access there.
+  return process.platform !== 'win32' && (mode & 0o077) !== 0;
+}
 
 function assertPrivateDir(path: string, uid: number): void {
   const st = lstatSync(path);
-  if (!st.isDirectory() || st.isSymbolicLink() || st.uid !== uid || (st.mode & 0o077) !== 0) {
+  if (!st.isDirectory() || st.isSymbolicLink() || st.uid !== uid || hasUnsafePosixMode(st.mode)) {
     throw new Error('INVALID_OPERATOR_DIRECTORY');
   }
 }
 
 function openPrivateFile(path: string, uid: number): number {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  const st = fstatSync(fd);
-  if (!st.isFile() || st.uid !== uid || st.nlink !== 1 || (st.mode & 0o077) !== 0) {
+  let lst;
+  try {
+    lst = lstatSync(path, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw error;
+    throw new Error('INVALID_OPERATOR_FILE');
+  }
+  if (!lst.isFile() || lst.isSymbolicLink()) {
+    throw new Error('INVALID_OPERATOR_FILE');
+  }
+  const fd = openSync(path, constants.O_RDONLY | O_NOFOLLOW);
+  const st = fstatSync(fd, { bigint: true });
+  const inodeMismatch = lst.ino > 0n && st.ino > 0n && (lst.ino !== st.ino || lst.dev !== st.dev);
+  if (!st.isFile() || Number(st.uid) !== uid || st.nlink !== 1n || hasUnsafePosixMode(Number(st.mode)) || inodeMismatch) {
     closeSync(fd);
     throw new Error('INVALID_OPERATOR_FILE');
   }
@@ -62,10 +80,10 @@ function readPrivateJson<T>(path: string, uid: number): T {
 }
 
 function syncDirectory(path: string): void {
-  // Trusted Host is unsupported on Windows, whose Node runtime cannot fsync
-  // a directory. Do not suppress directory sync errors on Linux or macOS.
+  // Windows Node runtime cannot open/fsync a directory handle (EPERM/EISDIR).
+  // Do not suppress directory sync errors on Linux or macOS.
   if (process.platform === 'win32') return;
-  const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  const fd = openSync(path, constants.O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
   try { fsyncSync(fd); } finally { closeSync(fd); }
 }
 
@@ -77,15 +95,33 @@ function entryExists(path: string): boolean {
   }
 }
 
+function renameWithWindowsRetry(source: string, destination: string): void {
+  if (process.platform !== 'win32') {
+    renameSync(source, destination);
+    return;
+  }
+  const waitBuf = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      renameSync(source, destination);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 4 || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) throw error;
+      Atomics.wait(waitBuf, 0, 0, 15 * (attempt + 1));
+    }
+  }
+}
+
 function putPrivateFile(path: string, text: string, uid: number, exclusive: boolean, stagingRoot: string): void {
   // Staging in the private operator root keeps incomplete temporary records
   // outside pending/grants/revocations inventory scans after a process crash.
   const dest = join(stagingRoot, `.${basename(path)}.${randomUUID()}.tmp`);
-  const fd = openSync(dest, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, PRIVATE_FILE);
+  const fd = openSync(dest, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW, PRIVATE_FILE);
   try {
     try {
       const st = fstatSync(fd);
-      if (st.uid !== uid || !st.isFile() || st.nlink !== 1 || (st.mode & 0o077) !== 0) {
+      if (st.uid !== uid || !st.isFile() || st.nlink !== 1 || hasUnsafePosixMode(st.mode)) {
         throw new Error('INVALID_OPERATOR_FILE');
       }
       writeFileSync(fd, text);
@@ -94,10 +130,24 @@ function putPrivateFile(path: string, text: string, uid: number, exclusive: bool
     if (exclusive) {
       // Atomic no-overwrite publication retains replay protection. If a crash
       // leaves both names linked, the nlink=1 read guard denies authority.
-      linkSync(dest, path);
-      unlinkSync(dest);
+      try {
+        linkSync(dest, path);
+        unlinkSync(dest);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (process.platform === 'win32' && (code === 'ENOSYS' || code === 'EPERM')) {
+          const exclFd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW, PRIVATE_FILE);
+          try {
+            writeFileSync(exclFd, text);
+            fsyncSync(exclFd);
+          } finally { closeSync(exclFd); }
+          unlinkSync(dest);
+        } else {
+          throw error;
+        }
+      }
     } else {
-      renameSync(dest, path);
+      renameWithWindowsRetry(dest, path);
     }
     syncDirectory(stagingRoot);
     if (dirname(path) !== stagingRoot) syncDirectory(dirname(path));
@@ -305,18 +355,29 @@ export class TrustedHostStore {
     const lock = `${path}.lock`;
     let fd: number;
     try {
-      fd = openSync(lock, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, PRIVATE_FILE);
+      fd = openSync(lock, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW, PRIVATE_FILE);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('CONSENT_REVOCATION_BUSY');
       throw error;
     }
+    let closed = false;
+    const closeLockFd = (): void => {
+      if (!closed) {
+        closed = true;
+        closeSync(fd);
+      }
+    };
     try {
-      const ownedLock = fstatSync(fd);
-      if (!ownedLock.isFile() || ownedLock.uid !== this.uid || ownedLock.nlink !== 1 ||
-          (ownedLock.mode & 0o077) !== 0) throw new Error('INVALID_OPERATOR_FILE');
+      const ownedLock = fstatSync(fd, { bigint: true });
+      if (!ownedLock.isFile() || Number(ownedLock.uid) !== this.uid || ownedLock.nlink !== 1n ||
+          hasUnsafePosixMode(Number(ownedLock.mode))) throw new Error('INVALID_OPERATOR_FILE');
       const unlock = () => {
-        const currentLock = lstatSync(lock);
-        if (currentLock.dev !== ownedLock.dev || currentLock.ino !== ownedLock.ino) throw new Error('CONSENT_REVOCATION_BUSY');
+        const currentLock = lstatSync(lock, { bigint: true });
+        const inodeChanged = ownedLock.ino > 0n && currentLock.ino > 0n &&
+          (currentLock.dev !== ownedLock.dev || currentLock.ino !== ownedLock.ino);
+        if (inodeChanged) throw new Error('CONSENT_REVOCATION_BUSY');
+        // Close descriptor before unlink so Windows never sees DELETE_PENDING/EPERM.
+        closeLockFd();
         unlinkSync(lock);
         syncDirectory(dirname(path));
       };
@@ -337,7 +398,7 @@ export class TrustedHostStore {
     } finally {
       // Failed/interrupted revocations retain the lock, denying authority until
       // an owner repairs the ambiguous state. Never steal a lock on timeout.
-      closeSync(fd);
+      closeLockFd();
     }
   }
 }

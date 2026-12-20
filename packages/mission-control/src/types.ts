@@ -177,6 +177,7 @@ export interface BrowseResult {
   canGoUp: boolean;
   home: string;
   root: string;
+  allowedRoots?: string[];
   directories: Array<{ name: string; path: string }>;
   total: number;
   offset: number;

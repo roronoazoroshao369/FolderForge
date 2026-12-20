@@ -46,22 +46,57 @@ function sha(input: string): string {
  * claimed: Trusted Host operator grants are explicitly unsupported on Windows.
  * Never suppress a directory durability error on qualified macOS/Linux.
  */
+const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+
 export function supportsDirectoryFsync(platform: string): boolean {
   return platform !== 'win32';
 }
 
+function hasUnsafePosixMode(mode: number): boolean {
+  return process.platform !== 'win32' && (mode & 0o077) !== 0;
+}
+
 function syncDir(directory: string): void {
   if (!supportsDirectoryFsync(process.platform)) return;
-  const fd = openSync(directory, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const fd = openSync(directory, constants.O_RDONLY | O_NOFOLLOW);
   try { fsyncSync(fd); } finally { closeSync(fd); }
 }
 
+function renameWithWindowsRetry(source: string, destination: string): void {
+  if (process.platform !== 'win32') {
+    renameSync(source, destination);
+    return;
+  }
+  const waitBuf = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      renameSync(source, destination);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 4 || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) throw error;
+      Atomics.wait(waitBuf, 0, 0, 15 * (attempt + 1));
+    }
+  }
+}
+
 function safeRead(path: string): string {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  let lst;
   try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o077) !== 0 ||
-        (typeof process.getuid === 'function' && stat.uid !== process.getuid())) {
+    lst = lstatSync(path, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw error;
+    throw new Error('UNTRUSTED_FLEET_PROFILE_FILE');
+  }
+  if (!lst.isFile() || lst.isSymbolicLink()) {
+    throw new Error('UNTRUSTED_FLEET_PROFILE_FILE');
+  }
+  const fd = openSync(path, constants.O_RDONLY | O_NOFOLLOW);
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    const inodeMismatch = lst.ino > 0n && stat.ino > 0n && (lst.ino !== stat.ino || lst.dev !== stat.dev);
+    if (!stat.isFile() || stat.nlink !== 1n || hasUnsafePosixMode(Number(stat.mode)) || inodeMismatch ||
+        (typeof process.getuid === 'function' && Number(stat.uid) !== process.getuid())) {
       throw new Error('UNTRUSTED_FLEET_PROFILE_FILE');
     }
     return readFileSync(fd, 'utf8');
@@ -73,13 +108,13 @@ function durableWrite(path: string, content: string): void {
   // Existing symlinks must not be followed or considered a valid file.
   if (existsSync(path)) safeRead(path);
   const temp = `${path}.${randomUUID()}.tmp`;
-  const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW, 0o600);
   try {
     writeSync(fd, content);
     fsyncSync(fd);
   } finally { closeSync(fd); }
   syncDir(dir);
-  renameSync(temp, path);
+  renameWithWindowsRetry(temp, path);
   syncDir(dir);
 }
 
@@ -163,13 +198,13 @@ export class FleetProfileTransaction {
     const guard = `${this.lockFile}.reclaim`;
     let recoveryFd: number;
     try {
-      recoveryFd = openSync(guard, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      recoveryFd = openSync(guard, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW, 0o600);
     } catch { throw new Error('FLEET_PROFILE_BUSY'); }
     try {
       let before;
-      try { before = lstatSync(this.lockFile); } catch { return; }
-      if (!before.isFile() || before.nlink !== 1 || (before.mode & 0o077) !== 0 ||
-          (typeof process.getuid === 'function' && before.uid !== process.getuid())) {
+      try { before = lstatSync(this.lockFile, { bigint: true }); } catch { return; }
+      if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || hasUnsafePosixMode(Number(before.mode)) ||
+          (typeof process.getuid === 'function' && Number(before.uid) !== process.getuid())) {
         throw new Error('LOCK_RECOVERY_REQUIRED');
       }
       const pid = Number(safeRead(this.lockFile).trim());
@@ -179,10 +214,11 @@ export class FleetProfileTransaction {
         dead = (error as NodeJS.ErrnoException).code === 'ESRCH';
       }
       if (!dead) throw new Error('FLEET_PROFILE_BUSY');
-      const after = lstatSync(this.lockFile);
-      if (before.ino !== after.ino || before.dev !== after.dev) throw new Error('LOCK_RECOVERY_REQUIRED');
+      const after = lstatSync(this.lockFile, { bigint: true });
+      const inodeChanged = before.ino > 0n && after.ino > 0n && (before.ino !== after.ino || before.dev !== after.dev);
+      if (inodeChanged) throw new Error('LOCK_RECOVERY_REQUIRED');
       const stale = `${this.lockFile}.abandoned.${randomUUID()}`;
-      renameSync(this.lockFile, stale);
+      renameWithWindowsRetry(this.lockFile, stale);
       syncDir(this.folder);
       unlinkSync(stale);
       syncDir(this.folder);
@@ -196,7 +232,7 @@ export class FleetProfileTransaction {
   private withLock<T>(fn: () => T, allowReclaim = true): T {
     mkdirSync(this.folder, { recursive: true, mode: 0o700 });
     let fd: number;
-    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
+    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW;
     try {
       fd = openSync(this.lockFile, flags, 0o600);
     } catch (error) {

@@ -9,9 +9,7 @@ import { ProcessManager } from '../managers/process-manager.js';
 import { FleetManager } from '../provisioner/fleet-manager.js';
 import { WorkspaceContextResolver } from '../workspace/workspace-context.js';
 import { resolve } from 'node:path';
-import { operatorStateOutsideProjects } from '../operator/trusted-host-scope.js';
-import { defaultHostConsentRoot } from '../operator/trusted-host-cli.js';
-import { detectConsentPlatform } from '../operator/trusted-host-platform.js';
+import { resolveRuntimeConsentHost } from '../operator/trusted-host-cli.js';
 import { TrustedHostStore } from '../operator/trusted-host-store.js';
 import { TrustedHostConsentService } from '../operator/trusted-host-consent.js';
 import { TunnelManager } from '../tunnels/tunnel-manager.js';
@@ -86,6 +84,7 @@ export class Container {
     this.missionControl = new MissionControlState(
       config.workspace.defaultProject,
       this.policy,
+      { ignorePersistedPolicyMode: runtimeOptions.managedFleetChild === true },
     );
     this.verifications = new VerificationManager(config.workspace.defaultProject);
     this.workspace = new WorkspaceManager(config.workspace.allowedDirectories);
@@ -217,28 +216,21 @@ export class Container {
     }
   }
 
-  /** Lazy macOS/Linux on-host consent; agent workspaces cannot access grant state. */
+  /** Lazy cross-platform on-host consent; agent workspaces cannot access grant state. */
   trustedHostConsentService(): TrustedHostConsentService | null {
     if (this.runtimeOptions.managedFleetChild) return null;
     if (this.hostConsentService !== undefined) return this.hostConsentService;
-    if (detectConsentPlatform(process.platform) === 'unsupported' || typeof process.getuid !== 'function') {
-      this.hostConsentService = null;
-      return null;
-    }
     try {
-      // Host path validation must also fail closed without a dashboard 500.
-      const operatorRoot = resolve(defaultHostConsentRoot());
       const projectRoots = [
         this.config.workspace.defaultProject,
         ...this.config.workspace.allowedDirectories,
       ];
-      // Canonicalize both sides: symlinked project aliases must not expose
-      // host-only operator state even when their lexical paths are disjoint.
-      if (!operatorStateOutsideProjects(operatorRoot, projectRoots)) {
+      const host = resolveRuntimeConsentHost(projectRoots);
+      if (!host) {
         this.hostConsentService = null;
         return null;
       }
-      const uid = process.getuid();
+      const { operatorRoot, uid } = host;
       const store = new TrustedHostStore({ operatorRoot, currentUid: uid, now: Date.now });
       this.hostConsentService = new TrustedHostConsentService({
         fleet: this.fleet,

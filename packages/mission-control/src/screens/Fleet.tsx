@@ -795,10 +795,10 @@ export function FleetScreen() {
               const canRecover = fleetRuntimeRecoveryTarget(instance, signedDashboardOwner, !fleet.loading && fleet.error === null);
               return (
                 <div key={instance.id} className="grid gap-3 rounded-[14px] border border-border bg-gradient-to-b from-panel-2 to-panel p-4">
-                  <div className="flex min-w-0 items-start justify-between gap-3">
+                  <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <Code>{instance.id}</Code>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Code className="shrink-0 whitespace-nowrap break-normal">{instance.id}</Code>
                         <StatePill value={instance.state} />
                         {openAi.stopping ? <StatePill value="stopping" /> : openAi.canStop ? <StatePill value="openai-tunnel" /> : null}
                         {instance.state === 'running' && instance.leaseId ? (

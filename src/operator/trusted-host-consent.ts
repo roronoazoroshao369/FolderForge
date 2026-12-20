@@ -1,5 +1,5 @@
 import { randomBytes, createHash } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { canonicalExistingPath } from '../core/path-identity.js';
 import type { FleetInstance, FleetManager } from '../provisioner/fleet-manager.js';
 import { FLEET_POLICY_MODES, FLEET_TOOLS_PRESETS } from '../provisioner/fleet-manager.js';
 import { TrustedHostStore } from './trusted-host-store.js';
@@ -69,7 +69,7 @@ export class TrustedHostConsentService {
     if (!record) throw new Error('FLEET_AUTHORITY_UNAVAILABLE');
     if (record.authMode === 'none' && !tokenUpgrade) throw new Error('TRUSTED_HOST_AUTH_REQUIRED');
     if (tokenUpgrade && record.authMode !== 'none') throw new Error('INVALID_TOKEN_UPGRADE');
-    const workspaceRealpath = realpathSync(record.projectPath);
+    const workspaceRealpath = canonicalExistingPath(record.projectPath);
     const identity: ConsentIdentity = {
       installationId: this.deps.installationId,
       serviceUid: this.deps.serviceUid,

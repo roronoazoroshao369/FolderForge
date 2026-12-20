@@ -75,10 +75,17 @@ export async function api<T = unknown>(
     data = { message: text };
   }
   if (!response.ok) {
-    const err = data as { message?: string; error?: string };
-    const error = new Error(err.message || err.error || `${path} → HTTP ${response.status}`);
-    // Keep existing operator-facing copy while letting callers handle an
-    // explicitly allowlisted refusal code without parsing that copy.
+    const err = data as { message?: unknown; error?: unknown };
+    const nestedErrorMsg =
+      err.error && typeof err.error === 'object' && 'message' in err.error && typeof (err.error as { message?: unknown }).message === 'string'
+        ? (err.error as { message: string }).message
+        : undefined;
+    const messageText =
+      (typeof err.message === 'string' && err.message) ||
+      nestedErrorMsg ||
+      (typeof err.error === 'string' && err.error) ||
+      `${path} → HTTP ${response.status}`;
+    const error = new Error(messageText);
     if (typeof err.error === 'string') Object.assign(error, { code: err.error });
     throw error;
   }

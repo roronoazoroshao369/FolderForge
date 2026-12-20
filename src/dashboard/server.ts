@@ -1455,6 +1455,7 @@ async function handle(
       canGoUp: canonicalBrowseTarget(container, roots, dirname(target)) !== undefined,
       home: homedir(),
       root: roots.find((r) => isWithinDir(r, target)) ?? roots[0],
+      allowedRoots: roots,
       directories: folderPage,
       ...page,
     });

@@ -53,6 +53,7 @@ export interface WorkspaceRootHandle {
 // O_PATH|O_NOFOLLOW obtains an identity without opening a device/FIFO for I/O.
 const LINUX_O_PATH = 0o10000000;
 const PROC_SUPER_MAGIC = 0x9fa0;
+const OVERLAYFS_SUPER_MAGIC = 0x794c7630;
 // Match the existing file_read per-response payload bound, not a usage quota.
 const TEXT_LIMIT = 2_000_000;
 const PROC_FDS = '/proc/self/fd';
@@ -116,7 +117,7 @@ function verifyAttachment(root: string, expected: string): void {
   try {
     if (isAbsolute(root) && realpathSync.native(root) === root) {
       const stat = lstatSync(root, { bigint: true });
-      if (stat.isDirectory() && stat.ino > 0n && stat.dev >= 0n && stat.birthtimeNs > 0n &&
+      if (stat.isDirectory() && stat.ino > 0n && stat.dev >= 0n && stat.birthtimeNs >= 0n &&
           fingerprint(stat) === expected) return;
     }
   } catch {
@@ -148,6 +149,28 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
   }
 
   let activeFd: number | undefined = rootFd;
+  // On Linux overlayfs (Docker / DevContainers / Codespaces), directories report
+  // the overlay superblock st_dev while regular files report the backing layer's
+  // st_dev. Verify overlayfs membership via statfs(/proc/self/fd/<fd>).
+  const rootIsOverlayFs = (() => {
+    try {
+      return statfsSync(`${PROC_FDS}/${rootFd}`).type === OVERLAYFS_SUPER_MAGIC;
+    } catch {
+      return false;
+    }
+  })();
+
+  function sameMountAsRoot(entryStat: BigIntStats, rootStat: BigIntStats, fdOrPath?: number | string): boolean {
+    if (entryStat.dev === rootStat.dev) return true;
+    if (!rootIsOverlayFs || entryStat.dev < 0n) return false;
+    if (fdOrPath === undefined) return true;
+    try {
+      const target = typeof fdOrPath === 'number' ? `${PROC_FDS}/${fdOrPath}` : fdOrPath;
+      return statfsSync(target).type === OVERLAYFS_SUPER_MAGIC;
+    } catch {
+      return false;
+    }
+  }
   // Keep the last successful nested chain attached to this handle until
   // caller revalidation after its async broker await, a new read, or close.
   const directories: { fd: number; name: string; stat: BigIntStats }[] = [];
@@ -265,14 +288,14 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
     try {
       const leafStat = fstatSync(leafFd, { bigint: true });
       // O_PATH never opens a nonregular entry for I/O; reject *before* reopening.
-      assertSingleLinkRegularLeaf(leafStat, rootStat);
+      assertSingleLinkRegularLeaf(leafStat, rootStat, leafFd);
       if (leafStat.size > BigInt(TEXT_LIMIT)) throw new Error('WORKSPACE_ROOT_FILE_TOO_LARGE');
       // The only followed link is an identity-verified procfs descriptor link,
       // never an untrusted workspace path. A later leaf rename cannot retarget it.
       const dataFd = openSync(verifiedProcFd(leafFd, leafStat), constants.O_RDONLY | constants.O_NONBLOCK);
       try {
         const dataStat = fstatSync(dataFd, { bigint: true });
-        assertSingleLinkRegularLeaf(dataStat, rootStat);
+        assertSingleLinkRegularLeaf(dataStat, rootStat, dataFd);
         if (fingerprint(dataStat) !== fingerprint(leafStat)) {
           throw new Error('WORKSPACE_ROOT_UNSAFE_LEAF');
         }
@@ -288,7 +311,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
           chunks.push(chunk.subarray(0, count));
         }
         const finalStat = fstatSync(dataFd, { bigint: true });
-        assertSingleLinkRegularLeaf(finalStat, rootStat);
+        assertSingleLinkRegularLeaf(finalStat, rootStat, dataFd);
         if (finalStat.size !== dataStat.size || finalStat.mtimeNs !== dataStat.mtimeNs || finalStat.ctimeNs !== dataStat.ctimeNs) {
           throw new Error('WORKSPACE_ROOT_READ_CONTEXT_CHANGED');
         }
@@ -393,7 +416,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
         try {
           markStarted();
           const stat = fstatSync(fd, { bigint: true });
-          assertSingleLinkRegularLeaf(stat, rootStat);
+          assertSingleLinkRegularLeaf(stat, rootStat, fd);
           editLeaf = { fd, name, stat };
         } catch (error) {
           closeSync(fd);
@@ -424,7 +447,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
     let stat: BigIntStats;
     try {
       stat = fstatSync(fd, { bigint: true });
-      assertSingleLinkRegularLeaf(stat, rootStat);
+      assertSingleLinkRegularLeaf(stat, rootStat, fd);
     } catch (error) {
       closeSync(fd);
       throw error;
@@ -488,8 +511,10 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
     if (editLeaf || pendingCreate || copyPrepared) throw new Error('WORKSPACE_ROOT_EDIT_ALREADY_PREPARED');
   }
 
-  function assertSingleLinkRegularLeaf(stat: BigIntStats, rootStat: BigIntStats): void {
-    if (!stat.isFile() || stat.dev !== rootStat.dev || stat.nlink !== 1n) throw new Error('WORKSPACE_ROOT_UNSAFE_LEAF');
+  function assertSingleLinkRegularLeaf(stat: BigIntStats, rootStat: BigIntStats, fdOrPath?: number | string): void {
+    if (!stat.isFile() || !sameMountAsRoot(stat, rootStat, fdOrPath) || stat.nlink !== 1n) {
+      throw new Error('WORKSPACE_ROOT_UNSAFE_LEAF');
+    }
   }
 
   // Open only lexical existing directory components. A pathname mkdir followed
@@ -515,7 +540,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
     try {
       if (!overwrite) throw new Error('WORKSPACE_ROOT_COPY_DESTINATION_EXISTS: Destination exists. Pass overwrite=true to replace.');
       stat = fstatSync(fd, { bigint: true });
-      assertSingleLinkRegularLeaf(stat, rootStat);
+      assertSingleLinkRegularLeaf(stat, rootStat, fd);
     } catch (error) {
       closeSync(fd);
       throw error;
@@ -574,7 +599,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
         sourceState.withReader((readChunk, verifySource) => {
           verifySource();
           const { stat: rootStat, parentProcPath } = verifyCurrent();
-          if (sourceState.stat.dev !== rootStat.dev) throw new Error('WORKSPACE_ROOT_UNSAFE_LEAF');
+          if (!sameMountAsRoot(sourceState.stat, rootStat)) throw new Error('WORKSPACE_ROOT_UNSAFE_LEAF');
           const dataFd = destinationStat
             ? openSync(verifiedProcFd(editLeaf!.fd, destinationStat), constants.O_WRONLY | constants.O_NONBLOCK)
             : openSync(`${parentProcPath}/${name}`, constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_WRONLY | constants.O_NONBLOCK,
@@ -597,7 +622,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
               verifySource();
               verifyCurrent();
               const narrowed = fstatSync(dataFd, { bigint: true });
-              assertSingleLinkRegularLeaf(narrowed, rootStat);
+              assertSingleLinkRegularLeaf(narrowed, rootStat, dataFd);
               if (fingerprint(narrowed) !== fingerprint(destinationStat) || narrowed.size !== destinationStat.size ||
                   narrowed.mtimeNs !== destinationStat.mtimeNs || (narrowed.mode & 0o7777n) !== transferMode) {
                 throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
@@ -610,7 +635,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
               markStarted();
               pendingCreate = undefined;
               const stat = fstatSync(dataFd, { bigint: true });
-              assertSingleLinkRegularLeaf(stat, rootStat);
+              assertSingleLinkRegularLeaf(stat, rootStat, dataFd);
               editLeaf = { fd: dataFd, name, stat };
               retainDataFd = true;
               verifyCurrent();
@@ -641,7 +666,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
             if (finalStat.size !== sourceState.stat.size || (finalStat.mode & 0o7777n) !== (sourceState.stat.mode & 0o777n)) {
               throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
             }
-            assertSingleLinkRegularLeaf(finalStat, rootStat);
+            assertSingleLinkRegularLeaf(finalStat, rootStat, dataFd);
             copyLeafExpected = finalStat;
             verifySource();
             verifyCurrent();
@@ -867,7 +892,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
         ));
         markStarted();
         const initialDestination = fstatSync(destinationFd, { bigint: true });
-        assertSingleLinkRegularLeaf(initialDestination, rootStat);
+        assertSingleLinkRegularLeaf(initialDestination, rootStat, destinationFd);
         const destinationIdentity = fingerprint(initialDestination);
 
         const verifySource = (): void => {
@@ -883,7 +908,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
           if (!held.isFile() || !attached.isFile() ||
               fingerprint(held) !== destinationIdentity ||
               fingerprint(attached) !== destinationIdentity ||
-              held.dev !== rootStat.dev || attached.dev !== rootStat.dev ||
+              !sameMountAsRoot(held, rootStat, destinationFd!) || !sameMountAsRoot(attached, rootStat, destinationPathname) ||
               held.nlink !== 1n || attached.nlink !== 1n) {
             throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
           }
@@ -911,7 +936,7 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
         fchmodSync(destinationFd, Number(expected.mode & 0o777n));
         const finalStat = fstatSync(destinationFd, { bigint: true });
         if (!finalStat.isFile() || fingerprint(finalStat) !== destinationIdentity ||
-            finalStat.dev !== rootStat.dev || finalStat.nlink !== 1n ||
+            !sameMountAsRoot(finalStat, rootStat, destinationFd) || finalStat.nlink !== 1n ||
             finalStat.size !== expected.size ||
             (finalStat.mode & 0o777n) !== (expected.mode & 0o777n)) {
           throw new Error('WORKSPACE_ROOT_COPY_CONTEXT_CHANGED');
@@ -1116,7 +1141,12 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
           sourceEntries.set(childSourcePath, names);
           scanStack.push({ directory: child, path: childSourcePath, names, index: 0, closeOnPop: true });
         } else if (entry.stat.isFile()) {
-          assertSingleLinkRegularLeaf(entry.stat, rootStat);
+          try {
+            assertSingleLinkRegularLeaf(entry.stat, rootStat, entry.fd);
+          } catch (error) {
+            closeOwned(entry.fd);
+            throw error;
+          }
           sourceManifest.set(childSourcePath, entry.stat);
           closeOwned(entry.fd);
         } else {

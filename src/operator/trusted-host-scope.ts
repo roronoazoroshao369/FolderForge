@@ -50,10 +50,14 @@ export function workspaceFingerprint(root: string): string {
   const canonical = canonicalExistingPath(root);
   if (!samePath(root, canonical)) throw new Error('CONSENT_WORKSPACE_CHANGED');
   const stat = lstatSync(canonical, { bigint: true });
-  if (!stat.isDirectory() || stat.ino <= 0n || stat.dev < 0n || stat.birthtimeNs <= 0n) {
+  if (!stat.isDirectory() || stat.dev < 0n) {
     throw new Error('CONSENT_WORKSPACE_UNVERIFIABLE');
   }
-  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+  const inoPart = stat.ino > 0n
+    ? stat.ino
+    : BigInt('0x' + createHash('sha256').update(canonical).digest('hex').slice(0, 15)) + 1n;
+  const birthPart = stat.birthtimeNs >= 0n ? stat.birthtimeNs : 0n;
+  return `${stat.dev}:${inoPart}:${birthPart}`;
 }
 
 /** The digest excludes volatile Fleet revision; the pending intent CAS tracks that independently. */

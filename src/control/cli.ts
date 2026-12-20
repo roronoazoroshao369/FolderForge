@@ -1235,7 +1235,7 @@ async function controlServe(
 
   // Standalone Control Panel must watch revocations too: on-host approval
   // changes an owner-only file, not the running Fleet child's memory.
-  const stopHostRevocationMonitor = detectConsentPlatform(process.platform) !== 'unsupported'
+  const stopHostRevocationMonitor = container.trustedHostConsentService() !== null
     ? startTrustedHostRevocationMonitor(container.fleet, (instanceId) =>
         container.audit.record({
           type: 'dashboard_action',

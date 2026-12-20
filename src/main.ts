@@ -5,6 +5,7 @@ import {
   validateConfig,
 } from "./runtime/config.js";
 import { Container } from "./runtime/container.js";
+import { delimiter, resolve } from "node:path";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -54,7 +55,6 @@ import {
   sshOperatorIpcSocketPath,
   type SshOperatorRuntime,
 } from "./operator/ssh-session-runtime.js";
-import { detectConsentPlatform } from "./operator/trusted-host-platform.js";
 import { startTrustedHostRevocationMonitor } from "./operator/trusted-host-monitor.js";
 import { ensureRuntimeNodeOnPath } from "./runtime/node-path.js";
 import { reapOrphanedSandboxContainers } from "./sandbox/launcher.js";
@@ -65,6 +65,7 @@ const VERSION = readFolderForgeVersion();
 
 interface CliArgs {
   project?: string;
+  allowDirs?: string[];
   config?: string;
   stdio: boolean;
   http: boolean;
@@ -114,6 +115,11 @@ function parseArgs(argv: string[]): CliArgs {
       case "-p": {
         const v = next();
         if (v !== undefined) args.project = v;
+        break;
+      }
+      case "--allow-dir": {
+        const v = next();
+        if (v !== undefined) (args.allowDirs ??= []).push(v);
         break;
       }
       case "--config":
@@ -559,16 +565,28 @@ async function main(): Promise<void> {
   const managedAttachment = managedClient
     ? await managedClient.preflight(managedConfigSha256!) : undefined;
   if (managedClient) {
-    if (!args.http || args.stdio || args.dashboard || args.toolsGroups || args.toolsEnable || args.toolsDisable ||
+    if (!args.http || args.stdio || args.dashboard || args.allowDirs?.length || args.toolsGroups || args.toolsEnable || args.toolsDisable ||
         args.token || args.apiKeys?.length || args.authMode || args.allowUnauthenticatedTunnel ||
         process.env.FOLDERFORGE_HTTP_GATEWAY_TOKEN?.trim()) throw new Error('FLEET_MANAGED_PROFILE_MISMATCH');
   }
+  const envAllowDirsRaw = process.env.FOLDERFORGE_ALLOWED_DIRS?.trim();
+  delete process.env.FOLDERFORGE_ALLOWED_DIRS;
 
   const config = loadConfig({
     ...(managedConfigSnapshot !== undefined ? { managedConfigSnapshot } : {}),
     ...(args.config !== undefined ? { configPath: args.config } : {}),
     ...(args.project !== undefined ? { projectRoot: args.project } : {}),
   });
+  if (!managedClient) {
+    const extraDirs = [
+      ...(envAllowDirsRaw ? envAllowDirsRaw.split(delimiter).map(s => s.trim()).filter(Boolean) : []),
+      ...(args.allowDirs ?? []),
+    ].map(dir => resolve(config.workspace.defaultProject, dir));
+    if (extraDirs.length > 0) {
+      const merged = [...new Set([...config.workspace.allowedDirectories, ...extraDirs])];
+      config.workspace.allowedDirectories = merged;
+    }
+  }
   const httpGatewayToken = process.env.FOLDERFORGE_HTTP_GATEWAY_TOKEN?.trim();
   const httpGatewayHeader = (
     process.env.FOLDERFORGE_HTTP_GATEWAY_HEADER ?? "X-FolderForge-Tunnel-Guard"
@@ -727,9 +745,9 @@ async function main(): Promise<void> {
   let adapterStop: Promise<void> | undefined;
   const stopAdapters = (): Promise<void> =>
     (adapterStop ??= container.adapters.stopAllAndWait(1_500));
-  // A separate local CLI may revoke a grant while a child remains running.
+  // A separate local CLI or Dashboard revocation may revoke a grant while a child remains running.
   // Reconcile against durable host-only state independently of Dashboard UI.
-  const stopHostRevocationMonitor = !managedClient && detectConsentPlatform(process.platform) !== 'unsupported'
+  const stopHostRevocationMonitor = !managedClient && container.trustedHostConsentService() !== null
     ? startTrustedHostRevocationMonitor(container.fleet, (id) => container.audit.record({
         type: 'dashboard_action', summary: `trusted_host_revocation_check ${id}`,
       }), 1000, true)

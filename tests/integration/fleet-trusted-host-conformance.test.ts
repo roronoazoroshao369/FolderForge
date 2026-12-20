@@ -38,7 +38,7 @@ describe('Fleet trusted-host compatibility / qualification matrix', () => {
   it('enables local-scoped consent only on qualified supported hosts', () => {
     const h = fixture();
     const container = new Container(defaultConfig(h.root));
-    if (process.platform === 'darwin' || linuxOperatorTestHostQualified()) {
+    if (process.platform === 'darwin' || process.platform === 'win32' || linuxOperatorTestHostQualified()) {
       expect(container.trustedHostConsentService()).not.toBeNull();
     } else {
       expect(container.trustedHostConsentService()).toBeNull();

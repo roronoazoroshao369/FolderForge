@@ -11,19 +11,23 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { get as httpGet, request as httpRequest } from 'node:http';
 import { createServer as createTcpServer } from 'node:net';
-import { dirname, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { delimiter, dirname, isAbsolute, join, parse as parsePath, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -35,10 +39,12 @@ function parseCli(argv) {
     project: process.env.FOLDERFORGE_WORKSPACE ? resolve(process.env.FOLDERFORGE_WORKSPACE) : ROOT,
     openBrowser: true,
     selfTest: false,
+    forceRebuild: process.env.FOLDERFORGE_FORCE_BUILD === '1',
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--no-open') opts.openBrowser = false;
+    else if (a === '--rebuild') opts.forceRebuild = true;
     else if (a === '--self-test') {
       opts.selfTest = true;
       opts.openBrowser = false;
@@ -83,20 +89,72 @@ function runNpmStep(label, args, cwd = ROOT) {
   }
 }
 
-function ensureBuilt() {
+function computeSourceFingerprint() {
+  const hash = createHash('sha256');
+  const walk = (dir) => {
+    if (!existsSync(dir)) return;
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name.startsWith('.')) continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (/\.(?:ts|tsx|css|html|json|mjs)$/.test(entry.name)) {
+        hash.update(relative(ROOT, full).replace(/\\/g, '/'));
+        hash.update('\0');
+        hash.update(readFileSync(full));
+        hash.update('\0');
+      }
+    }
+  };
+  for (const sub of ['src', 'packages/adapter-godot/src', 'packages/mission-control/src']) {
+    walk(join(ROOT, sub));
+  }
+  for (const file of ['package.json', 'tsconfig.json', 'packages/mission-control/index.html', 'packages/mission-control/package.json']) {
+    const full = join(ROOT, file);
+    if (existsSync(full)) {
+      hash.update(file);
+      hash.update('\0');
+      hash.update(readFileSync(full));
+      hash.update('\0');
+    }
+  }
+  return hash.digest('hex');
+}
+
+function ensureBuilt(forceRebuild = false) {
   const rootMods = existsSync(join(ROOT, 'node_modules'));
   const mcDir = join(ROOT, 'packages', 'mission-control');
   const mcPkg = existsSync(join(mcDir, 'package.json'));
   const mcMods = !mcPkg || existsSync(join(mcDir, 'node_modules'));
-  const mainJs = existsSync(join(ROOT, 'dist', 'main.js'));
-  const spaHtml = existsSync(join(ROOT, 'dist', 'dashboard', 'app', 'index.html'));
+  const mainJsPath = join(ROOT, 'dist', 'main.js');
+  const spaHtmlPath = join(ROOT, 'dist', 'dashboard', 'app', 'index.html');
+  const stampPath = join(ROOT, 'dist', '.quickstart-build-stamp.json');
+  const mainJs = existsSync(mainJsPath);
+  const spaHtml = existsSync(spaHtmlPath);
+  const currentHash = computeSourceFingerprint();
 
-  if (rootMods && mcMods && mainJs && spaHtml) {
+  let stampMatches = false;
+  if (!forceRebuild && mainJs && spaHtml && existsSync(stampPath)) {
+    try {
+      const saved = JSON.parse(readFileSync(stampPath, 'utf8'));
+      stampMatches = saved?.sourceHash === currentHash;
+    } catch {
+      stampMatches = false;
+    }
+  }
+
+  if (rootMods && mcMods && mainJs && spaHtml && stampMatches) {
     return;
   }
 
+  const isFirstInstall = !rootMods || !mcMods;
   console.log('====================================================================');
-  console.log(' [FolderForge] Khoi tao lan dau (tu dong cai dat & bien dich)...');
+  console.log(
+    isFirstInstall
+      ? ' [FolderForge] Khoi tao lan dau (tu dong cai dat & bien dich)...'
+      : ' [FolderForge] Phat hien cap nhat ma nguon — dang tu dong bien dich lai...',
+  );
   console.log(' Cac lan mo sau se vao thang Dashboard trong ~1 giay!');
   console.log('====================================================================');
 
@@ -114,11 +172,93 @@ function ensureBuilt() {
       ? ['ci', '--no-audit', '--no-fund']
       : ['install', '--no-audit', '--no-fund'];
     runNpmStep('2/3 Cai dat thu vien chinh & tu dong bien dich he thong', installArgs, ROOT);
+  } else {
+    runNpmStep('Bien dich ma nguon & giao dien Dashboard', ['run', 'build'], ROOT);
   }
 
-  if (!existsSync(join(ROOT, 'dist', 'main.js')) || !existsSync(join(ROOT, 'dist', 'dashboard', 'app', 'index.html'))) {
+  if (!existsSync(mainJsPath) || !existsSync(spaHtmlPath)) {
     runNpmStep('3/3 Bien dich ma nguon & giao dien Dashboard', ['run', 'build'], ROOT);
   }
+
+  try {
+    mkdirSync(join(ROOT, 'dist'), { recursive: true });
+    writeFileSync(
+      stampPath,
+      JSON.stringify({ schemaVersion: 1, builtAt: new Date().toISOString(), sourceHash: currentHash }, null, 2) + '\n',
+      'utf8',
+    );
+  } catch {
+    /* non-fatal if dist is read-only */
+  }
+}
+
+function safeRealpath(dir) {
+  try {
+    return realpathSync.native(resolve(dir));
+  } catch {
+    return resolve(dir);
+  }
+}
+
+function isInsideOrEqual(parentDir, childDir) {
+  const rel = relative(parentDir, childDir);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+function discoverSafeAllowedDirs(projectRoot) {
+  const home = safeRealpath(homedir());
+  const protectedOperatorDirs = [
+    process.env.FOLDERFORGE_OPERATOR_CONSENT_DIR,
+    process.platform === 'win32'
+      ? join(process.env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'FolderForge', 'operator-consent')
+      : process.platform === 'darwin'
+        ? join(home, 'Library', 'Application Support', 'FolderForge', 'operator-consent')
+        : typeof process.getuid === 'function'
+          ? join('/var/tmp', `folderforge-operator-consent-${process.getuid()}`)
+          : undefined,
+  ].filter(Boolean).map((p) => resolve(p));
+
+  const candidates = [];
+  const envExtra = (process.env.FOLDERFORGE_ALLOWED_DIRS || '')
+    .split(delimiter)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  candidates.push(...envExtra);
+
+  const projectParent = dirname(resolve(projectRoot));
+  candidates.push(projectParent);
+
+  const subNames = ['Desktop', 'Documents', 'Downloads', 'Projects', 'Repos', 'Workspaces', 'Developer', 'Code', join('source', 'repos')];
+  for (const name of subNames) {
+    candidates.push(join(home, name));
+  }
+  for (const odVar of ['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial']) {
+    const odRoot = process.env[odVar]?.trim();
+    if (odRoot) {
+      candidates.push(join(odRoot, 'Desktop'), join(odRoot, 'Documents'));
+    }
+  }
+
+  const accepted = [];
+  const seen = new Set([safeRealpath(projectRoot)]);
+  for (const raw of candidates) {
+    try {
+      if (!existsSync(raw) || !statSync(raw).isDirectory()) continue;
+      const canon = safeRealpath(raw);
+      if (seen.has(canon)) continue;
+      const fsRoot = parsePath(canon).root;
+      if (canon === fsRoot || isInsideOrEqual(canon, home)) continue;
+      const overlapsConsent = protectedOperatorDirs.some(
+        (op) => isInsideOrEqual(canon, op) || isInsideOrEqual(op, canon),
+      );
+      if (overlapsConsent) continue;
+      seen.add(canon);
+      accepted.push(canon);
+    } catch {
+      /* skip unreadable candidate */
+    }
+  }
+  return accepted;
 }
 
 function loadOrCreateQuickstartToken(projectRoot) {
@@ -326,8 +466,8 @@ async function main() {
   const opts = parseCli(process.argv.slice(2));
   mkdirSync(opts.project, { recursive: true });
 
-  if (!opts.selfTest) {
-    ensureBuilt();
+  if (!opts.selfTest && process.env.FOLDERFORGE_SKIP_BUILD !== '1' && !process.argv.includes('--skip-build')) {
+    ensureBuilt(opts.forceRebuild);
   }
 
   const { token, authFile } = loadOrCreateQuickstartToken(opts.project);
@@ -363,6 +503,9 @@ async function main() {
     process.exit(1);
   }
 
+  const safeExtraDirs = discoverSafeAllowedDirs(opts.project);
+  const extraAllowArgs = safeExtraDirs.flatMap((dir) => ['--allow-dir', dir]);
+
   const serverArgs = [
     mainEntry,
     '--http',
@@ -379,6 +522,7 @@ async function main() {
     '--require-auth',
     '--project',
     opts.project,
+    ...extraAllowArgs,
   ];
 
   const child = spawn(process.execPath, serverArgs, {

@@ -1005,7 +1005,10 @@ export class FleetManager {
     if (!existsSync(projectPath) || !statSync(projectPath).isDirectory()) {
       throw new Error(`Not a project folder: ${projectPath}`);
     }
-    if (this.instances.some((instance) => instance.projectPath === projectPath)) {
+    const canonicalNew = canonicalExistingPath(projectPath);
+    if (this.instances.some((instance) =>
+        samePath(instance.projectPath, projectPath) ||
+        (existsSync(instance.projectPath) && samePath(canonicalExistingPath(instance.projectPath), canonicalNew)))) {
       throw new Error(`Folder already provisioned: ${projectPath}`);
     }
     const port = input.port ?? this.allocatePort();

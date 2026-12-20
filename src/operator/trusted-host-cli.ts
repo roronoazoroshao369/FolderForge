@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { lstatSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { checkLocalTerminal, requireSupportedLocalPlatform } from './trusted-host-platform.js';
+import { operatorStateOutsideProjects } from './trusted-host-scope.js';
 import { TrustedHostStore } from './trusted-host-store.js';
 
 export interface OperatorCliIO {
@@ -92,6 +94,58 @@ export function defaultHostConsentRoot(): string {
   }
   if (process.platform !== 'darwin') throw new Error('LOCAL_CONFIRMATION_UNAVAILABLE');
   return join(homedir(), 'Library', 'Application Support', 'FolderForge', 'operator-consent');
+}
+
+/**
+ * Resolve cross-platform runtime operator consent storage for the authenticated
+ * Control Dashboard (macOS, Linux, and Windows). Keeps POSIX TTY CLI invariants
+ * intact while supporting Windows per-user AppData ACLs and explicit overrides.
+ */
+export function resolveRuntimeConsentHost(
+  projectRoots: readonly string[],
+  platform: string = process.platform,
+): { operatorRoot: string; uid: number } | null {
+  const roots = [...projectRoots];
+  const explicit = process.env.FOLDERFORGE_OPERATOR_CONSENT_DIR?.trim();
+  if (explicit) {
+    const candidate = resolve(explicit);
+    const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
+    if (!Number.isSafeInteger(uid) || uid < 0) return null;
+    return operatorStateOutsideProjects(candidate, roots)
+      ? { operatorRoot: candidate, uid }
+      : null;
+  }
+
+  if (platform === 'win32') {
+    const home = homedir();
+    const localAppData = process.env.LOCALAPPDATA?.trim() || join(home, 'AppData', 'Local');
+    const programData = process.env.ProgramData?.trim() || 'C:\\ProgramData';
+    const profileKey = createHash('sha256').update(home.toLowerCase()).digest('hex').slice(0, 16);
+    const candidates = [
+      resolve(localAppData, 'FolderForge', 'operator-consent'),
+      resolve(programData, 'FolderForge', `operator-consent-${profileKey}`),
+    ];
+    for (const candidate of candidates) {
+      if (operatorStateOutsideProjects(candidate, roots)) {
+        return { operatorRoot: candidate, uid: 0 };
+      }
+    }
+    return null;
+  }
+
+  if ((platform === 'darwin' || platform === 'linux') && typeof process.getuid === 'function') {
+    const uid = process.getuid();
+    if (!Number.isSafeInteger(uid) || uid < 0) return null;
+    try {
+      const operatorRoot = resolve(defaultHostConsentRoot());
+      if (!operatorStateOutsideProjects(operatorRoot, roots)) return null;
+      return { operatorRoot, uid };
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
 }
 
 export async function executeHostOperatorCli(args: string[]): Promise<OperatorCliResult> {

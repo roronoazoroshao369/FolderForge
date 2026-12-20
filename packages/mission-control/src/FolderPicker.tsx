@@ -21,6 +21,18 @@ export function FolderPicker(props: FolderPickerProps) {
   return props.open ? <OpenFolderPicker key={props.initialPath} {...props} /> : null;
 }
 
+function rootLabel(rootPath: string): string {
+  const cleaned = rootPath.replace(/[\\/]+$/, '');
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? rootPath;
+}
+
+function isInsideRoot(root: string, candidate: string): boolean {
+  const normRoot = root.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const normCand = candidate.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return normCand === normRoot || normCand.startsWith(normRoot + '/');
+}
+
 function OpenFolderPicker(props: FolderPickerProps) {
   const [{ browse, pending, error, requestedPath }, dispatch] = useReducer(reduceBrowse, initialBrowseView);
   const busy = pending !== null;
@@ -61,6 +73,11 @@ function OpenFolderPicker(props: FolderPickerProps) {
     }
   };
 
+  const allowedRoots = browse?.allowedRoots ?? (browse?.root ? [browse.root] : []);
+  const homeTarget = browse
+    ? (allowedRoots.some(r => isInsideRoot(r, browse.home)) ? browse.home : (allowedRoots[0] ?? browse.root))
+    : undefined;
+
   return (
     <Modal open={props.open} title="Choose a folder" onClose={props.onClose}>
       <div className="grid gap-3">
@@ -68,7 +85,7 @@ function OpenFolderPicker(props: FolderPickerProps) {
           <code className="flex-1 min-w-0 truncate font-mono text-xs text-blue" title={browse?.path}>
             {browse?.path ?? '…'}
           </code>
-          <Button size="sm" variant="ghost" title="Home directory" onClick={() => void load(browse?.home)} disabled={busy || !browse}>
+          <Button size="sm" variant="ghost" title="Primary root / Home" onClick={() => void load(homeTarget)} disabled={busy || !browse}>
             <Home size={14} aria-hidden />
           </Button>
           <Button size="sm" variant="ghost" title="Up one level" onClick={() => void load(browse?.parent)} disabled={busy || !browse?.canGoUp}>
@@ -78,6 +95,26 @@ function OpenFolderPicker(props: FolderPickerProps) {
             <RotateCw size={14} aria-hidden className={busy ? 'animate-spin' : ''} />
           </Button>
         </div>
+
+        {allowedRoots.length > 1 ? (
+          <div className="flex flex-wrap gap-1.5" aria-label="Governed roots">
+            {allowedRoots.map((rootDir) => {
+              const activeRoot = browse ? isInsideRoot(rootDir, browse.path) : false;
+              return (
+                <Button
+                  key={rootDir}
+                  size="sm"
+                  variant={activeRoot ? 'primary' : 'subtle'}
+                  disabled={busy}
+                  title={rootDir}
+                  onClick={() => void load(rootDir)}
+                >
+                  {rootLabel(rootDir)}
+                </Button>
+              );
+            })}
+          </div>
+        ) : null}
 
         <div className="rounded-[4px] border border-border bg-well max-h-64 overflow-y-auto">
           {!browse && (busy || error === null) ? (
