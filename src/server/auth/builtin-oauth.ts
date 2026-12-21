@@ -1620,15 +1620,15 @@ function safeDecodePathSegment(segment: string): string {
 
 async function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<string> {
   return new Promise<string>((resolve, reject) => {
-    const chunks: Uint8Array[] = [];
+    const chunks: Buffer[] = [];
     let totalBytes = 0;
     let settled = false;
 
-    req.on("data", (chunk: Uint8Array | string) => {
+    req.on("data", (chunk: Buffer | string) => {
       if (settled) {
         return;
       }
-      const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
       totalBytes += buf.byteLength;
       if (totalBytes > maxBytes) {
         settled = true;

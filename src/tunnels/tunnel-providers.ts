@@ -783,6 +783,9 @@ function findFirstFilteredMatch(
 ): string | undefined {
   for (const match of text.matchAll(globalRegex)) {
     const candidate = match[0];
+    if (!candidate) {
+      continue;
+    }
     try {
       const host = new URL(candidate).hostname.toLowerCase();
       if (!excludedHosts.has(host)) {

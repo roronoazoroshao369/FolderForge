@@ -1307,9 +1307,10 @@ export async function startHttpTransport(
           managedAuthority && verifiedCredential
             ? createHash('sha256').update(verifiedCredential).digest('hex')
             : undefined;
-        if (builtinExpiryCheck) {
-          await withOAuthRequestExpiry(builtinExpiryCheck.expiresAtMs!, () =>
-            handleMcp(req, res, agentPrincipalFromCredential(verifiedCredential), credDigest, builtinExpiryCheck)
+        const check = builtinExpiryCheck;
+        if (check) {
+          await withOAuthRequestExpiry(check.expiresAtMs, () =>
+            handleMcp(req, res, agentPrincipalFromCredential(verifiedCredential), credDigest, check)
           );
         } else {
           await handleMcp(req, res, agentPrincipalFromCredential(verifiedCredential), credDigest);

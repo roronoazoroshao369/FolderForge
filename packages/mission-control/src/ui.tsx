@@ -296,13 +296,14 @@ export function ErrorNote(props: { message: string | null }) {
   );
 }
 
-export function Banner(props: { tone: 'warn' | 'info'; children: ReactNode }) {
+export function Banner(props: { tone: 'warn' | 'info' | 'danger'; children: ReactNode }) {
   return (
     <div
       className={cx(
         'rounded-[4px] border border-l-2 px-3 py-2.5 text-[13px]',
         props.tone === 'warn' && 'border-warn-border border-l-warn text-warn bg-warn-surface',
         props.tone === 'info' && 'border-info-border border-l-blue text-blue bg-info-surface',
+        props.tone === 'danger' && 'border-danger-border border-l-danger text-danger-soft bg-danger-surface',
       )}
     >
       {props.children}
