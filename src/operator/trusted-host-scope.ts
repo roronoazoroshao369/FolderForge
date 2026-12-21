@@ -17,6 +17,7 @@ export interface ConsentIdentity {
   /** Present on directory-bound grants; absent only on legacy path-only records. */
   workspaceFingerprint?: string;
   authMode: 'token' | 'api-key' | 'oauth' | 'none';
+  allowPublicNoAuth?: boolean;
   revocationGeneration: number;
   /** Absent on legacy scopes; binds owner consent to the expanded vibe-lite surface. */
   vibeLiteSurfaceRevision?: number;
@@ -62,7 +63,7 @@ export function workspaceFingerprint(root: string): string {
 
 /** The digest excludes volatile Fleet revision; the pending intent CAS tracks that independently. */
 export function scopeDigest(tuple: FleetProfileTuple, identity: ConsentIdentity): string {
-  if (identity.authMode === 'none') throw new Error('TRUSTED_HOST_AUTH_REQUIRED');
+  if (identity.authMode === 'none' && identity.allowPublicNoAuth !== true) throw new Error('TRUSTED_HOST_AUTH_REQUIRED');
   if (!identity.installationId || !identity.instanceId || !identity.workspaceRealpath ||
       !Number.isSafeInteger(identity.serviceUid) || identity.serviceUid < 0 ||
       !Number.isSafeInteger(identity.revocationGeneration) || identity.revocationGeneration < 0 ||
@@ -92,5 +93,7 @@ export function scopeDigest(tuple: FleetProfileTuple, identity: ConsentIdentity)
     // unaffected presets. A current vibe-lite scope has a different digest.
     ...(tuple.toolsPreset === 'vibe-lite' && identity.vibeLiteSurfaceRevision !== undefined
       ? ['vibe-lite-surface-revision', identity.vibeLiteSurfaceRevision] : []),
+    ...(identity.authMode === 'none' && identity.allowPublicNoAuth === true
+      ? ['allow-public-no-auth'] : []),
   ])).digest('hex');
 }

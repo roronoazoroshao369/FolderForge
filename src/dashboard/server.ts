@@ -63,6 +63,7 @@ import {
 } from "../control/openai-tunnel-store.js";
 import { verifyOpenAiKey } from "../control/openai-verify.js";
 import { defaultPidAlive, publicFleetInstance } from "../provisioner/fleet-manager.js";
+import { deriveWebMcpCredentials } from "../server/auth/builtin-oauth.js";
 import { logger } from "../core/logger.js";
 import { MISSION_CONTROL_OPERATOR_ROLE } from "../operator/mission-control.js";
 import { GROUP_PRESETS, resolveActiveTools } from "../tools/index.js";
@@ -1835,6 +1836,9 @@ async function handle(
         ...(typeof body?.authMode === "string"
           ? { authMode: body.authMode }
           : {}),
+        ...(typeof body?.allowPublicNoAuth === "boolean"
+          ? { allowPublicNoAuth: body.allowPublicNoAuth }
+          : {}),
         ...(typeof body?.apiKey === "string" ? { apiKey: body.apiKey } : {}),
         ...(body?.oauth && typeof body.oauth === "object"
           ? { oauth: body.oauth }
@@ -2459,10 +2463,10 @@ async function handle(
     const fleetTarget = container.fleet
       .list()
       .find((instance) => instance.port === body.targetPort);
-    if (fleetTarget?.authMode === "none") {
+    if (fleetTarget?.authMode === "none" && fleetTarget.allowPublicNoAuth !== true) {
       return sendJson(res, 409, {
         error: "authentication_required",
-        message: `Port ${body.targetPort} belongs to Fleet instance ${fleetTarget.id}, which has no application authentication. Enable token, API-key, or OAuth auth before public exposure.`,
+        message: `Port ${body.targetPort} belongs to Fleet instance ${fleetTarget.id}, which has no application authentication. Enable token, API-key, or OAuth auth (or opt in to Public No-Auth in Fleet Auth) before public exposure.`,
       });
     }
     const result = await runOperatorTool(
@@ -2675,6 +2679,103 @@ async function handle(
     return sendJson(res, result.ok ? 200 : 409, result);
   }
 
+  if (method === "GET" && path === "/web-connect") {
+    res.setHeader("cache-control", "no-store");
+    const rootPort = container.config.server.http.port;
+    const activeTunnel = container.tunnels
+      .list()
+      .find((t) => t.targetPort === rootPort && t.state === "running" && Boolean(t.publicUrl));
+    const queryPublic = url.searchParams.get("publicUrl")?.trim();
+    const effectivePublicUrl = (queryPublic || activeTunnel?.publicUrl || "").replace(/\/+$/, "");
+    const baseUrl = effectivePublicUrl || `http://127.0.0.1:${rootPort}`;
+    const isPublicTunnel = Boolean(effectivePublicUrl);
+    const rootCred =
+      container.config.server.http.token ||
+      container.config.server.http.apiKeys?.[0];
+    const rootAuthMode =
+      container.config.server.http.auth?.mode ??
+      (rootCred ? "token" : "none");
+    const derived = rootCred && rootAuthMode === "token"
+      ? deriveWebMcpCredentials(rootCred)
+      : undefined;
+    return sendJson(res, 200, {
+      targetLabel: `Root MCP (:${rootPort})`,
+      port: rootPort,
+      authMode: rootAuthMode,
+      baseUrl,
+      isPublicTunnel,
+      ...(activeTunnel?.provider ? { tunnelProvider: activeTunnel.provider } : {}),
+      mcpEndpoint: `${baseUrl}/mcp`,
+      ...(derived
+        ? {
+            builtinOAuth: {
+              clientId: derived.clientId,
+              clientSecret: derived.clientSecret,
+              authorizationUrl: `${baseUrl}/oauth/authorize`,
+              tokenUrl: `${baseUrl}/oauth/token`,
+              registrationUrl: `${baseUrl}/oauth/register`,
+              discoveryUrl: `${baseUrl}/.well-known/oauth-authorization-server`,
+              scopes: "folderforge.mcp.read folderforge.mcp.write",
+              approvalPin: derived.approvalPin,
+              pkceSupported: true,
+              basicAuthSupported: true,
+            },
+            secretPathMcpUrl: `${baseUrl}/mcp/${derived.secretPathSegment}`,
+          }
+        : {}),
+      ...(rootAuthMode === "none" ? { rawPublicNoAuthUrl: `${baseUrl}/mcp` } : {}),
+    });
+  }
+
+  const fleetWebConnectMatch = /^\/fleet\/([^/]+)\/web-connect$/.exec(path);
+  if (method === "GET" && fleetWebConnectMatch) {
+    res.setHeader("cache-control", "no-store");
+    const id = decodeURIComponent(fleetWebConnectMatch[1]!);
+    let instance;
+    try {
+      instance = container.fleet.get(id);
+    } catch {
+      return sendJson(res, 404, { error: "unknown_fleet", message: `Unknown Fleet instance: ${id}` });
+    }
+    const activeTunnel = container.tunnels
+      .list()
+      .find((t) => t.targetPort === instance.port && t.state === "running" && Boolean(t.publicUrl));
+    const queryPublic = url.searchParams.get("publicUrl")?.trim();
+    const effectivePublicUrl = (queryPublic || activeTunnel?.publicUrl || "").replace(/\/+$/, "");
+    const baseUrl = effectivePublicUrl || `http://127.0.0.1:${instance.port}`;
+    const isPublicTunnel = Boolean(effectivePublicUrl);
+    const primaryCred = container.fleet.readPrimaryCredentialForOwner(id);
+    const derived = primaryCred ? deriveWebMcpCredentials(primaryCred) : undefined;
+    return sendJson(res, 200, {
+      targetLabel: `${instance.name || instance.id} (:${instance.port})`,
+      port: instance.port,
+      authMode: instance.authMode,
+      ...(instance.allowPublicNoAuth ? { allowPublicNoAuth: true } : {}),
+      baseUrl,
+      isPublicTunnel,
+      ...(activeTunnel?.provider ? { tunnelProvider: activeTunnel.provider } : {}),
+      mcpEndpoint: `${baseUrl}/mcp`,
+      ...(derived
+        ? {
+            builtinOAuth: {
+              clientId: derived.clientId,
+              clientSecret: derived.clientSecret,
+              authorizationUrl: `${baseUrl}/oauth/authorize`,
+              tokenUrl: `${baseUrl}/oauth/token`,
+              registrationUrl: `${baseUrl}/oauth/register`,
+              discoveryUrl: `${baseUrl}/.well-known/oauth-authorization-server`,
+              scopes: "folderforge.mcp.read folderforge.mcp.write",
+              approvalPin: derived.approvalPin,
+              pkceSupported: true,
+              basicAuthSupported: true,
+            },
+            secretPathMcpUrl: `${baseUrl}/mcp/${derived.secretPathSegment}`,
+          }
+        : {}),
+      ...(instance.authMode === "none" ? { rawPublicNoAuthUrl: `${baseUrl}/mcp` } : {}),
+    });
+  }
+
   const fleetAuthMatch = /^\/fleet\/([^/]+)\/auth$/.exec(path);
   if (method === "POST" && fleetAuthMatch) {
     const id = decodeURIComponent(fleetAuthMatch[1]!);
@@ -2685,6 +2786,21 @@ async function handle(
         message: "mode is required.",
       });
     }
+    let wasRunning = false;
+    if (body?.autoRestartRunning === true) {
+      try {
+        const current = container.fleet.get(id);
+        wasRunning = current.state === "running" || current.state === "starting";
+        if (wasRunning || current.pid !== undefined || current.sessionId !== undefined) {
+          await container.fleet.stopForTrustedHostTransition(id);
+        }
+      } catch (stopErr) {
+        return sendJson(res, 409, {
+          ok: false,
+          error: stopErr instanceof Error ? stopErr.message : String(stopErr),
+        });
+      }
+    }
     const result = await runOperatorTool(
       registry,
       container,
@@ -2693,12 +2809,57 @@ async function handle(
       {
         id,
         mode: body.mode,
+        ...(typeof body.allowPublicNoAuth === "boolean"
+          ? { allowPublicNoAuth: body.allowPublicNoAuth }
+          : {}),
         ...(typeof body.apiKey === "string" ? { apiKey: body.apiKey } : {}),
         ...(body.oauth && typeof body.oauth === "object"
           ? { oauth: body.oauth }
           : {}),
       },
     );
+    if (result.ok && body?.autoRestartRunning === true) {
+      try {
+        const updatedInstance = container.fleet.get(id);
+        if (
+          updatedInstance.terminalExecution === "trusted-host" &&
+          (updatedInstance.authMode !== "none" || updatedInstance.allowPublicNoAuth === true)
+        ) {
+          const consent = container.trustedHostConsentService();
+          if (consent) {
+            const tuple: FleetProfileTuple = {
+              toolsPreset: updatedInstance.toolsPreset,
+              policyMode: updatedInstance.policyMode,
+              terminalExecution: "trusted-host",
+            };
+            consent.applyAuthenticatedDashboardProfile(
+              id,
+              tuple,
+              { id: principal.id, role: "admin" },
+              (approved) => {
+                container.fleet.updateProfileAtomically(id, approved, consent);
+              },
+            );
+          }
+        }
+        if (wasRunning) {
+          const restarted = container.fleet.start(id);
+          return sendJson(res, 200, {
+            ok: true,
+            data: {
+              ...(typeof result.data === "object" && result.data ? result.data : {}),
+              ...publicFleetInstance(restarted),
+              restartRequired: false,
+            },
+          });
+        }
+      } catch (startErr) {
+        return sendJson(res, 409, {
+          ok: false,
+          error: startErr instanceof Error ? startErr.message : String(startErr),
+        });
+      }
+    }
     return sendJson(res, result.ok ? 200 : 409, result);
   }
 
@@ -2775,11 +2936,11 @@ async function handle(
         message: `Instance ${id} is not running.`,
       });
     }
-    if (instance.authMode === "none") {
+    if (instance.authMode === "none" && instance.allowPublicNoAuth !== true) {
       return sendJson(res, 409, {
         error: "authentication_required",
         message:
-          "Public Cloudflare exposure requires token, API-key, or OAuth authentication.",
+          "Public tunnel exposure requires token, API-key, or OAuth authentication (or opting in to Public No-Auth in Fleet Auth).",
       });
     }
     const body = await readJsonBody(req);

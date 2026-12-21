@@ -119,6 +119,21 @@ node scripts/check-roadmap-coverage.mjs
        - **Bore.pub** (tự tải binary Rust mã nguồn mở), **Tailscale Funnel (`*.ts.net`)** và **ngrok Free (`*.ngrok-free.app`)**.
    - **Cách B — Tên miền riêng cố định (Cloudflare Named Tunnel + DNS / OpenAI Secure Tunnel)**: Liên kết tài khoản Cloudflare để tạo tên miền phụ cố định (`mcp.tenmiencuaban.com`), hoặc liên kết **OpenAI Secure MCP Tunnel** ngay trên trang **Tunnels**.
    - **Cách C — Qua Docker Compose Cloudflare Profile / OAuth 2.1**: Điền `CLOUDFLARE_TUNNEL_TOKEN` vào `.env` và chạy `docker compose --profile cloudflare up -d`, hoặc bật `FOLDERFORGE_AUTH_MODE=oauth` cho OAuth 2.1 Resource Server.
+5. **Kết nối hộp thoại "Thêm máy chủ MCP" trên Web AI (Gemini / ChatGPT / Claude Web) trong 10 giây**:
+   - Ngay khi mở Public Tunnel, bấm nút **`Web AI / OAuth 2.0`** (hoặc **`Connect`**) trên thẻ Fleet / dòng Tunnel:
+     - **Tùy chọn 1 — Chọn `OAuth 2.0` trên Web AI (Khuyên dùng, không cần tạo tài khoản Auth0)**:
+       FolderForge tích hợp sẵn **Built-in OAuth 2.0 Authorization Server** ngay trên cổng MCP. Chỉ cần bấm nút `[Copy]` cho từng ô tương ứng trên màn hình **Thêm máy chủ MCP**:
+       - **URL máy chủ MCP**: `https://<link-tunnel>/mcp`
+       - **ID ứng dụng (`Client ID`)**: `ff_client_...` *(tự sinh sẵn)*
+       - **Mật khẩu ứng dụng (`Client Secret`)**: `ffs_...` *(tự sinh sẵn)*
+       - **URL Uỷ quyền (`Authorization URL`)**: `https://<link-tunnel>/oauth/authorize`
+       - **Tham số URL uỷ quyền**: *(Để trống)*
+       - **URL mã thông báo (`Token URL`)**: `https://<link-tunnel>/oauth/token`
+       - **Phạm vi (`Scopes`)**: `folderforge.mcp.read folderforge.mcp.write`
+       - **PKCE (RFC 7636) & HTTP Basic Auth**: Bật hay tắt đều tương thích 100%! Khi bấm Kết nối, trình duyệt mở trang xác nhận của FolderForge -> bấm **Cho phép kết nối AI (Approve)** là xong.
+     - **Tùy chọn 2 — Chọn `Không` (Điểm cuối công khai, không cần đăng nhập) trên Web AI**:
+       - **Cách an toàn nhất (`Secret-Path URL`)**: Chuyển sang tab **`Chế độ "Không" (Non-Auth URL)`** -> bấm Copy đường dẫn dạng `https://<link-tunnel>/mcp/k_<khoa-bi-mat>` và dán vào Web AI (vẫn chọn mục **`Không`**). Web AI gọi trực tiếp không cần thông tin đăng nhập, trong khi người lạ truy cập `/mcp` gốc vẫn bị chặn `401`!
+       - **Cách mở khóa `/mcp` trần hoàn toàn (`No auth` + `Allow Public No-Auth`)**: Vào **Fleet -> Auth**, chọn chế độ **`No auth`**, tích chọn ô ***"Cho phép mở Public Tunnel & thực thi máy thật ở chế độ No Auth (Chấp nhận rủi ro)"*** rồi bấm **Apply auth**.
 
 ---
 

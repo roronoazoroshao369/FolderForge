@@ -23,6 +23,7 @@ import {
   createOAuthRuntime,
   type OAuthRuntime,
 } from '../auth/oauth.js';
+import { createBuiltinOAuthGateway } from '../auth/builtin-oauth.js';
 import { withOAuthRequestExpiry } from '../auth/request-lifetime.js';
 
 export interface HttpGatewayGuard {
@@ -665,6 +666,13 @@ export async function startHttpTransport(
   };
 
   const oauthRuntime = authMode === 'oauth' ? await createOAuthRuntime(opts.oauth!) : undefined;
+  const primaryStaticCredential = authMode === 'token' && credentials.length > 0 ? credentials[0] : undefined;
+  const builtinOAuthGateway = primaryStaticCredential !== undefined
+    ? createBuiltinOAuthGateway({
+        primaryCredential: primaryStaticCredential,
+        mcpPath,
+      })
+    : undefined;
   const instanceId = `http_${randomUUID().replaceAll('-', '').slice(0, 20)}`;
   const startedAt = new Date().toISOString();
   const sessionTtlMs = opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
@@ -1102,9 +1110,14 @@ export async function startHttpTransport(
     const route = async (): Promise<void> => {
       const requestUrl = new URL(req.url ?? '/', 'http://folderforge.invalid');
       const pathname = requestUrl.pathname;
+      const isSecretPathMatch = Boolean(
+        builtinOAuthGateway?.matchesSecretPath(pathname, requestUrl.searchParams)
+      );
+      const isMcpTarget = pathname === mcpPath || isSecretPathMatch;
+
       // Only MCP traffic participates in dual-era origin validation. Other
       // routes retain their existing gateway, CORS, and auth behavior.
-      if (opts.protocolMode === 'dual' && pathname === mcpPath &&
+      if (opts.protocolMode === 'dual' && isMcpTarget &&
           !isAllowedMcpOrigin(req.headers.origin, req.headers.host, opts.host, opts.corsOrigins)) {
         writeJson(res, 403, { error: 'invalid_origin' });
         return;
@@ -1113,24 +1126,15 @@ export async function startHttpTransport(
       res.setHeader('x-folderforge-instance-id', instanceId);
       res.setHeader('x-folderforge-started-at', startedAt);
 
-      if (req.method === 'OPTIONS') {
-        res.writeHead(204);
-        res.end();
-        return;
-      }
-
-      if (req.method === 'GET' && pathname === '/healthz') {
-        writeJson(res, 200, { ok: true, instanceId, startedAt, activeSessions: sessions.size, sessionTtlMs });
-        return;
-      }
-
       const gatewayProtected =
-        pathname === mcpPath ||
+        isMcpTarget ||
         pathname.startsWith('/v1/') ||
+        pathname.startsWith('/oauth/') ||
         Boolean(oauthRuntime?.protectedResourceMetadataPaths.includes(pathname));
       if (
         gatewayProtected &&
         gatewayGuard &&
+        req.method !== 'OPTIONS' &&
         !matchesAnyCredential(extractHeaderValue(req, gatewayGuard.header), [gatewayGuard.token])
       ) {
         writeJson(
@@ -1139,6 +1143,30 @@ export async function startHttpTransport(
           { error: 'gateway_unauthorized', message: 'Trusted gateway credential required' },
           { 'www-authenticate': 'FolderForge-Gateway realm="folderforge-mcp"' }
         );
+        return;
+      }
+
+      if (builtinOAuthGateway && !isMcpTarget) {
+        const handledOAuth = await builtinOAuthGateway.handleHttpRequest(req, res);
+        if (handledOAuth) return;
+      }
+
+      if (req.method === 'OPTIONS') {
+        if (isMcpTarget && !res.getHeader('access-control-allow-origin')) {
+          res.setHeader('access-control-allow-origin', req.headers.origin ?? '*');
+          res.setHeader('access-control-allow-methods', 'GET, POST, DELETE, OPTIONS');
+          res.setHeader(
+            'access-control-allow-headers',
+            'authorization, content-type, mcp-session-id, mcp-protocol-version, x-api-key',
+          );
+        }
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/healthz') {
+        writeJson(res, 200, { ok: true, instanceId, startedAt, activeSessions: sessions.size, sessionTtlMs });
         return;
       }
 
@@ -1157,7 +1185,10 @@ export async function startHttpTransport(
         return;
       }
 
-      if (pathname === mcpPath) {
+      if (isMcpTarget) {
+        if (isSecretPathMatch) {
+          req.url = mcpPath;
+        }
         if (authMode === 'oauth') {
           const runtime = oauthRuntime!;
           const bearer = extractBearer(req);
@@ -1221,23 +1252,68 @@ export async function startHttpTransport(
         }
 
         const provided = extractBearer(req) ?? extractApiKey(req);
-        if (authMode === 'token' && !matchesAnyCredential(provided, credentials)) {
-          writeJson(
-            res,
-            401,
-            {
-              error: 'unauthorized',
-              message: 'Valid static credential required in Authorization: Bearer or X-API-Key',
-            },
-            { 'www-authenticate': 'Bearer realm="folderforge-mcp"' }
-          );
-          return;
+        let verifiedCredential: string | undefined;
+        let builtinExpiryCheck: RequestCredentialCheck | undefined;
+
+        if (authMode === 'token') {
+          if (isSecretPathMatch && primaryStaticCredential !== undefined) {
+            verifiedCredential = primaryStaticCredential;
+          } else if (matchesAnyCredential(provided, credentials)) {
+            verifiedCredential = provided;
+          } else if (
+            provided &&
+            builtinOAuthGateway &&
+            primaryStaticCredential !== undefined
+          ) {
+            const verifiedBuiltin = builtinOAuthGateway.verifyAccessToken(provided);
+            if (verifiedBuiltin) {
+              const expiresAtMs = Math.ceil(verifiedBuiltin.expiresAt + 5) * 1000;
+              verifiedCredential = primaryStaticCredential;
+              builtinExpiryCheck = {
+                expiresAtMs,
+                requireFresh: () => {
+                  if (Date.now() < expiresAtMs) return true;
+                  writeJson(
+                    res,
+                    401,
+                    { error: 'invalid_token', message: 'OAuth access token expired' },
+                    { 'www-authenticate': builtinOAuthGateway.buildWwwAuthenticateChallenge(req) }
+                  );
+                  return false;
+                },
+              };
+            }
+          }
+
+          if (!verifiedCredential) {
+            writeJson(
+              res,
+              401,
+              {
+                error: 'unauthorized',
+                message: 'Valid static credential or Built-in OAuth 2.0 access token required',
+              },
+              {
+                'www-authenticate': builtinOAuthGateway
+                  ? builtinOAuthGateway.buildWwwAuthenticateChallenge(req)
+                  : 'Bearer realm="folderforge-mcp"',
+              }
+            );
+            return;
+          }
         }
-        // Headers on an auth-none endpoint are not credentials: never promote
-        // an unverified caller to a static-token principal.
-        const verifiedCredential = authMode === 'token' ? provided : undefined;
-        await handleMcp(req, res, agentPrincipalFromCredential(verifiedCredential),
-          managedAuthority && verifiedCredential ? createHash('sha256').update(verifiedCredential).digest('hex') : undefined);
+
+        const credDigest =
+          managedAuthority && verifiedCredential
+            ? createHash('sha256').update(verifiedCredential).digest('hex')
+            : undefined;
+        if (builtinExpiryCheck) {
+          await withOAuthRequestExpiry(builtinExpiryCheck.expiresAtMs!, () =>
+            handleMcp(req, res, agentPrincipalFromCredential(verifiedCredential), credDigest, builtinExpiryCheck)
+          );
+        } else {
+          await handleMcp(req, res, agentPrincipalFromCredential(verifiedCredential), credDigest);
+        }
         return;
       }
 

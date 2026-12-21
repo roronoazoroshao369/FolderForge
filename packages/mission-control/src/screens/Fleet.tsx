@@ -17,6 +17,7 @@ import { useAction, useApi } from '../hooks';
 import { openAiTunnelUiState, openAiTunnelStopToast } from '../fleet-openai-tunnel';
 import { FolderPicker } from '../FolderPicker';
 import { FleetPublicTunnelModal } from '../TunnelProviderPicker';
+import { PublicNoAuthConsentCard, WebMcpConnectPanel } from '../WebMcpConnectPanel';
 import { fleetDeleteRetryChoices, retryFleetDeletion, type FleetDeleteFailure, type FleetDeleteResponse } from '../fleet-delete-retry';
 import { fleetPortEditBlockReason, FleetCreatePort, FleetPortEditor, useFleetPortDraft } from '../FleetPorts';
 import {
@@ -588,6 +589,24 @@ export function FleetScreen() {
     return () => { cancelled = true; };
   }, [fleet.data?.instances]);
 
+  const deepLinkedRef = useRef(false);
+  useEffect(() => {
+    if (deepLinkedRef.current || instances.length === 0 || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const wantConnect = params.get('connect');
+    const wantAuth = params.get('auth');
+    if (wantConnect && instances.some(i => i.id === wantConnect)) {
+      deepLinkedRef.current = true;
+      setConnectId(wantConnect);
+    } else if (wantAuth) {
+      const target = instances.find(i => i.id === wantAuth);
+      if (target) {
+        deepLinkedRef.current = true;
+        setAuthFor(target);
+      }
+    }
+  }, [instances]);
+
   // Keep the selection, not a cached configuration, across independent polls.
   const connectFor = instances.find(instance => instance.id === connectId);
   useEffect(() => {
@@ -596,7 +615,7 @@ export function FleetScreen() {
   // A failed poll retains old data. Suppress setup links, not the tunnel record
   // that still prevents offering a second Cloudflare action.
   const canShowPublicUrl = (instance: FleetInstance) =>
-    fleet.error === null && tunnels.error === null && instance.authMode !== 'none';
+    fleet.error === null && tunnels.error === null && (instance.authMode !== 'none' || instance.allowPublicNoAuth === true);
   const connectionTunnel = connectFor && canShowPublicUrl(connectFor) ? tunnelByPort.get(connectFor.port) : undefined;
   const oauthMissing = authMode === 'oauth' && (!oauthResource.trim() || !oauthIssuer.trim());
 
@@ -914,6 +933,13 @@ export function FleetScreen() {
                       <div className="flex flex-wrap gap-1.5">
                         <Button
                           size="sm"
+                          variant="primary"
+                          onClick={() => setConnectId(instance.id)}
+                        >
+                          <Plug size={11} aria-hidden /> Web AI / OAuth 2.0
+                        </Button>
+                        <Button
+                          size="sm"
                           variant="subtle"
                           onClick={() => {
                             void navigator.clipboard
@@ -1022,7 +1048,7 @@ export function FleetScreen() {
                     ) : null}
                     <Button size="sm" variant="ghost" onClick={() => setLogsFor(instance)}><ScrollText size={13} aria-hidden /> Logs</Button>
                     <Button size="sm" variant="ghost" onClick={() => setConnectId(instance.id)}><Plug size={13} aria-hidden /> Connect</Button>
-                    {instance.state === 'running' && !tunnel && instance.authMode !== 'none' ? (
+                    {instance.state === 'running' && !tunnel && (instance.authMode !== 'none' || instance.allowPublicNoAuth === true) ? (
                       <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => setTunnelFor(instance)}>
                         <Share2 size={13} aria-hidden /> Public Tunnel
                       </Button>
@@ -1049,8 +1075,8 @@ export function FleetScreen() {
                       </Button>
                     )}
                   </div>
-                  {instance.authMode === 'none' && instance.state === 'running' && !tunnel ? (
-                    <div className="text-xs text-muted">Public tunnel exposure is disabled until authentication is enabled.</div>
+                  {instance.authMode === 'none' && instance.allowPublicNoAuth !== true && instance.state === 'running' && !tunnel ? (
+                    <div className="text-xs text-muted">Public tunnel exposure is disabled until authentication (or Public No-Auth opt-in) is enabled.</div>
                   ) : null}
                 </div>
               );
@@ -1215,9 +1241,25 @@ export function FleetScreen() {
       ) : null}
       {logsFor ? <LogsModal instance={instances.find(instance => instance.id === logsFor.id) ?? logsFor} onClose={() => setLogsFor(null)} /> : null}
       {connectFor ? (
-        <ConnectModal instance={connectFor} publicUrl={connectionTunnel?.publicUrl}
-          publicTunnelState={connectionTunnel?.state} fleetUnavailable={fleet.error !== null}
-          tunnelsUnavailable={tunnels.error !== null} onClose={() => setConnectId(null)} />
+        <ConnectModal
+          instance={connectFor}
+          publicUrl={connectionTunnel?.publicUrl}
+          publicTunnelState={connectionTunnel?.state}
+          fleetUnavailable={fleet.error !== null}
+          tunnelsUnavailable={tunnels.error !== null}
+          onRequestStartTunnel={
+            connectFor.state === 'running' &&
+            !connectionTunnel &&
+            (connectFor.authMode !== 'none' || connectFor.allowPublicNoAuth === true)
+              ? () => {
+                  const target = connectFor;
+                  setConnectId(null);
+                  setTunnelFor(target);
+                }
+              : undefined
+          }
+          onClose={() => setConnectId(null)}
+        />
       ) : null}
     </div>
   );
@@ -1453,8 +1495,10 @@ function AuthModal(props: {
   onClose: () => void;
   onSaved: (credential: OneTimeCredential | null) => void;
 }) {
-  const action = useAction();
   const [mode, setMode] = useState<FleetAuthMode>(props.instance.authMode);
+  const [allowPublicNoAuth, setAllowPublicNoAuth] = useState<boolean>(
+    props.instance.allowPublicNoAuth === true,
+  );
   const [apiKey, setApiKey] = useState('');
   const [resource, setResource] = useState(props.instance.oauth?.resource ?? '');
   const [issuer, setIssuer] = useState(props.instance.oauth?.issuer ?? '');
@@ -1462,12 +1506,18 @@ function AuthModal(props: {
   const [readScope, setReadScope] = useState(props.instance.oauth?.readScope ?? 'folderforge:read');
   const [writeScope, setWriteScope] = useState(props.instance.oauth?.writeScope ?? 'folderforge:write');
   const [registration, setRegistration] = useState<string>(props.instance.oauth?.clientRegistration ?? 'cimd');
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const save = async () => {
     setError(null);
+    setBusy(true);
     try {
-      const body: Record<string, unknown> = { mode };
+      const body: Record<string, unknown> = {
+        mode,
+        autoRestartRunning: true,
+      };
+      if (mode === 'none') body.allowPublicNoAuth = allowPublicNoAuth;
       if (mode === 'api-key' && apiKey.trim()) body.apiKey = apiKey.trim();
       if (mode === 'oauth') {
         body.oauth = oauthBody({ resource, issuer, scopes, readScope, writeScope, clientRegistration: registration });
@@ -1487,6 +1537,8 @@ function AuthModal(props: {
       props.onSaved(next);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -1498,25 +1550,41 @@ function AuthModal(props: {
             {AUTH_MODES.map((value) => <option key={value} value={value}>{authLabel(value)}</option>)}
           </Select>
         </Field>
+        {(mode === 'token' || mode === 'api-key') ? (
+          <Banner tone="info">
+            <strong>Built-in 1-Click OAuth 2.0 &amp; Secret URL enabled automatically!</strong> Keep <Code>{authLabel(mode)}</Code> and open <strong>Connect</strong> on the Fleet card to copy ready-to-use <Code>OAuth 2.0</Code> (Client ID, Secret, Authorize/Token URL) or safe <Code>&quot;Không&quot;</Code> URLs for Web AI with zero external setup.
+          </Banner>
+        ) : null}
         {mode === 'api-key' ? (
           <Field label="API key (optional)"><Input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="Leave blank to generate a new API key" /></Field>
         ) : null}
         {mode === 'oauth' ? (
-          <div className="grid gap-3 md:grid-cols-2">
-            <Field label="OAuth resource"><Input value={resource} onChange={(event) => setResource(event.target.value)} /></Field>
-            <Field label="Issuer"><Input value={issuer} onChange={(event) => setIssuer(event.target.value)} /></Field>
-            <Field label="Scopes"><Input value={scopes} onChange={(event) => setScopes(event.target.value)} /></Field>
-            <Field label="Registration"><Select value={registration} onChange={(event) => setRegistration(event.target.value)}><option value="cimd">CIMD</option><option value="dcr">DCR</option><option value="predefined">Predefined</option></Select></Field>
-            <Field label="Read scope"><Input value={readScope} onChange={(event) => setReadScope(event.target.value)} /></Field>
-            <Field label="Write scope"><Input value={writeScope} onChange={(event) => setWriteScope(event.target.value)} /></Field>
+          <div className="grid gap-3">
+            <Banner tone="info">
+              <strong>External Enterprise IdP Only (Auth0 / Okta / Keycloak):</strong> For instant Web AI OAuth 2.0 without an external IdP, select <strong>Bearer token</strong> above and click <strong>Connect</strong> on the Fleet card instead!
+            </Banner>
+            <div className="grid gap-3 md:grid-cols-2">
+              <Field label="OAuth resource"><Input value={resource} onChange={(event) => setResource(event.target.value)} /></Field>
+              <Field label="Issuer"><Input value={issuer} onChange={(event) => setIssuer(event.target.value)} /></Field>
+              <Field label="Scopes"><Input value={scopes} onChange={(event) => setScopes(event.target.value)} /></Field>
+              <Field label="Registration"><Select value={registration} onChange={(event) => setRegistration(event.target.value)}><option value="cimd">CIMD</option><option value="dcr">DCR</option><option value="predefined">Predefined</option></Select></Field>
+              <Field label="Read scope"><Input value={readScope} onChange={(event) => setReadScope(event.target.value)} /></Field>
+              <Field label="Write scope"><Input value={writeScope} onChange={(event) => setWriteScope(event.target.value)} /></Field>
+            </div>
           </div>
         ) : null}
-        {mode === 'none' ? <Banner tone="warn">No auth is allowed only for local loopback use. Cloudflare exposure will be blocked.</Banner> : null}
+        {mode === 'none' ? (
+          <PublicNoAuthConsentCard
+            checked={allowPublicNoAuth}
+            onChange={setAllowPublicNoAuth}
+            trustedHostEnabled={props.instance.terminalExecution === 'trusted-host'}
+          />
+        ) : null}
         {(mode === 'token' || mode === 'api-key') && mode !== props.instance.authMode ? (
           <Banner tone="warn">Changing to this mode issues a fresh credential exactly once.</Banner>
         ) : null}
-        <ErrorNote message={error ?? action.error} />
-        <div className="flex justify-end gap-2"><Button variant="ghost" onClick={props.onClose}>Cancel</Button><Button variant="primary" busy={action.busy} onClick={() => void save()}>Apply auth</Button></div>
+        <ErrorNote message={error} />
+        <div className="flex justify-end gap-2"><Button variant="ghost" onClick={props.onClose}>Cancel</Button><Button variant="primary" busy={busy} onClick={() => void save()}>Apply auth</Button></div>
       </div>
     </Modal>
   );
@@ -1667,10 +1735,12 @@ function secureTunnelSupervisorLabel(instance: FleetInstance): string {
 
 export function ConnectModal(props: {
   instance: FleetInstance; publicUrl?: string; publicTunnelState?: string;
-  fleetUnavailable?: boolean; tunnelsUnavailable?: boolean; onClose: () => void;
+  fleetUnavailable?: boolean; tunnelsUnavailable?: boolean;
+  onRequestStartTunnel?: () => void;
+  onClose: () => void;
 }) {
   const toast = useToast();
-  const title = `Connect a client — ${props.instance.id}`;
+  const title = `Connect Web AI & IDE — ${props.instance.id}`;
   if (props.fleetUnavailable) {
     return (
       <Modal open title={title} onClose={props.onClose}>
@@ -1699,11 +1769,13 @@ export function ConnectModal(props: {
     props.instance.authMode === 'oauth'
       ? 'This endpoint uses OAuth protected-resource discovery. Use an MCP client that supports OAuth; do not paste a static credential.'
       : props.instance.authMode === 'none'
-        ? 'This endpoint has no application authentication and is intentionally loopback-only.'
-        : `Paste the ${props.instance.authMode === 'api-key' ? 'API key' : 'bearer token'} shown at provision/rotation time.`;
+        ? props.instance.allowPublicNoAuth
+          ? 'Public No-Auth opt-in is active: any caller with the endpoint URL can invoke tools without credentials.'
+          : 'This endpoint has no application authentication and is intentionally loopback-only.'
+        : `Built-in 1-Click OAuth 2.0 & Secret-Path URL are active below, or paste the ${props.instance.authMode === 'api-key' ? 'API key' : 'bearer token'} for desktop IDE clients.`;
   return (
     <Modal open title={title} onClose={props.onClose}>
-      <div className="grid gap-3">
+      <div className="grid gap-3 min-w-0">
         {props.publicUrl ? (
           <Banner tone="info">
             Cloudflare tunnel state reported by Fleet: {props.publicTunnelState ?? 'unknown'}.
@@ -1722,7 +1794,18 @@ export function ConnectModal(props: {
             A ChatGPT connection is not verified here.
           </Banner>
         ) : null}
-        <pre className="overflow-auto rounded-[4px] border border-border bg-well p-3 font-mono text-[11px] leading-relaxed">{snippet}</pre>
+        <WebMcpConnectPanel
+          fleetId={props.instance.id}
+          publicUrl={props.publicUrl}
+          desktopSnippet={snippet}
+          onRequestStartTunnel={props.onRequestStartTunnel}
+        />
+        <details className="rounded-[4px] border border-border-soft bg-panel p-2.5 text-xs">
+          <summary className="cursor-pointer font-medium text-secondary">
+            Direct IDE mcpServers JSON ({endpoint})
+          </summary>
+          <pre className="mt-2 overflow-auto rounded-[4px] border border-border bg-well p-3 font-mono text-[11px] leading-relaxed">{snippet}</pre>
+        </details>
         <div className="flex justify-end gap-2"><Button size="sm" onClick={() => navigator.clipboard.writeText(snippet).then(() => toast('success', 'Client config copied')).catch(() => undefined)}><Copy size={13} aria-hidden /> Copy config</Button><Button size="sm" variant="ghost" onClick={props.onClose}>Done</Button></div>
       </div>
     </Modal>

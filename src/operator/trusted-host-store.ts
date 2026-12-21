@@ -306,7 +306,7 @@ export class TrustedHostStore {
   }
 
   validateGrant(identity: ConsentIdentity, tuple: FleetProfileTuple): boolean {
-    if (identity.authMode === 'none' || !hasCurrentToolSurface(tuple, identity) ||
+    if ((identity.authMode === 'none' && identity.allowPublicNoAuth !== true) || !hasCurrentToolSurface(tuple, identity) ||
         this.currentRevocationGeneration(identity) !== identity.revocationGeneration) return false;
     const grant = this.readGrantByScope(scopeDigest(tuple, identity));
     return grant !== null && grant.instanceId === identity.instanceId;

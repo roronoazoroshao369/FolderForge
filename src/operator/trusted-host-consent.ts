@@ -67,7 +67,8 @@ export class TrustedHostConsentService {
   private identityFor(instanceId: string, tokenUpgrade = false, fresh = false): ConsentIdentity {
     const record = fresh ? this.deps.fleet.getCurrentForAuthorization?.(instanceId) : this.deps.fleet.get(instanceId);
     if (!record) throw new Error('FLEET_AUTHORITY_UNAVAILABLE');
-    if (record.authMode === 'none' && !tokenUpgrade) throw new Error('TRUSTED_HOST_AUTH_REQUIRED');
+    const explicitPublicNoAuth = record.authMode === 'none' && !tokenUpgrade && record.allowPublicNoAuth === true;
+    if (record.authMode === 'none' && !tokenUpgrade && !explicitPublicNoAuth) throw new Error('TRUSTED_HOST_AUTH_REQUIRED');
     if (tokenUpgrade && record.authMode !== 'none') throw new Error('INVALID_TOKEN_UPGRADE');
     const workspaceRealpath = canonicalExistingPath(record.projectPath);
     const identity: ConsentIdentity = {
@@ -77,6 +78,7 @@ export class TrustedHostConsentService {
       workspaceRealpath,
       workspaceFingerprint: workspaceFingerprint(workspaceRealpath),
       authMode: tokenUpgrade ? 'token' : record.authMode,
+      ...(explicitPublicNoAuth ? { allowPublicNoAuth: true } : {}),
       revocationGeneration: 0,
       vibeLiteSurfaceRevision: VIBE_LITE_SURFACE_REVISION,
     };
@@ -138,7 +140,7 @@ export class TrustedHostConsentService {
 
   status(instanceId: string, requestId?: string): RedactedConsentView {
     const record = this.deps.fleet.get(instanceId);
-    if (record.authMode === 'none' && !requestId) {
+    if (record.authMode === 'none' && record.allowPublicNoAuth !== true && !requestId) {
       // "No auth" is a supported one-click onboarding state, never a grant.
       return { status: 'not_requested', instanceId };
     }
@@ -154,7 +156,7 @@ export class TrustedHostConsentService {
       }
       const grant = this.deps.store.readGrantByScope(requested.scopeHash);
       if (grant?.requestId === requested.requestId) {
-        return { status: 'approved', instanceId, requestId: requested.requestId };
+        return { status: 'approved', instanceId, requestId: grant.requestId };
       }
     }
     if (requested && !requested.consumedAt && requested.expiresAt > this.deps.now()) {
@@ -264,7 +266,7 @@ export class TrustedHostConsentService {
     this.checkOperator(principal);
     this.assertWritable();
     const record = this.deps.fleet.get(instanceId);
-    if (record.authMode !== 'none' &&
+    if ((record.authMode !== 'none' || record.allowPublicNoAuth === true) &&
         record.toolsPreset === tuple.toolsPreset &&
         record.policyMode === tuple.policyMode &&
         record.terminalExecution === tuple.terminalExecution) {
@@ -274,7 +276,7 @@ export class TrustedHostConsentService {
         }
       } catch { /* Never interpret stale/revoked metadata as authority. */ }
     }
-    const requiresTokenUpgrade = record.authMode === 'none';
+    const requiresTokenUpgrade = record.authMode === 'none' && record.allowPublicNoAuth !== true;
     if (record.pid !== undefined || record.sessionId !== undefined ||
         record.lastError?.startsWith('FLEET_PROFILE_STOP_UNVERIFIED')) {
       throw new Error('FLEET_CHILD_TERMINATION_UNVERIFIED');

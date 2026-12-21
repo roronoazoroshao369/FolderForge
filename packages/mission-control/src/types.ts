@@ -23,6 +23,7 @@ export interface FleetInstance {
   /** @deprecated Legacy compatibility field; danger mode itself bypasses approvals. */
   allowCriticalInDanger?: boolean;
   authMode: FleetAuthMode;
+  allowPublicNoAuth?: boolean;
   oauth?: FleetOAuthConfig;
   openAiTunnel?: {
     tunnelId: string;

@@ -10,7 +10,7 @@ type ProfileValues = {
 
 const INSTANCE_FIELDS = new Set<keyof FleetInstance>([
   'id', 'name', 'projectPath', 'port', 'toolsPreset', 'policyMode', 'terminalExecution',
-  'authMode', 'oauth', 'tokenSha256', 'openAiTunnel', 'autoRestart', 'state',
+  'authMode', 'allowPublicNoAuth', 'oauth', 'tokenSha256', 'openAiTunnel', 'autoRestart', 'state',
   'sessionId', 'pid', 'leaseId', 'createdAt', 'createdBy', 'updatedAt', 'lastError', 'workspaceReattached',
 ]);
 const TUNNEL_FIELDS = new Set<keyof FleetOpenAiTunnel>([
@@ -100,7 +100,7 @@ function validProfile(value: RawObject, enums: ProfileValues): boolean {
   if (!inSet(value.toolsPreset, enums.toolsPresets) || !inSet(value.policyMode, enums.policyModes) ||
       !inSet(value.terminalExecution, ['sandbox-required', 'trusted-host']) ||
       !inSet(value.authMode, enums.authModes) ||
-      (value.terminalExecution === 'trusted-host' && value.authMode === 'none')) return false;
+      (value.terminalExecution === 'trusted-host' && value.authMode === 'none' && value.allowPublicNoAuth !== true)) return false;
   if (value.authMode === 'oauth') return value.tokenSha256 === undefined && validOauth(value.oauth);
   if (value.oauth !== undefined) return false;
   if (value.authMode === 'none') return value.tokenSha256 === undefined;
@@ -115,6 +115,7 @@ function validInstance(value: unknown, enums: ProfileValues): value is FleetInst
     typeof value.name === 'string' && absolutePath(value.projectPath) &&
     typeof value.port === 'number' && Number.isInteger(value.port) && value.port >= 1024 && value.port <= 65535 &&
     isoDate(value.createdAt) && isoDate(value.updatedAt) && text(value.createdBy) &&
+    (value.allowPublicNoAuth === undefined || (value.authMode === 'none' && typeof value.allowPublicNoAuth === 'boolean')) &&
     (value.autoRestart === undefined || typeof value.autoRestart === 'boolean') &&
     (value.workspaceReattached === undefined || value.workspaceReattached === true) &&
     (value.openAiTunnel === undefined || validTunnel(value.openAiTunnel));

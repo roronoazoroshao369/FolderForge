@@ -3,6 +3,7 @@ import {
   Cloud,
   Copy,
   MessageSquare,
+  Plug,
   RefreshCw,
   Share2,
   Shield,
@@ -16,6 +17,7 @@ import {
   getTunnelProviderMeta,
   resolveTunnelProviders,
 } from '../TunnelProviderPicker';
+import { WebMcpConnectPanel } from '../WebMcpConnectPanel';
 import {
   Banner,
   Button,
@@ -26,6 +28,7 @@ import {
   ErrorNote,
   Field,
   Input,
+  Modal,
   PageHeader,
   SkeletonRows,
   StatePill,
@@ -64,6 +67,7 @@ export function TunnelsScreen() {
   const [ngrokAuthtoken, setNgrokAuthtoken] = useState('');
   const [installBusy, setInstallBusy] = useState<'cloudflare' | 'bore' | null>(null);
   const [installError, setInstallError] = useState<string | null>(null);
+  const [webConnectTunnel, setWebConnectTunnel] = useState<TunnelRecord | null>(null);
 
   // Collapsible Advanced Integrations state (auto-expands whenever configured or displaying errors)
   const [cfExpanded, setCfExpanded] = useState(false);
@@ -456,6 +460,13 @@ export function TunnelsScreen() {
                       {t.publicUrl}
                     </a>
                     <div className="flex flex-wrap gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => setWebConnectTunnel(t)}
+                      >
+                        <Plug size={11} aria-hidden="true" /> Web AI / OAuth 2.0
+                      </Button>
                       <Button
                         size="sm"
                         variant="subtle"
@@ -885,6 +896,29 @@ export function TunnelsScreen() {
           </Card>
         )}
       </div>
+      {webConnectTunnel ? (
+        <Modal
+          open
+          title={`Web AI (OAuth 2.0 & Non-Auth) — :${webConnectTunnel.targetPort}`}
+          onClose={() => setWebConnectTunnel(null)}
+        >
+          <div className="grid gap-3 min-w-0">
+            <WebMcpConnectPanel
+              fleetId={
+                (fleet.data?.instances ?? []).find(
+                  (inst) => inst.port === webConnectTunnel.targetPort,
+                )?.id
+              }
+              publicUrl={webConnectTunnel.publicUrl}
+            />
+            <div className="flex justify-end">
+              <Button size="sm" variant="ghost" onClick={() => setWebConnectTunnel(null)}>
+                Done
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
     </div>
   );
 }

@@ -488,7 +488,7 @@ export class FleetProfileTransaction {
             sha(tokenUpgrade.token) !== tokenUpgrade.tokenSha256) {
           throw new Error('INVALID_FLEET_TOKEN_UPGRADE');
         }
-      } else if (tuple.terminalExecution === 'trusted-host' && record.authMode === 'none') {
+      } else if (tuple.terminalExecution === 'trusted-host' && record.authMode === 'none' && record.allowPublicNoAuth !== true) {
         throw new Error('TRUSTED_HOST_AUTH_REQUIRED');
       }
       const updated: FleetInstance = {

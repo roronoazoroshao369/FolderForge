@@ -136,6 +136,10 @@ export function provisionTools(): ToolDefinition[] {
               'Deprecated compatibility input; ignored. policyMode "danger" already bypasses approval requirements.',
           },
           authMode: { type: 'string', enum: [...FLEET_AUTH_MODES] },
+          allowPublicNoAuth: {
+            type: 'boolean',
+            description: 'Explicit operator opt-in allowing authMode "none" to run with trusted-host execution and public tunnel exposure.',
+          },
           apiKey: { type: 'string', description: 'Optional operator-provided API key; omit to generate one.' },
           oauth: oauthSchema,
         },
@@ -145,17 +149,19 @@ export function provisionTools(): ToolDefinition[] {
       handler: async (args, ctx) =>
         guardAsync(async () => {
           const projectPath = resolveFolder(String(args.projectPath), ctx);
+          const parsedCreateOauth = oauthFromArgs(args.oauth);
           const created = await ctx.container.fleet.createWithAvailablePort({
             projectPath,
-            name: args.name !== undefined ? String(args.name) : undefined,
-            port: args.port !== undefined ? Number(args.port) : undefined,
-            toolsPreset: args.toolsPreset !== undefined ? String(args.toolsPreset) : undefined,
-            policyMode: args.policyMode !== undefined ? String(args.policyMode) : undefined,
-            terminalExecution: args.terminalExecution as FleetTerminalExecution | undefined,
-            allowCriticalInDanger: args.allowCriticalInDanger === true ? true : undefined,
-            authMode: args.authMode !== undefined ? (String(args.authMode) as FleetAuthMode) : undefined,
-            apiKey: args.apiKey !== undefined ? String(args.apiKey) : undefined,
-            oauth: oauthFromArgs(args.oauth),
+            ...(args.name !== undefined ? { name: String(args.name) } : {}),
+            ...(args.port !== undefined ? { port: Number(args.port) } : {}),
+            ...(args.toolsPreset !== undefined ? { toolsPreset: String(args.toolsPreset) } : {}),
+            ...(args.policyMode !== undefined ? { policyMode: String(args.policyMode) } : {}),
+            ...(args.terminalExecution !== undefined ? { terminalExecution: args.terminalExecution as FleetTerminalExecution } : {}),
+            ...(args.allowCriticalInDanger === true ? { allowCriticalInDanger: true } : {}),
+            ...(args.authMode !== undefined ? { authMode: String(args.authMode) as FleetAuthMode } : {}),
+            ...(typeof args.allowPublicNoAuth === 'boolean' ? { allowPublicNoAuth: args.allowPublicNoAuth } : {}),
+            ...(args.apiKey !== undefined ? { apiKey: String(args.apiKey) } : {}),
+            ...(parsedCreateOauth !== undefined ? { oauth: parsedCreateOauth } : {}),
             actor: actorOf(ctx),
           }, () => {
             if (ctx.control?.signal?.aborted) throw new Error('FLEET_REQUEST_CANCELLED');
@@ -460,6 +466,7 @@ export function provisionTools(): ToolDefinition[] {
         properties: {
           id: { type: 'string' },
           mode: { type: 'string', enum: [...FLEET_AUTH_MODES] },
+          allowPublicNoAuth: { type: 'boolean' },
           apiKey: { type: 'string' },
           oauth: oauthSchema,
         },
@@ -468,10 +475,12 @@ export function provisionTools(): ToolDefinition[] {
       },
       handler: async (args, ctx) =>
         guard(() => {
+          const parsedOauth = oauthFromArgs(args.oauth);
           const result = ctx.container.fleet.setAuth(String(args.id), {
             mode: String(args.mode) as FleetAuthMode,
-            apiKey: args.apiKey !== undefined ? String(args.apiKey) : undefined,
-            oauth: oauthFromArgs(args.oauth),
+            ...(typeof args.allowPublicNoAuth === 'boolean' ? { allowPublicNoAuth: args.allowPublicNoAuth } : {}),
+            ...(args.apiKey !== undefined ? { apiKey: String(args.apiKey) } : {}),
+            ...(parsedOauth !== undefined ? { oauth: parsedOauth } : {}),
           });
           ctx.container.audit.record({
             type: 'provision_event',

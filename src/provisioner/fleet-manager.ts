@@ -122,6 +122,8 @@ export interface FleetInstance {
   allowCriticalInDanger?: boolean | undefined;
   /** Operator-facing auth mode. `api-key` maps to core static-token auth + apiKeys. */
   authMode: FleetAuthMode;
+  /** Explicit operator opt-in allowing authMode=none with trusted-host execution & public tunnel exposure. */
+  allowPublicNoAuth?: boolean;
   /** Non-secret OAuth resource-server configuration. */
   oauth?: FleetOAuthConfig;
   /** SHA-256 of a static token/API key. Raw values are never stored in fleet.json. */
@@ -996,6 +998,7 @@ export class FleetManager {
     /** @deprecated Compatibility input; ignored because danger mode is autonomous. */
     allowCriticalInDanger?: boolean;
     authMode?: FleetAuthMode;
+    allowPublicNoAuth?: boolean;
     apiKey?: string;
     oauth?: Partial<FleetOAuthConfig>;
     actor?: string;
@@ -1027,6 +1030,7 @@ export class FleetManager {
     if (!(FLEET_AUTH_MODES as readonly string[]).includes(authMode)) {
       throw new Error(`Unknown auth mode: ${authMode} (allowed: ${FLEET_AUTH_MODES.join(', ')})`);
     }
+    const allowPublicNoAuth = authMode === 'none' && input.allowPublicNoAuth === true;
 
     const terminalExecution = input.terminalExecution ??
       (this.allowTrustedHostExecution ? 'trusted-host' : 'sandbox-required');
@@ -1036,7 +1040,7 @@ export class FleetManager {
     if (terminalExecution === 'trusted-host' && !this.allowTrustedHostExecution) {
       throw new Error('Trusted host execution requires operator startup opt-in: terminal.sandbox.mode=process and requireInDanger=false.');
     }
-    if (terminalExecution === 'trusted-host' && authMode === 'none') {
+    if (terminalExecution === 'trusted-host' && authMode === 'none' && !allowPublicNoAuth) {
       throw new Error('Trusted host execution requires authenticated MCP access.');
     }
 
@@ -1065,6 +1069,7 @@ export class FleetManager {
       policyMode,
       terminalExecution,
       authMode,
+      ...(allowPublicNoAuth ? { allowPublicNoAuth: true } : {}),
       ...(oauth ? { oauth } : {}),
       ...(credential ? { tokenSha256: sha256(credential) } : {}),
       state: 'stopped',
@@ -1109,7 +1114,7 @@ export class FleetManager {
     let managedGrant: WorkspaceGrantContext | undefined;
     let managedConfigSha256: string | undefined;
     if (record.terminalExecution === 'trusted-host') {
-      if (record.authMode === 'none') throw new Error('TRUSTED_HOST_AUTH_REQUIRED');
+      if (record.authMode === 'none' && record.allowPublicNoAuth !== true) throw new Error('TRUSTED_HOST_AUTH_REQUIRED');
       if (managed || this.requiresTrustedHostGrant(record)) {
         const consent = this.trustedHostConsent ?? this.consentResolver?.();
         if (!consent) throw new Error('TRUSTED_HOST_CONSENT_REQUIRED');
@@ -1367,7 +1372,7 @@ export class FleetManager {
 
   private setAuthUnlocked(
     id: string,
-    input: { mode: FleetAuthMode; apiKey?: string; oauth?: Partial<FleetOAuthConfig> },
+    input: { mode: FleetAuthMode; allowPublicNoAuth?: boolean; apiKey?: string; oauth?: Partial<FleetOAuthConfig> },
   ): { instance: FleetInstance; token?: string; apiKey?: string; restartRequired: boolean } {
     const record = this.mutable(id);
     if (tunnelStopUnverified(record.openAiTunnel)) throw new Error(TUNNEL_STOP_UNVERIFIED);
@@ -1389,10 +1394,13 @@ export class FleetManager {
       oauth = normalizeOauth(input.oauth);
     }
 
-    if (input.mode === 'none' && record.terminalExecution === 'trusted-host') {
+    const allowPublicNoAuth = input.mode === 'none' && input.allowPublicNoAuth === true;
+    if (input.mode === 'none' && record.terminalExecution === 'trusted-host' && !allowPublicNoAuth) {
       throw new Error('Cannot disable authentication while trusted host execution is enabled.');
     }
     record.authMode = input.mode;
+    if (allowPublicNoAuth) record.allowPublicNoAuth = true;
+    else delete record.allowPublicNoAuth;
     if (oauth) record.oauth = oauth;
     else delete record.oauth;
     if (credential) record.tokenSha256 = sha256(credential);
@@ -1406,6 +1414,29 @@ export class FleetManager {
       ...(apiKey ? { apiKey } : {}),
       restartRequired: record.state === 'running' || record.state === 'starting',
     };
+  }
+
+  /**
+   * Read the primary static credential stored in the mode-0600 Fleet YAML so
+   * owner-authenticated Dashboard Web-MCP connection endpoints can derive
+   * Built-in OAuth 2.0 & Secret-Path URL credentials without exposing the raw token.
+   */
+  readPrimaryCredentialForOwner(id: string): string | undefined {
+    const record = this.mutable(id);
+    if (record.authMode !== 'token' && record.authMode !== 'api-key') return undefined;
+    try {
+      const yaml = readFileSync(this.configPathFor(id), 'utf8');
+      const match = record.authMode === 'token'
+        ? /^ {4}token: ("(?:[^"\\]|\\.)*")$/m.exec(yaml)
+        : /^ {6}- ("(?:[^"\\]|\\.)*")$/m.exec(yaml);
+      if (!match?.[1]) return undefined;
+      const parsed = JSON.parse(match[1]) as unknown;
+      if (typeof parsed !== 'string' || !parsed) return undefined;
+      if (record.tokenSha256 && sha256(parsed) !== record.tokenSha256) return undefined;
+      return parsed;
+    } catch {
+      return undefined;
+    }
   }
 
   rotateToken(id: string): { instance: FleetInstance; token: string; restartRequired: boolean } {
@@ -1854,7 +1885,7 @@ export class FleetManager {
       const cached = this.instances.find((item) => item.id === id);
       const fingerprint = (value: FleetInstance) => JSON.stringify([
         value.toolsPreset, value.policyMode, value.terminalExecution,
-        value.authMode, value.updatedAt, value.autoRestart, value.tokenSha256,
+        value.authMode, value.allowPublicNoAuth, value.updatedAt, value.autoRestart, value.tokenSha256,
         value.oauth, value.projectPath, value.workspaceReattached,
       ]);
       if (!cached) throw new Error(`Unknown fleet instance: ${id}`);
@@ -2013,7 +2044,7 @@ export class FleetManager {
       if (profile === 'trusted-host' && !this.allowTrustedHostExecution) {
         throw new Error('Trusted host execution requires operator startup opt-in: terminal.sandbox.mode=process and requireInDanger=false.');
       }
-      if (profile === 'trusted-host' && record.authMode === 'none') {
+      if (profile === 'trusted-host' && record.authMode === 'none' && record.allowPublicNoAuth !== true) {
         throw new Error('Trusted host execution requires authenticated MCP access.');
       }
       const file = this.configPathFor(id);
@@ -2471,6 +2502,9 @@ export class FleetManager {
       record.policyMode,
       '--tools-preset',
       record.toolsPreset,
+      ...(record.authMode === 'none' && record.allowPublicNoAuth === true
+        ? ['--allow-unauthenticated-tunnel']
+        : []),
     ].join(' ');
   }
 
