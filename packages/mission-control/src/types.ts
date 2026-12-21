@@ -77,6 +77,8 @@ export interface TunnelRecord {
   hostname?: string;
   cfTunnelId?: string;
   dnsRecordId?: string;
+  authSource?: 'api-token' | 'connector-token';
+  dnsUpserted?: boolean;
   providerCleanup?: 'pending' | 'acknowledged';
   state: string;
   lastError?: string;
@@ -97,14 +99,36 @@ export interface OpenAiTunnelStatus {
   keyPreview?: string;
 }
 
+export interface CloudflareDiscoveredZone {
+  zoneId: string;
+  domain: string;
+  accountId: string;
+  accountName?: string;
+  status?: string;
+}
+
+export interface CloudflareConnectorStatus {
+  configured: boolean;
+  hostname?: string;
+  tunnelId?: string;
+  accountId?: string;
+  tokenPreview?: string;
+  linkedAt?: string;
+}
+
 /** Response shape of GET /cloudflare/status (token is never returned). */
 export interface CloudflareStatus {
   configured: boolean;
   accountId?: string;
+  accountName?: string;
   zoneId?: string;
   domain?: string;
   tokenPreview?: string;
+  tokenType?: 'user' | 'account' | 'zones-verified';
+  zones?: CloudflareDiscoveredZone[];
   linkedAt?: string;
+  connector?: CloudflareConnectorStatus;
+  createTokenUrl?: string;
 }
 
 export interface WorkspaceRecord {

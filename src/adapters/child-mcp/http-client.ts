@@ -883,7 +883,7 @@ export class HttpChildClient {
   private async readErrorBodyPreview(response: Response): Promise<string> {
     if (!response.body) return '';
     const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
+    const chunks: Buffer[] = [];
     let total = 0;
     const cap = Math.min(this.stderrLimit * 2, this.maxResponseBytes);
     try {
@@ -894,7 +894,7 @@ export class HttpChildClient {
         this.transport.bytesReceived += value.byteLength;
         const slice = value.byteLength > cap - total ? value.subarray(0, cap - total) : value;
         if (slice.byteLength > 0) {
-          chunks.push(slice);
+          chunks.push(Buffer.from(slice));
           total += slice.byteLength;
         }
         if (total >= cap) {
@@ -936,7 +936,7 @@ export class HttpChildClient {
 
     if (!response.body) return '';
     const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
+    const chunks: Buffer[] = [];
     let totalBytes = 0;
 
     try {
@@ -955,7 +955,7 @@ export class HttpChildClient {
             `Remote MCP response body exceeded ${this.maxResponseBytes} bytes.`
           );
         }
-        chunks.push(value);
+        chunks.push(Buffer.from(value));
       }
     } catch (error) {
       await reader.cancel().catch(() => {

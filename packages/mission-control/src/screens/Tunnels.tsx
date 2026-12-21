@@ -1,16 +1,19 @@
 import { useMemo, useState } from 'react';
 import {
-  Cloud,
+  Check,
   Copy,
   MessageSquare,
+  Pencil,
   Plug,
   RefreshCw,
   Share2,
   Shield,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
+import { CloudflareQuickConnect } from '../CloudflareQuickConnect';
 import { useAction, useApi } from '../hooks';
 import {
   TunnelProviderPicker,
@@ -60,6 +63,15 @@ export function TunnelsScreen() {
   const fleet = useApi<{ instances: FleetInstance[] }>('/fleet');
   const action = useAction();
 
+  // Cloudflare Fixed Domain Card target selection (:7410 root MCP, running Fleet, or custom port)
+  const [cfTargetKey, setCfTargetKey] = useState<string>('root:7410');
+  const [cfCustomPort, setCfCustomPort] = useState<string>('');
+
+  // Live hostname editing for running connector-token tunnels
+  const [editingTunnelId, setEditingTunnelId] = useState<string | null>(null);
+  const [editingHostname, setEditingHostname] = useState<string>('');
+  const [hostnameBusy, setHostnameBusy] = useState<boolean>(false);
+
   // Free Tunnel Hub state
   const [port, setPort] = useState('');
   const [provider, setProvider] = useState<TunnelProviderId>('auto');
@@ -69,18 +81,8 @@ export function TunnelsScreen() {
   const [installError, setInstallError] = useState<string | null>(null);
   const [webConnectTunnel, setWebConnectTunnel] = useState<TunnelRecord | null>(null);
 
-  // Collapsible Advanced Integrations state (auto-expands whenever configured or displaying errors)
-  const [cfExpanded, setCfExpanded] = useState(false);
+  // Collapsible OpenAI Secure MCP Tunnel state
   const [gptExpanded, setGptExpanded] = useState(false);
-
-  // Cloudflare Named DNS config state
-  const [cfToken, setCfToken] = useState('');
-  const [cfAccount, setCfAccount] = useState('');
-  const [cfDomain, setCfDomain] = useState('');
-  const [cfBusy, setCfBusy] = useState(false);
-  const [cfError, setCfError] = useState<string | null>(null);
-
-  // OpenAI Secure MCP Tunnel supervisor state
   const gpt = useApi<OpenAiTunnelStatus>('/openai-tunnel/status');
   const staleSupervisor = gpt.error !== null && gpt.data?.configured === true;
   const supervisorState = gpt.data?.running ? 'running' : 'not observed running';
@@ -110,6 +112,42 @@ export function TunnelsScreen() {
     port.trim().length > 0 && parsedPort === null
       ? 'Enter a valid TCP port between 1 and 65535.'
       : null;
+
+  const runningInstances = useMemo(
+    () => ((fleet.data && fleet.data.instances) || []).filter((inst) => inst.state === 'running'),
+    [fleet.data],
+  );
+
+  const resolvedCfTarget = useMemo(() => {
+    if (cfTargetKey === 'root:7410') {
+      return {
+        fleetId: undefined as string | undefined,
+        contextName: undefined as string | undefined,
+        targetPort: 7410 as number | null,
+      };
+    }
+    if (cfTargetKey.startsWith('fleet:')) {
+      const id = cfTargetKey.slice('fleet:'.length);
+      const found = runningInstances.find((inst) => inst.id === id);
+      if (found) {
+        return {
+          fleetId: found.id,
+          contextName: found.name || found.id,
+          targetPort: found.port,
+        };
+      }
+      return {
+        fleetId: undefined,
+        contextName: undefined,
+        targetPort: 7410,
+      };
+    }
+    return {
+      fleetId: undefined,
+      contextName: undefined,
+      targetPort: parseTargetPort(cfCustomPort),
+    };
+  }, [cfCustomPort, cfTargetKey, runningInstances]);
 
   const installProviderBinary = async (target: 'cloudflare' | 'bore') => {
     setInstallBusy(target);
@@ -157,41 +195,29 @@ export function TunnelsScreen() {
     }
   };
 
-  const link = async () => {
-    setCfBusy(true);
-    setCfError(null);
+  const saveTunnelHostname = async (tunnelId: string) => {
+    const cleaned = editingHostname
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .split('/')[0]!
+      .replace(/\.+$/, '');
+    if (!cleaned || hostnameBusy) return;
+    setHostnameBusy(true);
     try {
-      await api('/cloudflare/config', {
+      await api(`/tunnels/${encodeURIComponent(tunnelId)}/hostname`, {
         method: 'POST',
-        body: {
-          apiToken: cfToken.trim(),
-          accountId: cfAccount.trim(),
-          domain: cfDomain.trim(),
-        },
+        body: { hostname: cleaned },
       });
-      setCfToken('');
-      setCfAccount('');
-      setCfDomain('');
+      setEditingTunnelId(null);
+      setEditingHostname('');
+      tunnels.reload();
       cf.reload();
-      toast('success', 'Cloudflare account linked — named tunnels unlocked');
+      toast('success', `Đã cập nhật Public Hostname sang ${cleaned}`);
     } catch (e) {
-      setCfError(e instanceof Error ? e.message : String(e));
+      toast('error', e instanceof Error ? e.message : String(e));
     } finally {
-      setCfBusy(false);
-    }
-  };
-
-  const unlink = async () => {
-    setCfBusy(true);
-    setCfError(null);
-    try {
-      await api('/cloudflare/config', { method: 'DELETE' });
-      cf.reload();
-      toast('success', 'Cloudflare account unlinked');
-    } catch (e) {
-      setCfError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setCfBusy(false);
+      setHostnameBusy(false);
     }
   };
 
@@ -269,25 +295,407 @@ export function TunnelsScreen() {
 
   const records = (tunnels.data && tunnels.data.tunnels) || [];
   const cfData = cf.data;
-  const runningInstances = ((fleet.data && fleet.data.instances) || []).filter(
-    (inst) => inst.state === 'running',
-  );
   const selectedProviderMeta = getTunnelProviderMeta(provider, resolvedProviders);
-
-  const showCfSetup = Boolean(cfExpanded || cfError || cf.error);
   const showGptSetup = Boolean(gptExpanded || gptError || gpt.error || gptVerify);
+
+  const cfPortSelectorSlot = (
+    <div className="grid gap-2 min-w-0">
+      <div className="flex flex-wrap items-center gap-1.5 text-xs min-w-0">
+        <span className="font-mono text-[11px] uppercase tracking-[0.06em] text-secondary mr-1">
+          Chọn cổng MCP cần gắn tên miền:
+        </span>
+        <button
+          type="button"
+          onClick={() => setCfTargetKey('root:7410')}
+          className={cx(
+            'inline-flex items-center gap-1.5 rounded-[4px] border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer',
+            cfTargetKey === 'root:7410'
+              ? 'border-accent-border bg-accent-surface text-accent font-semibold'
+              : 'border-border bg-panel text-fg hover:border-border-strong hover:bg-raised',
+          )}
+        >
+          <span>:7410</span>
+          <span className="text-muted">(root MCP)</span>
+        </button>
+
+        {runningInstances.map((inst) => {
+          const key = `fleet:${inst.id}`;
+          const active = cfTargetKey === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setCfTargetKey(key)}
+              className={cx(
+                'inline-flex items-center gap-1.5 rounded-[4px] border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer max-w-full',
+                active
+                  ? 'border-accent-border bg-accent-surface text-accent font-semibold'
+                  : 'border-border bg-panel text-fg hover:border-border-strong hover:bg-raised',
+              )}
+            >
+              <span>:{inst.port}</span>
+              <span className="text-muted truncate">({inst.name || inst.id})</span>
+            </button>
+          );
+        })}
+
+        <button
+          type="button"
+          onClick={() => setCfTargetKey('custom')}
+          className={cx(
+            'inline-flex items-center gap-1 rounded-[4px] border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer',
+            cfTargetKey === 'custom'
+              ? 'border-accent-border bg-accent-surface text-accent font-semibold'
+              : 'border-border bg-panel text-fg hover:border-border-strong hover:bg-raised',
+          )}
+        >
+          <span>Cổng tuỳ chỉnh…</span>
+        </button>
+      </div>
+
+      {cfTargetKey === 'custom' ? (
+        <div className="flex flex-wrap items-center gap-2 max-w-xs animate-fade-in">
+          <Input
+            name="cloudflare-custom-port"
+            autoComplete="off"
+            spellCheck={false}
+            inputMode="numeric"
+            value={cfCustomPort}
+            onChange={(e) => setCfCustomPort(e.target.value)}
+            placeholder="Nhập cổng TCP (ví dụ: 4444)…"
+            aria-label="Cổng TCP nội bộ cần gắn tên miền cố định"
+            className="font-mono text-xs"
+          />
+          {cfCustomPort.trim().length > 0 && resolvedCfTarget.targetPort === null ? (
+            <span className="font-mono text-[11px] text-warn">
+              Nhập số cổng hợp lệ từ 1 đến 65535.
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
 
   return (
     <div className="grid gap-6 min-w-0">
       <PageHeader
         title="Tunnels"
-        subtitle="Expose local MCP endpoints publicly in 1 click — 9 free instant tunnel providers with zero domain setup, plus optional Cloudflare custom DNS and OpenAI supervisor."
+        subtitle="Expose local MCP endpoints publicly in 1 click — fixed Cloudflare custom domains & Zero Trust connectors, 9 free instant tunnel providers, plus OpenAI supervisor."
       />
 
       <Banner tone="warn">
         Tunnels expose a local port <strong>publicly</strong>. Only expose token-protected endpoints;
         starting one is a HIGH-risk, policy-gated action.
       </Banner>
+
+      {/* First-Class Cloudflare Fixed Domain & Zero Trust Connector Card */}
+      <Card
+        title="Tên Miền Cố Định Cloudflare (HTTPS Vĩnh Viễn · Không Đổi Khi Tắt Máy)"
+        hint={
+          cfData?.configured
+            ? `đã liên kết · ${cfData.domain}`
+            : cfData?.connector?.configured
+              ? `Zero Trust · ${cfData.connector.hostname ?? 'connector saved'}`
+              : '1-Click API Token hoặc Zero Trust eyJh…'
+        }
+      >
+        <CloudflareQuickConnect
+          cf={cfData}
+          cfLoading={cf.loading}
+          cfError={cf.error}
+          onCfMutated={() => {
+            cf.reload();
+            tunnels.reload();
+          }}
+          fleetId={resolvedCfTarget.fleetId}
+          contextName={resolvedCfTarget.contextName}
+          targetPort={resolvedCfTarget.targetPort}
+          portSelectorSlot={cfPortSelectorSlot}
+          onTunnelStarted={(publicUrl, record) => {
+            cf.reload();
+            tunnels.reload();
+            fleet.reload();
+            const portUsed = record?.targetPort ?? resolvedCfTarget.targetPort ?? 7410;
+            setWebConnectTunnel(
+              record ?? {
+                id: 'cf-named-live',
+                kind: 'named',
+                provider: 'cloudflare',
+                targetPort: portUsed,
+                targetUrl: `http://127.0.0.1:${portUsed}`,
+                publicUrl,
+                state: 'running',
+              },
+            );
+          }}
+        />
+      </Card>
+
+      <Card title="Tunnels" hint={`${records.length} tracked`}>
+        {tunnels.loading ? (
+          <SkeletonRows rows={2} />
+        ) : (
+          <DataTable
+            head={['Tunnel', 'Kind / Provider', 'Target', 'Public URL', 'State', 'Action']}
+            rows={records.map((t) => {
+              const effectiveProviderId = t.provider ?? (t.kind === 'named' ? 'cloudflare' : undefined);
+              const providerMeta = getTunnelProviderMeta(effectiveProviderId, resolvedProviders);
+              const isConnectorToken = t.authSource === 'connector-token';
+              const isApiManagedNamed =
+                t.kind === 'named' &&
+                !isConnectorToken &&
+                Boolean(t.cfTunnelId || t.dnsRecordId);
+              const canDismiss =
+                (t.state === 'stopped' || t.state === 'failed') &&
+                !isApiManagedNamed &&
+                t.providerCleanup !== 'pending';
+              const isEditingThisHost = editingTunnelId === t.id;
+
+              return [
+                <Code key="id" className="whitespace-nowrap break-normal">{t.id}</Code>,
+                <div key="k" className="flex flex-col items-start gap-1 min-w-0">
+                  {isConnectorToken ? (
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-medium text-accent break-all">
+                        connector · {t.hostname || 'unassigned'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingTunnelId(t.id);
+                          setEditingHostname(t.hostname ?? '');
+                        }}
+                        title="Cập nhật Public Hostname cho Zero Trust Connector này"
+                        className="inline-flex items-center gap-1 rounded-[2px] border border-border bg-panel px-1.5 py-0.5 font-mono text-[10px] text-secondary hover:border-border-strong hover:text-fg transition-colors cursor-pointer"
+                      >
+                        <Pencil size={10} aria-hidden="true" />
+                        <span>Sửa host</span>
+                      </button>
+                    </div>
+                  ) : t.kind === 'named' ? (
+                    <span className="text-xs font-medium text-accent break-all">
+                      named · {t.hostname}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-secondary">quick</span>
+                  )}
+
+                  {isEditingThisHost ? (
+                    <div className="flex flex-wrap items-center gap-1 pt-0.5 min-w-0 animate-fade-in">
+                      <Input
+                        value={editingHostname}
+                        onChange={(e) => setEditingHostname(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void saveTunnelHostname(t.id);
+                          } else if (e.key === 'Escape') {
+                            setEditingTunnelId(null);
+                          }
+                        }}
+                        placeholder="mcp.yourdomain.com"
+                        aria-label="Public hostname mới cho Connector"
+                        className="w-44 py-1 px-2 font-mono text-xs"
+                      />
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        busy={hostnameBusy}
+                        disabled={!editingHostname.trim() || hostnameBusy}
+                        onClick={() => void saveTunnelHostname(t.id)}
+                      >
+                        <Check size={11} aria-hidden="true" />
+                        <span>Lưu</span>
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={hostnameBusy}
+                        onClick={() => setEditingTunnelId(null)}
+                      >
+                        <X size={11} aria-hidden="true" />
+                      </Button>
+                    </div>
+                  ) : null}
+
+                  <div className="flex flex-wrap items-center gap-1">
+                    {effectiveProviderId ? (
+                      <span className="inline-flex items-center gap-1 rounded-[2px] border border-border-strong bg-subtle px-1.5 py-0.5 font-mono text-[10px] tracking-[0.05em] text-blue">
+                        {effectiveProviderId}
+                        {providerMeta ? (
+                          <span className="text-muted">· {providerMeta.protocol.toUpperCase()}</span>
+                        ) : null}
+                      </span>
+                    ) : null}
+                    {t.dnsUpserted ? (
+                      <span className="inline-flex items-center rounded-[2px] border border-accent-border bg-accent-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-[0.05em] text-accent">
+                        CNAME UPSERTED
+                      </span>
+                    ) : null}
+                  </div>
+                </div>,
+                <Code key="t">{t.targetUrl}</Code>,
+                t.publicUrl ? (
+                  <div key="u" className="flex flex-col gap-1.5 min-w-0">
+                    <a
+                      href={t.publicUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-blue hover:underline font-mono text-xs break-all"
+                    >
+                      {t.publicUrl}
+                    </a>
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => setWebConnectTunnel(t)}
+                      >
+                        <Plug size={11} aria-hidden="true" /> Web AI / OAuth 2.0
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="subtle"
+                        onClick={() => {
+                          const mcpUrl = `${(t.publicUrl ?? '').replace(/\/+$/, '')}/mcp`;
+                          void navigator.clipboard
+                            .writeText(mcpUrl)
+                            .then(() => toast('success', 'Copied MCP URL'))
+                            .catch(() => toast('error', 'Failed to copy MCP URL'));
+                        }}
+                      >
+                        <Copy size={11} aria-hidden="true" /> Copy MCP URL
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          const mcpUrl = `${(t.publicUrl ?? '').replace(/\/+$/, '')}/mcp`;
+                          const snippet = JSON.stringify(
+                            {
+                              url: mcpUrl,
+                              transport: 'streamable-http',
+                              headers: { Authorization: 'Bearer <YOUR_MCP_TOKEN>' },
+                            },
+                            null,
+                            2,
+                          );
+                          void navigator.clipboard
+                            .writeText(snippet)
+                            .then(() => toast('success', 'Copied Web MCP JSON'))
+                            .catch(() => toast('error', 'Failed to copy Web MCP JSON'));
+                        }}
+                      >
+                        <Copy size={11} aria-hidden="true" /> Copy Web MCP JSON
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <span key="u" className="text-muted">—</span>
+                ),
+                <div key="s" className="flex flex-col items-start gap-1 max-w-md min-w-0">
+                  <StatePill value={t.state} />
+                  {t.lastError ? (
+                    <div
+                      role="status"
+                      className={cx(
+                        'rounded-[4px] border px-2 py-1 font-mono text-[11px] leading-snug break-words w-full',
+                        t.state === 'failed'
+                          ? 'border-danger-border bg-danger-surface text-danger-soft'
+                          : 'border-warn-border bg-warn-surface text-warn',
+                      )}
+                    >
+                      {t.lastError}
+                    </div>
+                  ) : null}
+                  {t.providerCleanup ? (
+                    <span className="text-xs text-muted">
+                      Provider deletion: {t.providerCleanup}
+                    </span>
+                  ) : null}
+                  {t.state === 'stopping' ||
+                  t.state === 'stopped' ||
+                  t.providerCleanup ||
+                  (t.state === 'failed' && (t.publicUrl || t.cfTunnelId || t.dnsRecordId)) ? (
+                    <span className="text-xs text-muted">External exposure unverified</span>
+                  ) : null}
+                </div>,
+                t.state === 'running' ||
+                t.state === 'starting' ||
+                t.state === 'stopping' ||
+                isApiManagedNamed ? (
+                  <div key="a" className="flex flex-wrap gap-1.5">
+                    {t.state !== 'stopped' && t.state !== 'failed' ? (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={action.busy}
+                        onClick={() =>
+                          void action
+                            .run('/tunnels/' + encodeURIComponent(t.id) + '/stop')
+                            .then((ok) => {
+                              if (ok) {
+                                tunnels.reload();
+                                toast('success', t.id + ' stop requested — check state');
+                              }
+                            })
+                        }
+                      >
+                        {t.state === 'stopping' ? 'Retry stop' : 'Stop'}
+                      </Button>
+                    ) : null}
+                    {isApiManagedNamed ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={action.busy}
+                        title="Request deletion of the known DNS and Cloudflare tunnel resources"
+                        onClick={() =>
+                          void action
+                            .run('/tunnels/' + encodeURIComponent(t.id) + '/stop', {
+                              cleanup: true,
+                            })
+                            .then((ok) => {
+                              if (ok) {
+                                tunnels.reload();
+                                toast(
+                                  'success',
+                                  t.id + ' stop and provider cleanup requested — check state',
+                                );
+                              }
+                            })
+                        }
+                      >
+                        {t.providerCleanup === 'pending'
+                          ? 'Retry provider cleanup'
+                          : 'Stop + delete DNS'}
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : canDismiss ? (
+                  <Button
+                    key="a"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void dismissTunnel(t.id)}
+                  >
+                    <Trash2 size={11} aria-hidden="true" /> Clear
+                  </Button>
+                ) : (
+                  <span key="a" className="text-muted">—</span>
+                ),
+              ];
+            })}
+            empty={
+              <EmptyState
+                icon={<Share2 size={22} aria-hidden="true" />}
+                title="No tunnels running"
+                hint="Gắn tên miền Cloudflare cố định phía trên hoặc chọn 1 trong 9 cổng Free Tunnel bên dưới để mở kết nối công khai."
+              />
+            }
+          />
+        )}
+      </Card>
 
       <Card
         title="Free Tunnel Hub — Start Public Tunnel"
@@ -415,312 +823,7 @@ export function TunnelsScreen() {
         </div>
       </Card>
 
-      <Card title="Tunnels" hint={`${records.length} tracked`}>
-        {tunnels.loading ? (
-          <SkeletonRows rows={2} />
-        ) : (
-          <DataTable
-            head={['Tunnel', 'Kind / Provider', 'Target', 'Public URL', 'State', 'Action']}
-            rows={records.map((t) => {
-              const effectiveProviderId = t.provider ?? (t.kind === 'named' ? 'cloudflare' : undefined);
-              const providerMeta = getTunnelProviderMeta(effectiveProviderId, resolvedProviders);
-              const canDismiss =
-                (t.state === 'stopped' || t.state === 'failed') &&
-                !t.cfTunnelId &&
-                !t.dnsRecordId &&
-                t.providerCleanup !== 'pending';
-              return [
-                <Code key="id" className="whitespace-nowrap break-normal">{t.id}</Code>,
-                <div key="k" className="flex flex-col items-start gap-1">
-                  {t.kind === 'named' ? (
-                    <span className="text-xs font-medium text-accent break-all">
-                      named · {t.hostname}
-                    </span>
-                  ) : (
-                    <span className="text-xs text-secondary">quick</span>
-                  )}
-                  {effectiveProviderId ? (
-                    <span className="inline-flex items-center gap-1 rounded-[2px] border border-border-strong bg-subtle px-1.5 py-0.5 font-mono text-[10px] tracking-[0.05em] text-blue">
-                      {effectiveProviderId}
-                      {providerMeta ? (
-                        <span className="text-muted">· {providerMeta.protocol.toUpperCase()}</span>
-                      ) : null}
-                    </span>
-                  ) : null}
-                </div>,
-                <Code key="t">{t.targetUrl}</Code>,
-                t.publicUrl ? (
-                  <div key="u" className="flex flex-col gap-1.5">
-                    <a
-                      href={t.publicUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-blue hover:underline font-mono text-xs break-all"
-                    >
-                      {t.publicUrl}
-                    </a>
-                    <div className="flex flex-wrap gap-1.5">
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() => setWebConnectTunnel(t)}
-                      >
-                        <Plug size={11} aria-hidden="true" /> Web AI / OAuth 2.0
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="subtle"
-                        onClick={() => {
-                          const mcpUrl = `${(t.publicUrl ?? '').replace(/\/+$/, '')}/mcp`;
-                          void navigator.clipboard
-                            .writeText(mcpUrl)
-                            .then(() => toast('success', 'Copied MCP URL'))
-                            .catch(() => toast('error', 'Failed to copy MCP URL'));
-                        }}
-                      >
-                        <Copy size={11} aria-hidden="true" /> Copy MCP URL
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => {
-                          const mcpUrl = `${(t.publicUrl ?? '').replace(/\/+$/, '')}/mcp`;
-                          const snippet = JSON.stringify(
-                            {
-                              url: mcpUrl,
-                              transport: 'streamable-http',
-                              headers: { Authorization: 'Bearer <YOUR_MCP_TOKEN>' },
-                            },
-                            null,
-                            2,
-                          );
-                          void navigator.clipboard
-                            .writeText(snippet)
-                            .then(() => toast('success', 'Copied Web MCP JSON'))
-                            .catch(() => toast('error', 'Failed to copy Web MCP JSON'));
-                        }}
-                      >
-                        <Copy size={11} aria-hidden="true" /> Copy Web MCP JSON
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <span key="u" className="text-muted">—</span>
-                ),
-                <div key="s" className="flex flex-col items-start gap-1 max-w-md">
-                  <StatePill value={t.state} />
-                  {t.lastError ? (
-                    <div
-                      role="status"
-                      className={cx(
-                        'rounded-[4px] border px-2 py-1 font-mono text-[11px] leading-snug break-words w-full',
-                        t.state === 'failed'
-                          ? 'border-danger-border bg-danger-surface text-danger-soft'
-                          : 'border-warn-border bg-warn-surface text-warn',
-                      )}
-                    >
-                      {t.lastError}
-                    </div>
-                  ) : null}
-                  {t.providerCleanup ? (
-                    <span className="text-xs text-muted">
-                      Provider deletion: {t.providerCleanup}
-                    </span>
-                  ) : null}
-                  {t.state === 'stopping' ||
-                  t.state === 'stopped' ||
-                  t.providerCleanup ||
-                  (t.state === 'failed' && (t.publicUrl || t.cfTunnelId || t.dnsRecordId)) ? (
-                    <span className="text-xs text-muted">External exposure unverified</span>
-                  ) : null}
-                </div>,
-                t.state === 'running' ||
-                t.state === 'starting' ||
-                t.state === 'stopping' ||
-                (t.kind === 'named' && (t.cfTunnelId || t.dnsRecordId)) ? (
-                  <div key="a" className="flex flex-wrap gap-1.5">
-                    {t.state !== 'stopped' ? (
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        disabled={action.busy}
-                        onClick={() =>
-                          void action
-                            .run('/tunnels/' + encodeURIComponent(t.id) + '/stop')
-                            .then((ok) => {
-                              if (ok) {
-                                tunnels.reload();
-                                toast('success', t.id + ' stop requested — check state');
-                              }
-                            })
-                        }
-                      >
-                        {t.state === 'stopping' ? 'Retry stop' : 'Stop'}
-                      </Button>
-                    ) : null}
-                    {t.kind === 'named' && (t.cfTunnelId || t.dnsRecordId) ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={action.busy}
-                        title="Request deletion of the known DNS and Cloudflare tunnel resources"
-                        onClick={() =>
-                          void action
-                            .run('/tunnels/' + encodeURIComponent(t.id) + '/stop', {
-                              cleanup: true,
-                            })
-                            .then((ok) => {
-                              if (ok) {
-                                tunnels.reload();
-                                toast(
-                                  'success',
-                                  t.id + ' stop and provider cleanup requested — check state',
-                                );
-                              }
-                            })
-                        }
-                      >
-                        {t.providerCleanup === 'pending'
-                          ? 'Retry provider cleanup'
-                          : 'Stop + delete DNS'}
-                      </Button>
-                    ) : null}
-                  </div>
-                ) : canDismiss ? (
-                  <Button
-                    key="a"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void dismissTunnel(t.id)}
-                  >
-                    <Trash2 size={11} aria-hidden="true" /> Clear
-                  </Button>
-                ) : (
-                  <span key="a" className="text-muted">—</span>
-                ),
-              ];
-            })}
-            empty={
-              <EmptyState
-                icon={<Share2 size={22} aria-hidden="true" />}
-                title="No tunnels running"
-                hint="Pick a free provider above for an instant public URL, or use Fleet → Public Tunnel on any running MCP instance."
-              />
-            }
-          />
-        )}
-      </Card>
-
       <div className="grid gap-4 min-w-0">
-        {cfData && cfData.configured ? (
-          <Card title="Cloudflare account" hint="named tunnels + DNS enabled">
-            <div className="grid gap-2 text-sm">
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-1">
-                <span className="text-muted">Domain</span>
-                <Code>{cfData.domain}</Code>
-                <span className="text-muted">Account</span>
-                <Code>{cfData.accountId}</Code>
-                <span className="text-muted">Token</span>
-                <Code>{cfData.tokenPreview}</Code>
-              </div>
-              <p className="text-xs text-muted">
-                Fleet → Public Tunnel now offers a <strong>named tunnel</strong>: pick a subdomain
-                like <Code>mcp1.{cfData.domain}</Code> and FolderForge creates the Cloudflare
-                tunnel, the DNS CNAME, and starts cloudflared — the URL is stable across restarts.
-              </p>
-              <div>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  disabled={cfBusy}
-                  busy={cfBusy}
-                  onClick={() => void unlink()}
-                >
-                  Unlink account
-                </Button>
-              </div>
-              <ErrorNote message={cfError} />
-            </div>
-          </Card>
-        ) : (
-          <Card title="Link Cloudflare account" hint="optional — unlocks stable subdomains + DNS">
-            <div className="grid gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="m-0 text-xs text-secondary max-w-2xl">
-                  Own a domain on Cloudflare? Link an API token once to provision persistent named
-                  subdomains (<Code>mcp1.yourdomain.com</Code>) with automated CNAME creation and
-                  cleanup. Not required for Free Tunnel Hub providers above.
-                </p>
-                <Button
-                  size="sm"
-                  variant="subtle"
-                  onClick={() => setCfExpanded((prev) => !prev)}
-                >
-                  <Cloud size={12} aria-hidden="true" />
-                  {showCfSetup ? 'Hide setup' : 'Configure custom domain'}
-                </Button>
-              </div>
-
-              {showCfSetup ? (
-                <div className="pt-3 border-t border-border-soft animate-fade-in">
-                  <div className="flex flex-wrap items-end gap-3">
-                    <Field label="API token" className="w-full sm:w-72">
-                      <Input
-                        type="password"
-                        name="cloudflare-api-token"
-                        autoComplete="off"
-                        spellCheck={false}
-                        value={cfToken}
-                        onChange={(e) => setCfToken(e.target.value)}
-                        placeholder="Token with Tunnel:Edit + DNS:Edit…"
-                        aria-label="Cloudflare API token"
-                      />
-                    </Field>
-                    <Field label="Account ID" className="w-full sm:w-64">
-                      <Input
-                        name="cloudflare-account-id"
-                        autoComplete="off"
-                        spellCheck={false}
-                        value={cfAccount}
-                        onChange={(e) => setCfAccount(e.target.value)}
-                        placeholder="dash.cloudflare.com → account ID…"
-                        aria-label="Cloudflare account ID"
-                      />
-                    </Field>
-                    <Field label="Domain" className="w-full sm:w-56">
-                      <Input
-                        name="cloudflare-domain"
-                        autoComplete="off"
-                        spellCheck={false}
-                        value={cfDomain}
-                        onChange={(e) => setCfDomain(e.target.value)}
-                        placeholder="example.com…"
-                        aria-label="Cloudflare zone domain"
-                      />
-                    </Field>
-                    <Button
-                      variant="primary"
-                      disabled={
-                        !cfToken.trim() || !cfAccount.trim() || !cfDomain.trim() || cfBusy
-                      }
-                      busy={cfBusy}
-                      onClick={() => void link()}
-                    >
-                      <Cloud size={13} aria-hidden="true" /> Link account
-                    </Button>
-                  </div>
-                  <p className="mt-2 text-xs text-muted">
-                    The token is verified against the Cloudflare API, then stored locally at{' '}
-                    <Code>.folderforge/cloudflare.json</Code> (0600) — never logged, never returned
-                    by the API.
-                  </p>
-                  <ErrorNote message={cfError ?? cf.error ?? null} />
-                </div>
-              ) : null}
-            </div>
-          </Card>
-        )}
-
         {gpt.data && gpt.data.configured ? (
           <Card title="ChatGPT tunnel" hint="OpenAI Secure MCP Tunnel — no Cloudflare involved">
             {staleSupervisor ? (
@@ -896,6 +999,7 @@ export function TunnelsScreen() {
           </Card>
         )}
       </div>
+
       {webConnectTunnel ? (
         <Modal
           open
@@ -914,6 +1018,7 @@ export function TunnelsScreen() {
               onFleetMutated={() => {
                 tunnels.reload();
                 fleet.reload();
+                cf.reload();
               }}
             />
             <div className="flex justify-end border-t border-border-soft pt-2.5">

@@ -620,14 +620,14 @@ export function FleetScreen() {
   const oauthMissing = authMode === 'oauth' && (!oauthResource.trim() || !oauthIssuer.trim());
 
   return (
-    <div className="grid gap-6">
+    <div className="grid gap-6 min-w-0">
       <PageHeader
         title="Fleet"
         subtitle="Provision and operate one governed MCP server per folder, with independent authentication and exposure choices."
       />
 
       <Card title="Create an AI Fleet" hint="Choose a project folder. Host access is scoped to that Fleet.">
-        <div className="rounded-xl border border-border-soft bg-panel-2 p-4">
+        <div className="rounded-[6px] border border-border-soft bg-panel-2 p-4">
           <div className="mb-3">
             <h2 className="m-0 text-sm font-semibold">Vibe coding — quick start</h2>
             <p className="mt-1 text-xs text-muted">
@@ -638,7 +638,7 @@ export function FleetScreen() {
           </div>
           <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
             <div className="grid min-w-0 gap-2">
-              <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-lg border border-border-soft bg-raised px-3 py-2">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-[6px] border border-border-soft bg-raised px-3 py-2">
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-muted">AI workspace</p>
                   <p className="mt-1 break-all font-mono text-xs" data-visual-dynamic-path>{path.trim() || 'No project folder selected'}</p>
@@ -687,7 +687,7 @@ export function FleetScreen() {
           ) : null}
         </div>
 
-        <details className="mt-3 rounded-xl border border-border-soft px-3 py-3">
+        <details className="mt-3 rounded-[6px] border border-border-soft px-3 py-3">
           <summary className="cursor-pointer text-sm font-medium">
             Advanced: manual Fleet setup (sandbox/Docker, preset, policy, authentication)
           </summary>
@@ -813,8 +813,12 @@ export function FleetScreen() {
               const needsOwnerVerification = ownerSessionVerified === false;
               const portBlocked = portEditBlockedReason(instance);
               const canRecover = fleetRuntimeRecoveryTarget(instance, signedDashboardOwner, !fleet.loading && fleet.error === null);
+              const tunnelLabel =
+                tunnel?.authSource === 'connector-token'
+                  ? 'cloudflare-connector'
+                  : tunnel?.provider ?? (tunnel?.kind === 'named' ? 'cloudflare-dns' : 'cloudflare');
               return (
-                <div key={instance.id} className="grid gap-3 rounded-[14px] border border-border bg-gradient-to-b from-panel-2 to-panel p-4">
+                <div key={instance.id} className="grid gap-3 rounded-[6px] border border-border border-t-2 border-t-border-strong bg-panel p-4 min-w-0">
                   <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
@@ -889,7 +893,7 @@ export function FleetScreen() {
                         <span className="text-muted">CRITICAL</span>
                         <span className="text-warn font-medium">executes without approval</span>
                         <span className="text-muted">Hard denies / containment</span>
-                        <span className="text-success font-medium">enforced</span>
+                        <span className="text-accent font-medium">enforced</span>
                       </>
                     ) : null}
                     <span className="text-muted">Auto-restart</span>
@@ -905,7 +909,7 @@ export function FleetScreen() {
                   </div>
 
                   {instance.oauth ? (
-                    <div className="rounded-lg border border-border-soft px-2.5 py-2 text-xs">
+                    <div className="rounded-[4px] border border-border-soft px-2.5 py-2 text-xs">
                       <span className="text-muted">OAuth resource: </span><Code>{instance.oauth.resource}</Code>
                     </div>
                   ) : null}
@@ -923,13 +927,18 @@ export function FleetScreen() {
                     </div>
                   ) : null}
                   {tunnel?.publicUrl && canShowPublicUrl(instance) ? (
-                    <div className="grid gap-2 rounded-[6px] border border-info-border bg-info-surface px-3 py-2.5 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <span className="text-muted">Public tunnel ({tunnel.provider ?? (tunnel.kind === 'named' ? 'cloudflare-dns' : 'cloudflare')}): </span>
+                    <div className="grid gap-2 rounded-[6px] border border-info-border bg-info-surface px-3 py-2.5 text-xs min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                        <div className="min-w-0 flex flex-wrap items-center gap-1.5">
+                          <span className="text-muted">Public tunnel ({tunnelLabel}): </span>
                           <a href={`${tunnel.publicUrl}/mcp`} target="_blank" rel="noreferrer" className="break-all font-mono text-blue hover:underline">
                             {tunnel.publicUrl}/mcp
                           </a>
+                          {tunnel.dnsUpserted ? (
+                            <span className="rounded-[2px] border border-accent-border bg-accent-surface px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-accent">
+                              CNAME UPSERTED
+                            </span>
+                          ) : null}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           <Button
@@ -939,37 +948,37 @@ export function FleetScreen() {
                           >
                             <Plug size={11} aria-hidden /> Web AI / OAuth 2.0
                           </Button>
-                        <Button
-                          size="sm"
-                          variant="subtle"
-                          onClick={() => {
-                            void navigator.clipboard
-                              .writeText(`${tunnel.publicUrl!.replace(/\/+$/, '')}/mcp`)
-                              .then(() => toast('success', 'Copied public MCP URL'))
-                              .catch(() => toast('error', 'Failed to copy MCP URL'));
-                          }}
-                        >
-                          <Copy size={11} aria-hidden /> Copy MCP URL
-                        </Button>
-                        {tunnel.state !== 'stopped' ? (
                           <Button
                             size="sm"
-                            variant="danger"
-                            disabled={action.busy}
-                            onClick={() =>
-                              void action
-                                .run(`/tunnels/${encodeURIComponent(tunnel.id)}/stop`)
-                                .then((ok) => {
-                                  if (ok) {
-                                    tunnels.reload();
-                                    toast('success', `${tunnel.id} stop requested`);
-                                  }
-                                })
-                            }
+                            variant="subtle"
+                            onClick={() => {
+                              void navigator.clipboard
+                                .writeText(`${tunnel.publicUrl!.replace(/\/+$/, '')}/mcp`)
+                                .then(() => toast('success', 'Copied public MCP URL'))
+                                .catch(() => toast('error', 'Failed to copy MCP URL'));
+                            }}
                           >
-                            {tunnel.state === 'stopping' ? 'Retry stop' : 'Stop tunnel'}
+                            <Copy size={11} aria-hidden /> Copy MCP URL
                           </Button>
-                        ) : null}
+                          {tunnel.state !== 'stopped' ? (
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              disabled={action.busy}
+                              onClick={() =>
+                                void action
+                                  .run(`/tunnels/${encodeURIComponent(tunnel.id)}/stop`)
+                                  .then((ok) => {
+                                    if (ok) {
+                                      tunnels.reload();
+                                      toast('success', `${tunnel.id} stop requested`);
+                                    }
+                                  })
+                              }
+                            >
+                              {tunnel.state === 'stopping' ? 'Retry stop' : 'Stop tunnel'}
+                            </Button>
+                          ) : null}
                         </div>
                       </div>
                       {instance.state !== 'running' ? (
@@ -1003,7 +1012,7 @@ export function FleetScreen() {
                     <div className="grid gap-2 text-xs text-muted">
                       <p>
                         Enabling AI access permits file changes and command execution
-                        as this computer's FolderForge user, within configured workspaces.
+                        as this computer&apos;s FolderForge user, within configured workspaces.
                       </p>
                     </div>
                   ) : null}
@@ -1092,7 +1101,7 @@ export function FleetScreen() {
         )}
         <ErrorNote message={deleteNotice ?? action.error} />
         {deleteFailures.length > 0 && (
-          <div className="grid gap-2 rounded-lg border p-3" aria-label="Fleet deletion outcomes">
+          <div className="grid gap-2 rounded-[6px] border border-border p-3" aria-label="Fleet deletion outcomes">
             <ul className="grid gap-1 text-sm">
               {deleteFailures.map(failure => (
                 <li key={failure.id}><Code>{failure.id}</Code>: {failure.error}</li>
@@ -1221,23 +1230,42 @@ export function FleetScreen() {
           busy={action.busy}
           error={action.error}
           onClose={() => setTunnelFor(null)}
+          onCfMutated={() => cf.reload()}
           onStart={(opts) => {
-            const payload = opts.hostname
-              ? { hostname: opts.hostname, autoStart: true, replaceExisting: true }
-              : {
-                  provider: opts.provider ?? 'auto',
-                  autoStart: true,
-                  replaceExisting: true,
-                  ...(opts.subdomain ? { subdomain: opts.subdomain } : {}),
-                  ...(opts.ngrokAuthtoken ? { ngrokAuthtoken: opts.ngrokAuthtoken } : {}),
-                };
+            const payload =
+              opts.connectorToken || opts.useSavedConnector
+                ? {
+                    ...(opts.connectorToken ? { connectorToken: opts.connectorToken } : {}),
+                    ...(opts.useSavedConnector ? { useSavedConnector: true } : {}),
+                    ...(opts.hostname ? { hostname: opts.hostname } : {}),
+                    autoStart: true,
+                    replaceExisting: true,
+                  }
+                : opts.hostname
+                  ? { hostname: opts.hostname, autoStart: true, replaceExisting: true }
+                  : {
+                      provider: opts.provider ?? 'auto',
+                      autoStart: true,
+                      replaceExisting: true,
+                      ...(opts.subdomain ? { subdomain: opts.subdomain } : {}),
+                      ...(opts.ngrokAuthtoken ? { ngrokAuthtoken: opts.ngrokAuthtoken } : {}),
+                    };
+            const targetId = tunnelFor.id;
             void call(
-              `/fleet/${encodeURIComponent(tunnelFor.id)}/tunnel`,
+              `/fleet/${encodeURIComponent(targetId)}/tunnel`,
               payload,
-              opts.hostname
-                ? `Named tunnel ${opts.hostname} starting`
-                : `Public tunnel (${opts.provider ?? 'auto'}) starting for ${tunnelFor.id}`,
-            ).then((ok) => { if (ok) setTunnelFor(null); });
+              opts.connectorToken || opts.useSavedConnector
+                ? `Cloudflare Connector https://${opts.hostname ?? 'tunnel'} starting`
+                : opts.hostname
+                  ? `Named tunnel https://${opts.hostname} starting`
+                  : `Public tunnel (${opts.provider ?? 'auto'}) starting for ${targetId}`,
+            ).then((ok) => {
+              cf.reload();
+              if (ok) {
+                setTunnelFor(null);
+                setConnectId(targetId);
+              }
+            });
           }}
         />
       ) : null}
@@ -1259,6 +1287,7 @@ export function FleetScreen() {
           onFleetMutated={() => {
             fleet.reload();
             tunnels.reload();
+            cf.reload();
           }}
           onRequestStartTunnel={
             (connectFor.authMode !== 'none' || connectFor.allowPublicNoAuth === true)
@@ -1406,11 +1435,11 @@ function ConfigModal(props: {
   return (
     <Modal open title="AI access to this computer" onClose={props.onClose}>
       <div className="grid gap-3">
-        <div className="rounded-xl border border-border-soft p-4">
+        <div className="rounded-[6px] border border-border-soft p-4">
           <h3 className="font-semibold text-base">Allow AI to work on this computer</h3>
           <p className="mt-2 text-sm text-muted">
             Allow AI to edit files and run commands with your FolderForge account privileges,
-            within configured workspaces. The operating system's permissions and hard safety
+            within configured workspaces. The operating system&apos;s permissions and hard safety
             denials remain enforced. Review activity or disable access whenever needed.
           </p>
           {savedFullAccess ? (
@@ -1418,7 +1447,7 @@ function ConfigModal(props: {
           ) : null}
           {ownerProofRequired ? (
             <Banner tone="info">
-              To enable AI directly, use the Dashboard's signed admin link.
+              To enable AI directly, use the Dashboard&apos;s signed admin link.
               No VS Code extension or repeated command approvals are needed.
             </Banner>
           ) : null}
@@ -1667,7 +1696,7 @@ function OpenAiTunnelModal(props: { instance: FleetInstance; onClose: () => void
           Paste the key here (stored in the 0600 fleet state and delivered to the supervisor through a 0600 key file — never its environment) or export the env var before <Code>folderforge control start</Code> — either works; an exported env var wins over a stored key.
         </Banner>
         {verify?.ok ? (
-          <p className="text-xs text-green">{verify.text}</p>
+          <p className="text-xs text-accent">{verify.text}</p>
         ) : (
           <ErrorNote message={verify?.text ?? null} />
         )}

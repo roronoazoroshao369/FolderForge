@@ -44,11 +44,22 @@ import type { PolicyMode, ToolPrincipal } from "../core/types.js";
 import { adminPrincipalFromCredential } from "../core/principal.js";
 import { canonicalCandidatePath, isPathWithin } from "../core/path-identity.js";
 import { ApprovalResolutionError } from "../policy/approvals.js";
-import { makeCloudflareClient } from "../cloudflare/api-client.js";
+import {
+  CLOUDFLARE_CREATE_TOKEN_DEEPLINK,
+  makeCloudflareClient,
+  type CloudflareDiscoveredZone,
+} from "../cloudflare/api-client.js";
 import {
   clearCloudflareConfig,
+  clearCloudflareConnectorConfig,
+  extractCloudflareConnectorToken,
+  loadCloudflareConfig,
+  loadCloudflareConnectorConfig,
   maskedCloudflareConfig,
+  normalizePublicHostname,
   saveCloudflareConfig,
+  saveCloudflareConnectorConfig,
+  type CloudflareConfig,
 } from "../cloudflare/config-store.js";
 import {
   ENV_NAME_PATTERN,
@@ -920,11 +931,43 @@ async function runOperatorTool(
   return result;
 }
 
+const CF_RAW_CONNECTOR_TOKEN_RE =
+  /\beyJ[A-Za-z0-9+/=_-]{20,}(?![.][A-Za-z0-9_-])/g;
+
+function redactDashboardText(value: string): string {
+  return redactSensitiveText(value).replace(
+    CF_RAW_CONNECTOR_TOKEN_RE,
+    "[REDACTED_TUNNEL_TOKEN]",
+  );
+}
+
+function redactDashboardSensitive<T>(value: T): T {
+  const redacted = redactSensitive(value);
+  const scrub = (entry: unknown): unknown => {
+    if (typeof entry === "string") {
+      return entry.includes("eyJ")
+        ? entry.replace(CF_RAW_CONNECTOR_TOKEN_RE, "[REDACTED_TUNNEL_TOKEN]")
+        : entry;
+    }
+    if (Array.isArray(entry)) return entry.map(scrub);
+    if (entry && typeof entry === "object") {
+      return Object.fromEntries(
+        Object.entries(entry).map(([k, v]) => [k, scrub(v)]),
+      );
+    }
+    return entry;
+  };
+  return scrub(redacted) as T;
+}
+
 // A stop request can set status to "killed" before the tracked supervisor exits.
 // This observation says nothing about descendants or listening endpoints.
 function dashboardProcesses(processes: Container["processes"]) {
   return processes.list().map((session) => ({
     ...session,
+    command: session.command.includes("eyJ")
+      ? redactDashboardText(session.command)
+      : session.command,
     terminalObserved: processes.hasObservedExit(session.sessionId),
   }));
 }
@@ -963,7 +1006,7 @@ function missionControlSnapshot(
     (count, task) => count + task.proofPacks.length,
     0,
   );
-  return redactSensitive({
+  return redactDashboardSensitive({
     generatedAt: new Date().toISOString(),
     control: container.missionControl.describe(),
     workspace: {
@@ -2095,61 +2138,517 @@ async function handle(
     return sendJson(res, 200, maskedCloudflareConfig(container.projectRoot()));
   }
 
-  if (method === "POST" && path === "/cloudflare/config") {
+  if (method === "POST" && path === "/cloudflare/discover") {
     const body = await readJsonBody(req);
-    const apiToken =
+    const root = container.projectRoot();
+    const existing = loadCloudflareConfig(root);
+    const pastedToken =
       typeof body?.apiToken === "string" ? body.apiToken.trim() : "";
-    const accountId =
-      typeof body?.accountId === "string" ? body.accountId.trim() : "";
-    const domain =
-      typeof body?.domain === "string" ? body.domain.trim().toLowerCase() : "";
-    const DOMAIN_RE =
-      /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
-    if (!apiToken || !accountId || !DOMAIN_RE.test(domain)) {
+    const tokenToUse = pastedToken || existing?.apiToken || "";
+    if (!tokenToUse) {
       return sendJson(res, 400, {
-        error: "invalid_cloudflare_config",
-        message:
-          "apiToken, accountId and a valid domain (e.g. example.com) are required.",
+        error: "invalid_cloudflare_token",
+        message: "Vui lòng dán Cloudflare API Token.",
+        createTokenUrl: CLOUDFLARE_CREATE_TOKEN_DEEPLINK,
       });
     }
-    const client = makeCloudflareClient(apiToken);
+    const client = makeCloudflareClient(tokenToUse);
+    let discovery;
     try {
-      await client.verifyToken();
-      const zoneId = await client.resolveZoneId(domain);
-      saveCloudflareConfig(container.projectRoot(), {
-        accountId,
-        zoneId,
-        domain,
-        apiToken,
-        linkedAt: new Date().toISOString(),
-      });
+      const accountHint =
+        !pastedToken && existing?.accountId ? existing.accountId : undefined;
+      discovery = await client.discoverZones(accountHint);
     } catch (error) {
       return sendJson(res, 502, {
         error: "cloudflare_rejected",
         message: error instanceof Error ? error.message : String(error),
       });
     }
+
+    if (discovery.zones.length === 0) {
+      return sendJson(res, 404, {
+        error: "cloudflare_no_active_zones",
+        message:
+          "API Token hợp lệ nhưng chưa có tên miền (Zone) nào đang Active trên tài khoản Cloudflare này.",
+        tokenType: discovery.tokenType,
+        createTokenUrl: CLOUDFLARE_CREATE_TOKEN_DEEPLINK,
+      });
+    }
+
+    if (discovery.zones.length === 1 && body?.autoSave !== false) {
+      const single = discovery.zones[0]!;
+      saveCloudflareConfig(root, {
+        accountId: single.accountId,
+        ...(single.accountName !== undefined
+          ? { accountName: single.accountName }
+          : {}),
+        zoneId: single.zoneId,
+        domain: single.domain,
+        apiToken: tokenToUse,
+        tokenType: discovery.tokenType,
+        zones: discovery.zones,
+        linkedAt: new Date().toISOString(),
+      });
+      container.audit.record({
+        type: "dashboard_action",
+        summary:
+          "cloudflare auto-linked domain=" +
+          single.domain +
+          " account=" +
+          single.accountId +
+          " tokenType=" +
+          discovery.tokenType +
+          " (principal " +
+          principal.id +
+          ")",
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        autoLinked: true,
+        tokenType: discovery.tokenType,
+        zones: discovery.zones,
+        status: maskedCloudflareConfig(root),
+      });
+    }
+
+    if (existing && existing.apiToken === tokenToUse) {
+      const matchedCurrent = discovery.zones.find(
+        (z) => z.zoneId === existing.zoneId || z.domain === existing.domain,
+      );
+      saveCloudflareConfig(root, {
+        ...existing,
+        ...(matchedCurrent?.accountName !== undefined
+          ? { accountName: matchedCurrent.accountName }
+          : {}),
+        tokenType: discovery.tokenType,
+        zones: discovery.zones,
+      });
+    }
+
     container.audit.record({
       type: "dashboard_action",
       summary:
-        "cloudflare linked domain=" +
-        domain +
-        " account=" +
-        accountId +
+        "cloudflare zones discovered count=" +
+        String(discovery.zones.length) +
+        " tokenType=" +
+        discovery.tokenType +
         " (principal " +
         principal.id +
         ")",
     });
-    return sendJson(res, 200, maskedCloudflareConfig(container.projectRoot()));
+    return sendJson(res, 200, {
+      ok: true,
+      autoLinked: false,
+      tokenType: discovery.tokenType,
+      zones: discovery.zones,
+      status: maskedCloudflareConfig(root),
+    });
+  }
+
+  if (method === "POST" && path === "/cloudflare/config") {
+    const body = await readJsonBody(req);
+    const root = container.projectRoot();
+    const apiToken =
+      typeof body?.apiToken === "string" ? body.apiToken.trim() : "";
+    const accountId =
+      typeof body?.accountId === "string" ? body.accountId.trim() : "";
+    const zoneIdInput =
+      typeof body?.zoneId === "string" ? body.zoneId.trim() : "";
+    const rawDomain =
+      typeof body?.domain === "string" ? body.domain.trim() : "";
+
+    let domain = "";
+    if (rawDomain.length > 0) {
+      const normalized = normalizePublicHostname(rawDomain);
+      if (!normalized) {
+        return sendJson(res, 400, {
+          error: "invalid_cloudflare_config",
+          message:
+            "apiToken, accountId and a valid domain (e.g. example.com) are required.",
+        });
+      }
+      domain = normalized;
+    }
+
+    // Mode 1: Explicit { apiToken, accountId, domain } (100% backward-compatible)
+    if (apiToken && accountId && domain) {
+      const client = makeCloudflareClient(apiToken);
+      let verifiedTokenType: CloudflareConfig["tokenType"];
+      let resolvedZoneId: string;
+      try {
+        const verified = await client.verifyToken(accountId);
+        verifiedTokenType = verified.tokenType;
+        resolvedZoneId = zoneIdInput || (await client.resolveZoneId(domain));
+      } catch (error) {
+        return sendJson(res, 502, {
+          error: "cloudflare_rejected",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+      const accountName =
+        typeof body?.accountName === "string" && body.accountName.trim()
+          ? body.accountName.trim()
+          : undefined;
+      const previous = loadCloudflareConfig(root);
+      const suppliedZones: CloudflareDiscoveredZone[] = [];
+      if (Array.isArray(body?.zones)) {
+        for (const item of body.zones) {
+          if (!item || typeof item !== "object") continue;
+          const rec = item as Record<string, unknown>;
+          const zId = typeof rec["zoneId"] === "string" ? rec["zoneId"].trim() : "";
+          const zDom =
+            typeof rec["domain"] === "string"
+              ? normalizePublicHostname(rec["domain"]) ?? ""
+              : "";
+          const zAcc = typeof rec["accountId"] === "string" ? rec["accountId"].trim() : "";
+          if (!zId || !zDom || !zAcc) continue;
+          const zAccName =
+            typeof rec["accountName"] === "string" && rec["accountName"].trim()
+              ? rec["accountName"].trim()
+              : undefined;
+          const zStatus =
+            typeof rec["status"] === "string" && rec["status"].trim()
+              ? rec["status"].trim()
+              : undefined;
+          if (!suppliedZones.some((x) => x.zoneId === zId)) {
+            suppliedZones.push({
+              zoneId: zId,
+              domain: zDom,
+              accountId: zAcc,
+              ...(zAccName !== undefined ? { accountName: zAccName } : {}),
+              ...(zStatus !== undefined ? { status: zStatus } : {}),
+            });
+          }
+        }
+      }
+      const baseZones: CloudflareDiscoveredZone[] =
+        suppliedZones.length > 0
+          ? suppliedZones
+          : previous &&
+              previous.apiToken === apiToken &&
+              previous.zones &&
+              previous.zones.length > 0
+            ? [...previous.zones]
+            : [];
+      if (!baseZones.some((z) => z.zoneId === resolvedZoneId)) {
+        baseZones.push({
+          zoneId: resolvedZoneId,
+          domain,
+          accountId,
+          ...(accountName !== undefined ? { accountName } : {}),
+          status: "active",
+        });
+      }
+      saveCloudflareConfig(root, {
+        accountId,
+        ...(accountName !== undefined ? { accountName } : {}),
+        zoneId: resolvedZoneId,
+        domain,
+        apiToken,
+        ...(verifiedTokenType !== undefined
+          ? { tokenType: verifiedTokenType }
+          : {}),
+        zones: baseZones,
+        linkedAt: new Date().toISOString(),
+      });
+      container.audit.record({
+        type: "dashboard_action",
+        summary:
+          "cloudflare linked domain=" +
+          domain +
+          " account=" +
+          accountId +
+          " (principal " +
+          principal.id +
+          ")",
+      });
+      return sendJson(res, 200, maskedCloudflareConfig(root));
+    }
+
+    // Mode 2: Auto-discovery with { apiToken } and optional { domain | zoneId | accountId }
+    if (apiToken) {
+      const client = makeCloudflareClient(apiToken);
+      let discovery;
+      try {
+        discovery = await client.discoverZones(accountId || undefined);
+      } catch (error) {
+        return sendJson(res, 502, {
+          error: "cloudflare_rejected",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+
+      if (domain || zoneIdInput) {
+        let selected: CloudflareDiscoveredZone | undefined =
+          discovery.zones.find(
+            (z) =>
+              (zoneIdInput.length > 0 && z.zoneId === zoneIdInput) ||
+              (domain.length > 0 && z.domain === domain),
+          );
+        if (!selected && accountId && domain) {
+          try {
+            const fallbackZoneId = await client.resolveZoneId(domain);
+            selected = {
+              zoneId: fallbackZoneId,
+              domain,
+              accountId,
+              status: "active",
+            };
+          } catch {
+            // Leave selected undefined -> 404 below
+          }
+        }
+        if (!selected) {
+          return sendJson(res, 404, {
+            error: "cloudflare_zone_not_found",
+            message: `Không tìm thấy tên miền Active "${domain || zoneIdInput}" trên tài khoản Cloudflare này.`,
+            zones: discovery.zones,
+          });
+        }
+        saveCloudflareConfig(root, {
+          accountId: selected.accountId,
+          ...(selected.accountName !== undefined
+            ? { accountName: selected.accountName }
+            : {}),
+          zoneId: selected.zoneId,
+          domain: selected.domain,
+          apiToken,
+          tokenType: discovery.tokenType,
+          zones:
+            discovery.zones.length > 0 ? discovery.zones : [selected],
+          linkedAt: new Date().toISOString(),
+        });
+        container.audit.record({
+          type: "dashboard_action",
+          summary:
+            "cloudflare linked domain=" +
+            selected.domain +
+            " account=" +
+            selected.accountId +
+            " (principal " +
+            principal.id +
+            ")",
+        });
+        return sendJson(res, 200, maskedCloudflareConfig(root));
+      }
+
+      if (discovery.zones.length === 0) {
+        return sendJson(res, 404, {
+          error: "cloudflare_no_active_zones",
+          message:
+            "API Token hợp lệ nhưng chưa có tên miền (Zone) nào đang Active trên tài khoản Cloudflare này.",
+        });
+      }
+      if (discovery.zones.length > 1) {
+        return sendJson(res, 409, {
+          error: "multiple_zones_select_required",
+          tokenType: discovery.tokenType,
+          zones: discovery.zones,
+          message: "Tài khoản có nhiều tên miền. Vui lòng chọn 1 tên miền.",
+        });
+      }
+
+      const selected = discovery.zones[0]!;
+      saveCloudflareConfig(root, {
+        accountId: selected.accountId,
+        ...(selected.accountName !== undefined
+          ? { accountName: selected.accountName }
+          : {}),
+        zoneId: selected.zoneId,
+        domain: selected.domain,
+        apiToken,
+        tokenType: discovery.tokenType,
+        zones: discovery.zones,
+        linkedAt: new Date().toISOString(),
+      });
+      container.audit.record({
+        type: "dashboard_action",
+        summary:
+          "cloudflare linked domain=" +
+          selected.domain +
+          " account=" +
+          selected.accountId +
+          " (principal " +
+          principal.id +
+          ")",
+      });
+      return sendJson(res, 200, maskedCloudflareConfig(root));
+    }
+
+    // Mode 3: Zero-reentry domain switch using stored API token
+    if (domain || zoneIdInput) {
+      const existing = loadCloudflareConfig(root);
+      if (!existing) {
+        return sendJson(res, 400, {
+          error: "invalid_cloudflare_config",
+          message: "Chưa có API Token được lưu. Vui lòng dán API Token trước.",
+        });
+      }
+      let zonesList = existing.zones;
+      let tokenType = existing.tokenType;
+      let matched = (zonesList ?? []).find(
+        (z) =>
+          (zoneIdInput.length > 0 && z.zoneId === zoneIdInput) ||
+          (domain.length > 0 && z.domain === domain),
+      );
+      if (!matched) {
+        try {
+          const discovery = await makeCloudflareClient(
+            existing.apiToken,
+          ).discoverZones(existing.accountId);
+          zonesList = discovery.zones;
+          tokenType = discovery.tokenType;
+          matched = discovery.zones.find(
+            (z) =>
+              (zoneIdInput.length > 0 && z.zoneId === zoneIdInput) ||
+              (domain.length > 0 && z.domain === domain),
+          );
+        } catch (error) {
+          return sendJson(res, 502, {
+            error: "cloudflare_rejected",
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      if (!matched) {
+        return sendJson(res, 404, {
+          error: "cloudflare_zone_not_found",
+          message: `Không tìm thấy tên miền "${domain || zoneIdInput}" trên tài khoản Cloudflare đang lưu.`,
+          ...(zonesList !== undefined ? { zones: zonesList } : {}),
+        });
+      }
+      saveCloudflareConfig(root, {
+        accountId: matched.accountId,
+        ...(matched.accountName !== undefined
+          ? { accountName: matched.accountName }
+          : {}),
+        zoneId: matched.zoneId,
+        domain: matched.domain,
+        apiToken: existing.apiToken,
+        ...(tokenType !== undefined ? { tokenType } : {}),
+        ...(zonesList !== undefined ? { zones: zonesList } : {}),
+        linkedAt: new Date().toISOString(),
+      });
+      container.audit.record({
+        type: "dashboard_action",
+        summary:
+          "cloudflare switched domain=" +
+          matched.domain +
+          " account=" +
+          matched.accountId +
+          " (principal " +
+          principal.id +
+          ")",
+      });
+      return sendJson(res, 200, maskedCloudflareConfig(root));
+    }
+
+    return sendJson(res, 400, {
+      error: "invalid_cloudflare_config",
+      message:
+        "apiToken, accountId and a valid domain (e.g. example.com) are required.",
+    });
   }
 
   if (method === "DELETE" && path === "/cloudflare/config") {
-    clearCloudflareConfig(container.projectRoot());
+    const root = container.projectRoot();
+    clearCloudflareConfig(root);
     container.audit.record({
       type: "dashboard_action",
       summary: "cloudflare unlinked (principal " + principal.id + ")",
     });
-    return sendJson(res, 200, { ok: true });
+    return sendJson(res, 200, {
+      ok: true,
+      status: maskedCloudflareConfig(root),
+    });
+  }
+
+  if (method === "POST" && path === "/cloudflare/connector") {
+    const body = await readJsonBody(req);
+    const root = container.projectRoot();
+    const existing = loadCloudflareConnectorConfig(root);
+    const rawConnectorInput =
+      typeof body?.connectorToken === "string" ? body.connectorToken.trim() : "";
+
+    let extracted: { token: string; accountId?: string; tunnelId?: string } | null =
+      null;
+    if (rawConnectorInput.length > 0) {
+      extracted = extractCloudflareConnectorToken(rawConnectorInput);
+      if (!extracted) {
+        return sendJson(res, 400, {
+          error: "invalid_connector_token",
+          message:
+            "Không tìm thấy mã Cloudflare Tunnel Connector Token (bắt đầu bằng eyJ...). Hãy dán câu lệnh cloudflared service install eyJh... hoặc chuỗi token.",
+        });
+      }
+    } else if (existing?.connectorToken) {
+      extracted = extractCloudflareConnectorToken(existing.connectorToken) ?? {
+        token: existing.connectorToken,
+        ...(existing.accountId !== undefined
+          ? { accountId: existing.accountId }
+          : {}),
+        ...(existing.tunnelId !== undefined
+          ? { tunnelId: existing.tunnelId }
+          : {}),
+      };
+    } else {
+      return sendJson(res, 400, {
+        error: "invalid_connector_token",
+        message:
+          "Vui lòng dán Cloudflare Tunnel Connector Token hoặc câu lệnh cloudflared service install eyJh...",
+      });
+    }
+
+    let hostnameToSave: string | undefined = existing?.hostname;
+    if (typeof body?.hostname === "string") {
+      const trimmedHost = body.hostname.trim();
+      if (trimmedHost.length > 0) {
+        const normalizedHost = normalizePublicHostname(trimmedHost);
+        if (!normalizedHost) {
+          return sendJson(res, 400, {
+            error: "invalid_connector_hostname",
+            message: `Tên miền phụ không hợp lệ: "${trimmedHost}" (ví dụ: mcp.yourdomain.com).`,
+          });
+        }
+        hostnameToSave = normalizedHost;
+      } else {
+        hostnameToSave = undefined;
+      }
+    }
+
+    const tunnelIdToSave = extracted.tunnelId ?? existing?.tunnelId;
+    const accountIdToSave = extracted.accountId ?? existing?.accountId;
+    saveCloudflareConnectorConfig(root, {
+      connectorToken: extracted.token,
+      ...(hostnameToSave !== undefined ? { hostname: hostnameToSave } : {}),
+      ...(tunnelIdToSave !== undefined ? { tunnelId: tunnelIdToSave } : {}),
+      ...(accountIdToSave !== undefined ? { accountId: accountIdToSave } : {}),
+      linkedAt: new Date().toISOString(),
+    });
+    container.audit.record({
+      type: "dashboard_action",
+      summary:
+        "cloudflare connector configured" +
+        (hostnameToSave ? " hostname=" + hostnameToSave : "") +
+        (tunnelIdToSave ? " tunnel=" + tunnelIdToSave : "") +
+        " (principal " +
+        principal.id +
+        ")",
+    });
+    return sendJson(res, 200, maskedCloudflareConfig(root));
+  }
+
+  if (method === "DELETE" && path === "/cloudflare/connector") {
+    const root = container.projectRoot();
+    clearCloudflareConnectorConfig(root);
+    container.audit.record({
+      type: "dashboard_action",
+      summary: "cloudflare connector unlinked (principal " + principal.id + ")",
+    });
+    return sendJson(res, 200, {
+      ok: true,
+      status: maskedCloudflareConfig(root),
+    });
   }
 
   if (method === "GET" && path === "/openai-tunnel/status") {
@@ -2449,6 +2948,158 @@ async function handle(
     );
   }
 
+  const replaceExistingPortTunnels = async (
+    targetPort: number,
+    destroyApiNamed: boolean,
+  ): Promise<void> => {
+    const existingPortTunnels = container.tunnels
+      .list()
+      .filter((t) => t.targetPort === targetPort);
+    for (const item of existingPortTunnels) {
+      const isApiNamed =
+        item.kind === "named" &&
+        item.authSource !== "connector-token" &&
+        Boolean(item.cfTunnelId || item.dnsRecordId);
+      if (isApiNamed) {
+        if (destroyApiNamed) {
+          try {
+            await container.tunnels.destroy(item.id);
+          } catch {
+            // Best-effort destroy of previous API-managed named tunnel
+          }
+        }
+      } else if (item.state === "running" || item.state === "starting") {
+        try {
+          container.tunnels.stop(item.id);
+        } catch {
+          // Best-effort stop of quick or connector tunnel
+        }
+      }
+    }
+    const stopDeadline = Date.now() + 2_500;
+    while (Date.now() < stopDeadline) {
+      const stillBusy = container.tunnels
+        .list()
+        .some(
+          (t) =>
+            t.targetPort === targetPort &&
+            (destroyApiNamed ||
+              t.kind === "quick" ||
+              t.authSource === "connector-token") &&
+            (t.state === "running" ||
+              t.state === "starting" ||
+              t.state === "stopping"),
+        );
+      if (!stillBusy) break;
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+    for (const item of container.tunnels.list()) {
+      if (
+        item.targetPort === targetPort &&
+        (item.state === "stopped" || item.state === "failed") &&
+        !item.cfTunnelId &&
+        !item.dnsRecordId &&
+        item.providerCleanup !== "pending"
+      ) {
+        try {
+          container.tunnels.dismiss(item.id);
+        } catch {
+          // Keep if unsettled
+        }
+      }
+    }
+  };
+
+  const startConnectorForPort = async (
+    targetPort: number,
+    body: Record<string, unknown> | null,
+  ): Promise<
+    | {
+        ok: true;
+        record: Awaited<ReturnType<typeof container.tunnels.startConnector>>;
+      }
+    | { ok: false; status: number; payload: Record<string, unknown> }
+  > => {
+    const root = container.projectRoot();
+    const savedConnector = loadCloudflareConnectorConfig(root);
+    const pastedToken =
+      typeof body?.connectorToken === "string" ? body.connectorToken.trim() : "";
+    const tokenInput = pastedToken || savedConnector?.connectorToken || "";
+    if (!tokenInput) {
+      return {
+        ok: false,
+        status: 409,
+        payload: {
+          error: "connector_not_configured",
+          message:
+            "Chưa có Cloudflare Connector Token được lưu. Hãy dán câu lệnh cloudflared service install eyJh... hoặc chuỗi token.",
+        },
+      };
+    }
+    const rawHostField =
+      typeof body?.hostname === "string" ? body.hostname.trim() : undefined;
+    const effectiveHostname =
+      rawHostField !== undefined
+        ? rawHostField || undefined
+        : savedConnector?.hostname;
+    try {
+      const record = await container.tunnels.startConnector({
+        targetPort,
+        connectorToken: tokenInput,
+        ...(effectiveHostname !== undefined
+          ? { hostname: effectiveHostname }
+          : {}),
+        actor: principal.id,
+      });
+      if (body?.saveConnector !== false) {
+        const extracted = extractCloudflareConnectorToken(tokenInput);
+        if (extracted) {
+          const hostToPersist = record.hostname ?? savedConnector?.hostname;
+          const tunnelIdToPersist =
+            extracted.tunnelId ?? savedConnector?.tunnelId;
+          const accountIdToPersist =
+            extracted.accountId ?? savedConnector?.accountId;
+          saveCloudflareConnectorConfig(root, {
+            connectorToken: extracted.token,
+            ...(hostToPersist !== undefined
+              ? { hostname: hostToPersist }
+              : {}),
+            ...(tunnelIdToPersist !== undefined
+              ? { tunnelId: tunnelIdToPersist }
+              : {}),
+            ...(accountIdToPersist !== undefined
+              ? { accountId: accountIdToPersist }
+              : {}),
+            linkedAt: new Date().toISOString(),
+          });
+        }
+      }
+      container.audit.record({
+        type: "dashboard_action",
+        summary:
+          "connector tunnel " +
+          record.id +
+          " " +
+          (record.hostname ?? "(zero-trust-routed)") +
+          " -> :" +
+          String(targetPort) +
+          " (principal " +
+          principal.id +
+          ")",
+      });
+      return { ok: true, record };
+    } catch (error) {
+      return {
+        ok: false,
+        status: 409,
+        payload: {
+          error: "connector_tunnel_failed",
+          message: error instanceof Error ? error.message : String(error),
+        },
+      };
+    }
+  };
+
   if (method === "POST" && path === "/tunnels") {
     const body = await readJsonBody(req);
     if (
@@ -2469,6 +3120,64 @@ async function handle(
         message: `Port ${body.targetPort} belongs to Fleet instance ${fleetTarget.id}, which has no application authentication. Enable token, API-key, or OAuth auth (or opt in to Public No-Auth in Fleet Auth) before public exposure.`,
       });
     }
+
+    if (body?.replaceExisting === true) {
+      await replaceExistingPortTunnels(body.targetPort, true);
+    }
+
+    const wantsConnector =
+      (typeof body?.connectorToken === "string" &&
+        body.connectorToken.trim().length > 0) ||
+      body?.useSavedConnector === true;
+    if (wantsConnector) {
+      const started = await startConnectorForPort(body.targetPort, body);
+      if (!started.ok) {
+        return sendJson(res, started.status, started.payload);
+      }
+      return sendJson(res, 201, {
+        ok: true,
+        ...(started.record.publicUrl
+          ? { publicUrl: started.record.publicUrl }
+          : {}),
+        tunnel: started.record,
+        data: started.record,
+      });
+    }
+
+    if (typeof body?.hostname === "string" && body.hostname.trim().length > 0) {
+      try {
+        const record = await container.tunnels.startNamed({
+          targetPort: body.targetPort,
+          hostname: body.hostname,
+          actor: principal.id,
+        });
+        container.audit.record({
+          type: "dashboard_action",
+          summary:
+            "named tunnel " +
+            record.id +
+            " " +
+            (record.hostname ?? "") +
+            " -> :" +
+            String(body.targetPort) +
+            " (principal " +
+            principal.id +
+            ")",
+        });
+        return sendJson(res, 201, {
+          ok: true,
+          ...(record.publicUrl ? { publicUrl: record.publicUrl } : {}),
+          tunnel: record,
+          data: record,
+        });
+      } catch (error) {
+        return sendJson(res, 409, {
+          error: "named_tunnel_failed",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
     const result = await runOperatorTool(
       registry,
       container,
@@ -2488,6 +3197,53 @@ async function handle(
       },
     );
     return sendJson(res, result.ok ? 201 : 409, result);
+  }
+
+  const tunnelHostnameMatch = /^\/tunnels\/([^/]+)\/hostname$/.exec(path);
+  if (method === "POST" && tunnelHostnameMatch) {
+    const id = decodeURIComponent(tunnelHostnameMatch[1]!);
+    const body = await readJsonBody(req);
+    const rawHostname =
+      typeof body?.hostname === "string" ? body.hostname.trim() : "";
+    if (!rawHostname) {
+      return sendJson(res, 400, {
+        error: "invalid_hostname",
+        message: "Vui lòng nhập tên miền phụ (ví dụ: mcp.yourdomain.com).",
+      });
+    }
+    try {
+      const record = container.tunnels.setConnectorHostname(id, rawHostname);
+      const root = container.projectRoot();
+      const savedConnector = loadCloudflareConnectorConfig(root);
+      if (savedConnector && record.hostname) {
+        saveCloudflareConnectorConfig(root, {
+          ...savedConnector,
+          hostname: record.hostname,
+        });
+      }
+      container.audit.record({
+        type: "dashboard_action",
+        summary: `connector tunnel ${id} hostname=${record.hostname ?? ""} (principal ${principal.id})`,
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        ...(record.publicUrl ? { publicUrl: record.publicUrl } : {}),
+        tunnel: record,
+        data: record,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const isInvalid = /^Invalid hostname:/i.test(msg);
+      const isUnknown = /^Unknown tunnel:/i.test(msg);
+      return sendJson(res, isInvalid ? 400 : isUnknown ? 404 : 409, {
+        error: isInvalid
+          ? "invalid_hostname"
+          : isUnknown
+            ? "unknown_tunnel"
+            : "tunnel_hostname_update_failed",
+        message: msg,
+      });
+    }
   }
 
   const tunnelDismissMatch = /^\/tunnels\/([^/]+)$/.exec(path);
@@ -2607,7 +3363,7 @@ async function handle(
     return sendJson(
       res,
       200,
-      redactSensitive({ entries: container.audit.recent(limit) }),
+      redactDashboardSensitive({ entries: container.audit.recent(limit) }),
     );
   }
 
@@ -3077,44 +3833,7 @@ async function handle(
     }
 
     if (options.replaceExistingQuick) {
-      const existingPortTunnels = container.tunnels
-        .list()
-        .filter((t) => t.targetPort === instance.port && t.kind === "quick");
-      for (const item of existingPortTunnels) {
-        if (item.state === "running" || item.state === "starting") {
-          try {
-            container.tunnels.stop(item.id);
-          } catch {
-            // Best effort stop
-          }
-        }
-      }
-      const stopDeadline = Date.now() + 2_500;
-      while (Date.now() < stopDeadline) {
-        const stillBusy = container.tunnels
-          .list()
-          .some(
-            (t) =>
-              t.targetPort === instance.port &&
-              t.kind === "quick" &&
-              (t.state === "running" || t.state === "starting" || t.state === "stopping"),
-          );
-        if (!stillBusy) break;
-        await new Promise((resolve) => setTimeout(resolve, 80));
-      }
-      for (const item of container.tunnels.list()) {
-        if (
-          item.targetPort === instance.port &&
-          item.kind === "quick" &&
-          (item.state === "stopped" || item.state === "failed")
-        ) {
-          try {
-            container.tunnels.dismiss(item.id);
-          } catch {
-            // Keep if unsettled
-          }
-        }
-      }
+      await replaceExistingPortTunnels(instance.port, true);
     }
     return { ok: true, instance };
   };
@@ -3163,6 +3882,24 @@ async function handle(
       return sendJson(res, prepped.status, prepped.payload);
     }
     const instance = prepped.instance;
+    const wantsConnector =
+      (typeof body?.connectorToken === "string" &&
+        body.connectorToken.trim().length > 0) ||
+      body?.useSavedConnector === true;
+    if (wantsConnector) {
+      const started = await startConnectorForPort(instance.port, body);
+      if (!started.ok) {
+        return sendJson(res, started.status, started.payload);
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        ...(started.record.publicUrl
+          ? { publicUrl: started.record.publicUrl }
+          : {}),
+        tunnel: started.record,
+        data: started.record,
+      });
+    }
     if (body && typeof body.hostname === "string" && body.hostname.trim()) {
       try {
         const record = await container.tunnels.startNamed({
@@ -3183,7 +3920,12 @@ async function handle(
             principal.id +
             ")",
         });
-        return sendJson(res, 200, { ok: true, data: record });
+        return sendJson(res, 200, {
+          ok: true,
+          ...(record.publicUrl ? { publicUrl: record.publicUrl } : {}),
+          tunnel: record,
+          data: record,
+        });
       } catch (error) {
         return sendJson(res, 409, {
           error: "named_tunnel_failed",
@@ -3209,7 +3951,15 @@ async function handle(
           : {}),
       },
     );
-    return sendJson(res, result.ok ? 200 : 409, result);
+    if (result.ok) {
+      const record = result.data as { publicUrl?: string } | undefined;
+      return sendJson(res, 200, {
+        ...result,
+        ...(record?.publicUrl ? { publicUrl: record.publicUrl } : {}),
+        tunnel: result.data,
+      });
+    }
+    return sendJson(res, 409, result);
   }
 
   const fleetLogsMatch = /^\/fleet\/([^/]+)\/logs$/.exec(path);

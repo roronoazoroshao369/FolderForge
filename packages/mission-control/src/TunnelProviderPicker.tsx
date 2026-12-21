@@ -12,6 +12,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from './api';
+import { CloudflareQuickConnect } from './CloudflareQuickConnect';
 import { useApi } from './hooks';
 import { Banner, Button, Code, ErrorNote, Field, Input, Modal, cx, useToast } from './ui';
 import type {
@@ -331,7 +332,10 @@ export function TunnelProviderPicker(props: TunnelProviderPickerProps) {
               size="sm"
               variant="subtle"
               busy={props.installingProvider === selected.id}
-              disabled={Boolean(props.disabled) || props.installingProvider !== null && props.installingProvider !== undefined}
+              disabled={
+                Boolean(props.disabled) ||
+                (props.installingProvider !== null && props.installingProvider !== undefined)
+              }
               onClick={() => props.onInstallBinary?.(selected.id as 'cloudflare' | 'bore')}
               title="Download and verify the official standalone client ahead of time"
             >
@@ -396,18 +400,21 @@ export function TunnelProviderPicker(props: TunnelProviderPickerProps) {
 export interface FleetPublicTunnelStartInput {
   provider?: TunnelProviderId | undefined;
   hostname?: string | undefined;
+  connectorToken?: string | undefined;
+  useSavedConnector?: boolean | undefined;
   subdomain?: string | undefined;
   ngrokAuthtoken?: string | undefined;
 }
 
 export interface FleetPublicTunnelModalProps {
   open?: boolean | undefined;
-  instance: Pick<FleetInstance, 'id' | 'port' | 'authMode'>;
+  instance: Pick<FleetInstance, 'id' | 'port' | 'authMode'> & { name?: string | undefined };
   cf: CloudflareStatus | null;
   busy: boolean;
   error: string | null;
   onClose: () => void;
   onStart: (input: FleetPublicTunnelStartInput) => void;
+  onCfMutated?: (() => void) | undefined;
 }
 
 export function FleetPublicTunnelModal(props: FleetPublicTunnelModalProps) {
@@ -423,14 +430,13 @@ function OpenFleetPublicTunnelModal(props: FleetPublicTunnelModalProps) {
   const [provider, setProvider] = useState<TunnelProviderId>('auto');
   const [subdomain, setSubdomain] = useState('');
   const [ngrokAuthtoken, setNgrokAuthtoken] = useState('');
-  const [namedSub, setNamedSub] = useState('');
   const [installBusy, setInstallBusy] = useState<'cloudflare' | 'bore' | null>(null);
   const [installError, setInstallError] = useState<string | null>(null);
 
   const domain = props.cf?.configured ? props.cf.domain : undefined;
-  const subClean = namedSub.trim().toLowerCase();
-  const subValid = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(subClean);
-  const hostname = mode === 'named' && domain && subValid ? `${subClean}.${domain}` : undefined;
+  const savedConnectorHost = props.cf?.connector?.configured
+    ? props.cf.connector.hostname
+    : undefined;
 
   const installBinary = async (target: 'cloudflare' | 'bore') => {
     setInstallBusy(target);
@@ -449,12 +455,7 @@ function OpenFleetPublicTunnelModal(props: FleetPublicTunnelModalProps) {
     }
   };
 
-  const handleStart = () => {
-    if (mode === 'named') {
-      if (!hostname) return;
-      props.onStart({ provider: 'cloudflare', hostname });
-      return;
-    }
+  const handleStartFree = () => {
     const cleanSub = subdomain.trim().toLowerCase();
     const cleanNgrok = ngrokAuthtoken.trim();
     props.onStart({
@@ -465,17 +466,17 @@ function OpenFleetPublicTunnelModal(props: FleetPublicTunnelModalProps) {
   };
 
   return (
-    <Modal open size="lg" title={`Public tunnel exposure — ${props.instance.id}`} onClose={props.onClose}>
-      <div className="grid gap-3 min-w-0">
+    <Modal open size="xl" title={`Public tunnel exposure — ${props.instance.id}`} onClose={props.onClose}>
+      <div className="grid gap-3.5 min-w-0">
         <Banner tone="warn">
           Public exposure preserves instance authentication (<Code>{props.instance.authMode}</Code> on port{' '}
-          <Code>:{props.instance.port}</Code>). No-auth Fleet instances cannot be published.
+          <Code>:{props.instance.port}</Code>). No-auth Fleet instances stay loopback-only unless explicitly unlocked.
         </Banner>
 
         <div
           role="tablist"
           aria-label="Tunnel exposure mode"
-          className="grid grid-cols-1 sm:grid-cols-2 gap-2"
+          className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0"
         >
           <button
             type="button"
@@ -493,7 +494,7 @@ function OpenFleetPublicTunnelModal(props: FleetPublicTunnelModalProps) {
               Free Instant Tunnel
             </span>
             <span className="block font-mono text-[10px] text-secondary mt-0.5">
-              9 Providers — No Domain Needed
+              9 Providers — Không cần tên miền (Link tạm thời)
             </span>
           </button>
 
@@ -510,17 +511,21 @@ function OpenFleetPublicTunnelModal(props: FleetPublicTunnelModalProps) {
             )}
           >
             <span className="block font-display text-xs font-semibold text-fg">
-              Cloudflare Named + DNS
+              Cloudflare Tên Miền Cố Định (1-Click DNS / Zero Trust)
             </span>
             <span className="block font-mono text-[10px] text-secondary mt-0.5 truncate">
-              {domain ? `Stable *.${domain}` : 'Custom domain (link on Tunnels)'}
+              {domain
+                ? `HTTPS cố định *.${domain}`
+                : savedConnectorHost
+                  ? `Zero Trust Connector · ${savedConnectorHost}`
+                  : 'Dán 1 ô API Token hoặc mã eyJh… ngay tại đây'}
             </span>
           </button>
         </div>
 
         {mode === 'free' ? (
           <div className="grid gap-2.5 min-w-0 animate-fade-in">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-muted">
                 Select tunnel transport
               </span>
@@ -549,64 +554,40 @@ function OpenFleetPublicTunnelModal(props: FleetPublicTunnelModalProps) {
               onInstallBinary={(target) => void installBinary(target)}
             />
           </div>
-        ) : domain ? (
-          <div className="grid gap-2.5 rounded-[4px] border border-border bg-subtle p-3 animate-fade-in">
-            <Field label="Custom subdomain">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Input
-                  name="cloudflare-named-subdomain"
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={namedSub}
-                  onChange={(event) => setNamedSub(event.target.value)}
-                  placeholder="mcp1…"
-                  aria-label="Cloudflare named tunnel subdomain"
-                  className="w-40"
-                />
-                <span className="font-mono text-xs text-secondary">.{domain}</span>
-              </div>
-            </Field>
-            <p className="m-0 text-xs text-muted">
-              {hostname ? (
-                <>
-                  Creates Cloudflare tunnel + DNS CNAME for{' '}
-                  <Code>https://{hostname}/mcp</Code>.
-                </>
-              ) : (
-                'Enter a lowercase DNS label (letters, digits, hyphens) to provision a persistent HTTPS endpoint.'
-              )}
-            </p>
-          </div>
         ) : (
-          <div className="grid gap-2.5 rounded-[4px] border border-warn-border bg-warn-surface p-3 text-xs text-warn animate-fade-in">
-            <p className="m-0 leading-relaxed">
-              No Cloudflare domain is linked yet. Open the <strong>Tunnels</strong> screen and expand{' '}
-              <strong>Link Cloudflare account</strong> with a <Code>Tunnel:Edit</Code> +{' '}
-              <Code>DNS:Edit</Code> API token, or use a Free Instant Tunnel right now without a domain.
-            </p>
-            <div>
-              <Button size="sm" variant="subtle" onClick={() => setMode('free')}>
-                Use Free Instant Tunnel instead
-              </Button>
-            </div>
+          <div className="min-w-0 animate-fade-in">
+            <CloudflareQuickConnect
+              compact
+              cf={props.cf}
+              fleetId={props.instance.id}
+              contextName={props.instance.name || props.instance.id}
+              targetPort={props.instance.port}
+              externalBusy={props.busy}
+              onCfMutated={() => props.onCfMutated?.()}
+              onRequestStartTunnel={(input) =>
+                props.onStart({
+                  provider: 'cloudflare',
+                  hostname: input.hostname,
+                  ...(input.connectorToken ? { connectorToken: input.connectorToken } : {}),
+                  ...(input.useSavedConnector ? { useSavedConnector: true } : {}),
+                })
+              }
+            />
           </div>
         )}
 
         <ErrorNote message={installError ?? providersQuery.error ?? props.error ?? null} />
 
-        <div className="flex flex-wrap justify-end gap-2 pt-1 border-t border-border">
+        <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-border">
           <Button variant="ghost" disabled={props.busy} onClick={props.onClose}>
             Cancel
           </Button>
-          <Button
-            variant="primary"
-            busy={props.busy}
-            disabled={mode === 'named' && !hostname}
-            onClick={handleStart}
-          >
-            <Share2 size={13} aria-hidden="true" />
-            {mode === 'named' ? 'Start Named Tunnel' : 'Start Public Tunnel'}
-          </Button>
+          {mode === 'free' ? (
+            <Button variant="primary" busy={props.busy} onClick={handleStartFree}>
+              <Share2 size={13} aria-hidden="true" />
+              Start Public Tunnel
+            </Button>
+          ) : null}
         </div>
       </div>
     </Modal>

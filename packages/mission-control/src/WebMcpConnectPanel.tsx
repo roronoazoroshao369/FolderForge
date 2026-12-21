@@ -10,6 +10,7 @@ import {
 import {
   Check,
   ChevronDown,
+  Cloud,
   Copy,
   ExternalLink,
   Eye,
@@ -27,6 +28,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { api } from './api';
+import { CloudflareQuickConnect } from './CloudflareQuickConnect';
 import { Banner, Button, Code, ErrorNote, cx, useToast } from './ui';
 
 export interface TunnelReachabilitySnapshot {
@@ -97,6 +99,33 @@ interface AutoTunnelResponse {
     publicUrl?: string;
     url?: string;
   };
+}
+
+function isTemporaryOrLoopbackOrigin(baseUrl: string, isPublicTunnel: boolean): boolean {
+  if (!isPublicTunnel) return true;
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host.endsWith('.trycloudflare.com') ||
+      host.endsWith('.pinggy.link') ||
+      host.endsWith('.pinggy.io') ||
+      host.endsWith('.lhr.life') ||
+      host.endsWith('.localhost.run') ||
+      host.endsWith('.loca.lt') ||
+      host.endsWith('.serveo.net') ||
+      host.endsWith('.bore.pub') ||
+      host.endsWith('.ngrok-free.app') ||
+      host.endsWith('.ngrok.io')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 function normalizeServerKey(label: string): string {
@@ -228,7 +257,7 @@ function CopyFieldRow(props: CopyFieldRowProps): JSX.Element {
     <div className="grid grid-cols-1 gap-2 rounded-[6px] border border-border bg-well px-3.5 py-2.5 transition-colors hover:border-border-strong sm:grid-cols-[210px_minmax(0,1fr)_auto] sm:items-center sm:gap-3">
       <div className="min-w-0">
         <div className="flex items-center gap-1.5">
-          <span className="inline-flex shrink-0 items-center rounded-[4px] border border-border-soft bg-panel px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-bright">
+          <span className="inline-flex shrink-0 items-center rounded-[4px] border border-border-soft bg-panel px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent">
             {props.stepNumber}
           </span>
           <span className="truncate font-sans text-xs font-semibold text-fg">
@@ -282,7 +311,7 @@ function CopyFieldRow(props: CopyFieldRowProps): JSX.Element {
           }
         >
           {isCopied ? (
-            <Check size={13} className="text-success" aria-hidden />
+            <Check size={13} className="text-accent" aria-hidden />
           ) : (
             <Copy size={13} aria-hidden />
           )}
@@ -323,7 +352,7 @@ function StaticGuidanceRow(props: StaticGuidanceRowProps): JSX.Element {
           className={cx(
             'inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-[4px] border px-2.5 py-1 font-sans text-xs font-medium',
             props.tone === 'accent'
-              ? 'border-accent-border bg-accent-surface text-accent-bright'
+              ? 'border-accent-border bg-accent-surface text-accent'
               : 'border-border-soft bg-panel-2 text-secondary',
           )}
         >
@@ -363,7 +392,7 @@ function StackedEndpointRow(props: StackedEndpointRowProps): JSX.Element {
           onClick={() => props.onCopy(props.copyId, props.value, props.label)}
         >
           {isCopied ? (
-            <Check size={13} className="text-success" aria-hidden />
+            <Check size={13} className="text-accent" aria-hidden />
           ) : (
             <Copy size={13} aria-hidden />
           )}
@@ -397,6 +426,8 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
   const [localPublicUrlOverride, setLocalPublicUrlOverride] = useState<
     string | undefined
   >(undefined);
+  const [showCloudflareWizard, setShowCloudflareWizard] =
+    useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<ConnectTabId>(() =>
     resolveDefaultTab(props.initialInfo, props.defaultTab),
   );
@@ -430,6 +461,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
   useEffect(() => {
     userPickedTabRef.current = Boolean(props.defaultTab);
     setShowClientSecret(false);
+    setShowCloudflareWizard(false);
     setActionError(null);
     if (props.defaultTab) {
       setActiveTab(props.defaultTab);
@@ -711,13 +743,27 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
 
   const resolvedDesktopSnippet = useMemo(() => {
     if (props.desktopSnippet && props.desktopSnippet.trim().length > 0) {
+      if (localPublicUrlOverride && info) {
+        const cleanOverride = `${localPublicUrlOverride.replace(/\/+$/, '')}/mcp`;
+        const oldCandidates = [
+          props.publicUrl ? `${props.publicUrl.replace(/\/+$/, '')}/mcp` : '',
+          `http://127.0.0.1:${info.port}/mcp`,
+        ].filter((u) => u.length > 0);
+        let patched = props.desktopSnippet;
+        for (const oldUrl of oldCandidates) {
+          if (patched.includes(oldUrl)) {
+            patched = patched.replaceAll(oldUrl, cleanOverride);
+          }
+        }
+        return patched;
+      }
       return props.desktopSnippet;
     }
     if (!info) {
       return '';
     }
     return buildFallbackDesktopSnippet(info);
-  }, [info, props.desktopSnippet]);
+  }, [info, localPublicUrlOverride, props.desktopSnippet, props.publicUrl]);
 
   /* ---------- Loading Skeleton (zero outer card clutter) ---------- */
   if (loading && !info) {
@@ -798,6 +844,12 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
   const isFleetNotRunning = Boolean(
     trimmedFleetId && info.fleetState && info.fleetState !== 'running',
   );
+  const isEphemeralOrLoopback = isTemporaryOrLoopbackOrigin(
+    info.baseUrl,
+    info.isPublicTunnel,
+  );
+  const canExposePublicly =
+    info.authMode !== 'none' || info.allowPublicNoAuth === true;
 
   const tabs: ReadonlyArray<{
     id: ConnectTabId;
@@ -881,7 +933,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
                 className={cx(
                   'inline-flex items-center rounded-[4px] border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase',
                   info.fleetState === 'running'
-                    ? 'border-accent-border bg-accent-surface text-success'
+                    ? 'border-accent-border bg-accent-surface text-accent'
                     : 'border-danger-border bg-danger-surface text-danger-soft',
                 )}
               >
@@ -889,7 +941,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
               </span>
             ) : null}
             {info.isPublicTunnel ? (
-              <span className="inline-flex items-center gap-1 rounded-[4px] border border-accent-border bg-accent-surface px-2 py-0.5 font-mono text-[10px] font-semibold text-accent-bright">
+              <span className="inline-flex items-center gap-1 rounded-[4px] border border-accent-border bg-accent-surface px-2 py-0.5 font-mono text-[10px] font-semibold text-accent">
                 <Wifi size={11} aria-hidden />
                 <span>
                   PUBLIC HTTPS
@@ -1031,7 +1083,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
       ) : reachability?.reachable === true ? (
         <div className="grid gap-2 rounded-[6px] border border-accent-border bg-accent-surface px-3.5 py-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex flex-wrap items-center gap-1.5 font-mono text-xs font-semibold text-success">
+            <span className="inline-flex flex-wrap items-center gap-1.5 font-mono text-xs font-semibold text-accent">
               {`✓ TUNNEL HOẠT ĐỘNG TỐT · ${info.baseUrl.startsWith('https:') ? 'HTTPS' : 'HTTP'} ${reachability.statusCode ?? 200} (${reachability.latencyMs}ms)`}
             </span>
             <span className="font-mono text-[11px] text-secondary">
@@ -1057,7 +1109,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
                 href={info.baseUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-[5px] border border-border bg-panel px-2.5 py-1 font-sans text-xs font-medium text-fg no-underline transition-colors hover:border-border-strong hover:bg-raised"
+                className="inline-flex items-center gap-1 rounded-[4px] border border-border bg-panel px-2.5 py-1 font-sans text-xs font-medium text-fg no-underline transition-colors hover:border-border-strong hover:bg-raised"
               >
                 <span>Mở trang kiểm tra ↗</span>
                 <ExternalLink size={12} aria-hidden />
@@ -1166,7 +1218,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
               href={info.baseUrl}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-[5px] border border-border bg-panel px-2.5 py-1 font-sans text-xs font-medium text-fg no-underline transition-colors hover:border-border-strong hover:bg-raised"
+              className="inline-flex items-center gap-1 rounded-[4px] border border-border bg-panel px-2.5 py-1 font-sans text-xs font-medium text-fg no-underline transition-colors hover:border-border-strong hover:bg-raised"
             >
               <span>Mở trang kiểm tra ↗</span>
               <ExternalLink size={12} aria-hidden />
@@ -1194,6 +1246,84 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
         </div>
       )}
 
+      {/* Fixed Custom Domain Upgrade / Quick-Switch Bar */}
+      {canExposePublicly ? (
+        <div
+          className={cx(
+            'grid gap-3 rounded-[6px] border px-3.5 py-2.5 min-w-0 transition-colors',
+            isEphemeralOrLoopback
+              ? 'border-border-strong bg-subtle'
+              : 'border-accent-border bg-well',
+          )}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
+            <div className="flex items-start gap-2 min-w-0">
+              <Cloud
+                size={15}
+                className={cx(
+                  'mt-0.5 shrink-0',
+                  isEphemeralOrLoopback ? 'text-blue' : 'text-accent',
+                )}
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <div className="font-display text-xs font-semibold text-fg">
+                  {isEphemeralOrLoopback
+                    ? 'Tên miền HTTPS cố định vĩnh viễn — Không phải nhập lại OAuth trên Gemini khi tắt máy'
+                    : 'Đang chạy tên miền HTTPS cố định riêng'}
+                </div>
+                <p className="m-0 mt-0.5 text-[11px] text-secondary leading-snug break-words">
+                  {isEphemeralOrLoopback
+                    ? info.isPublicTunnel
+                      ? 'Đường dẫn tạm thời đổi mỗi lần khởi động lại máy. Gắn domain Cloudflare riêng để cố định trọn bộ thông số 01→08 mãi mãi.'
+                      : 'Có sẵn tên miền trên Cloudflare? Gắn trực tiếp ngay tại đây để tự sinh thông số HTTPS 01→08 cố định.'
+                    : `Mọi thông số OAuth 01→08 và Secret URL bên dưới đều gắn cố định theo ${info.baseUrl}.`}
+                </p>
+              </div>
+            </div>
+
+            <Button
+              type="button"
+              size="sm"
+              variant={showCloudflareWizard ? 'ghost' : isEphemeralOrLoopback ? 'primary' : 'subtle'}
+              onClick={() => setShowCloudflareWizard((prev) => !prev)}
+              className="shrink-0"
+            >
+              <Cloud size={13} aria-hidden="true" />
+              <span>
+                {showCloudflareWizard
+                  ? 'Thu gọn cài đặt Cloudflare'
+                  : isEphemeralOrLoopback
+                    ? 'Gắn tên miền riêng cố định (Cloudflare 1-Chạm / Zero Trust eyJh…)'
+                    : 'Đổi tên miền Cloudflare cố định'}
+              </span>
+            </Button>
+          </div>
+
+          {showCloudflareWizard ? (
+            <div className="pt-2.5 border-t border-border-soft min-w-0 animate-fade-in">
+              <CloudflareQuickConnect
+                compact
+                fleetId={trimmedFleetId}
+                contextName={info.targetLabel}
+                targetPort={info.port}
+                onCfMutated={() => props.onFleetMutated?.()}
+                onTunnelStarted={(newPublicUrl) => {
+                  const cleanUrl = newPublicUrl.trim().replace(/\/+$/, '');
+                  setLocalPublicUrlOverride(cleanUrl);
+                  setShowCloudflareWizard(false);
+                  props.onFleetMutated?.();
+                  void fetchConnectInfo({
+                    forceVerify: true,
+                    publicUrlOverride: cleanUrl,
+                  });
+                }}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* 3 Clean Segmented Tabs — Zero Label Truncation at 768px–820px */}
       <div
         role="tablist"
@@ -1211,7 +1341,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
               aria-selected={selected}
               onClick={() => selectTab(tab.id)}
               className={cx(
-                'flex cursor-pointer items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-left transition-colors sm:flex-col sm:items-start sm:justify-between sm:gap-1.5',
+                'flex cursor-pointer items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-left transition-colors sm:flex-col sm:items-start sm:justify-between sm:gap-1.5 min-w-0',
                 selected
                   ? 'border-accent-border bg-accent-surface text-fg'
                   : 'border-border bg-well text-secondary hover:border-border-strong hover:bg-raised hover:text-fg',
@@ -1222,7 +1352,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
                   size={14}
                   className={cx(
                     'shrink-0',
-                    selected ? 'text-accent-bright' : 'text-muted',
+                    selected ? 'text-accent' : 'text-muted',
                   )}
                   aria-hidden
                 />
@@ -1231,7 +1361,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
                     className={cx(
                       'hidden rounded-[4px] border px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider sm:inline-flex',
                       selected
-                        ? 'border-accent-border bg-accent-deep text-accent-bright'
+                        ? 'border-accent-border bg-accent-deep text-accent'
                         : 'border-border-soft bg-panel text-muted',
                     )}
                   >
@@ -1249,7 +1379,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
                   className={cx(
                     'inline-flex shrink-0 rounded-[4px] border px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider sm:hidden',
                     selected
-                      ? 'border-accent-border bg-accent-deep text-accent-bright'
+                      ? 'border-accent-border bg-accent-deep text-accent'
                       : 'border-border-soft bg-panel text-muted',
                   )}
                 >
@@ -1273,7 +1403,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
                   từng dòng 01 → 07 bên dưới dán sang tương ứng:
                 </p>
                 <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-secondary">
-                  <span className="rounded-[4px] border border-border-soft bg-panel px-1.5 py-0.5 text-success">
+                  <span className="rounded-[4px] border border-border-soft bg-panel px-1.5 py-0.5 text-accent">
                     BUILT-IN OAUTH 2.0 READY
                   </span>
                   <span className="rounded-[4px] border border-border-soft bg-panel px-1.5 py-0.5">
@@ -1433,7 +1563,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
                     }
                   >
                     {copiedKey === 'oauth-09-pin' ? (
-                      <Check size={13} className="text-success" aria-hidden />
+                      <Check size={13} className="text-accent" aria-hidden />
                     ) : (
                       <Copy size={13} aria-hidden />
                     )}
@@ -1514,7 +1644,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
           {info.secretPathMcpUrl ? (
             <div className="grid gap-3 rounded-[6px] border border-accent-border bg-well p-3.5">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-accent-border bg-accent-surface px-2 py-0.5 font-mono text-[10px] font-semibold text-accent-bright">
+                <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-accent-border bg-accent-surface px-2 py-0.5 font-mono text-[10px] font-semibold text-accent">
                   <ShieldCheck size={12} aria-hidden />
                   <span>PROTECTED SECRET-PATH URL · KHUYÊN DÙNG</span>
                 </span>
@@ -1551,7 +1681,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
                   }
                 >
                   {copiedKey === 'noauth-secret-url' ? (
-                    <Check size={13} className="text-success" aria-hidden />
+                    <Check size={13} className="text-accent" aria-hidden />
                   ) : (
                     <Copy size={13} aria-hidden />
                   )}
@@ -1601,7 +1731,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
                   }
                 >
                   {copiedKey === 'noauth-raw-url' ? (
-                    <Check size={13} className="text-success" aria-hidden />
+                    <Check size={13} className="text-accent" aria-hidden />
                   ) : (
                     <Copy size={13} aria-hidden />
                   )}
@@ -1655,7 +1785,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
               }
             >
               {copiedKey === 'desktop-json' ? (
-                <Check size={13} className="text-success" aria-hidden />
+                <Check size={13} className="text-accent" aria-hidden />
               ) : (
                 <Copy size={13} aria-hidden />
               )}

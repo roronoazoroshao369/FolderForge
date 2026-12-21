@@ -4,7 +4,8 @@
  * Exposes a local port through 9 free tunnel modes (`auto` smart failover,
  * `cloudflare` quick tunnel with 1-click binary auto-setup, `localhost-run`,
  * `pinggy` over HTTPS port 443, `serveo`, pure-Node `localtunnel` bridge,
- * `bore`, `tailscale` Funnel, and `ngrok`), plus named Cloudflare DNS tunnels.
+ * `bore`, `tailscale` Funnel, and `ngrok`), plus named Cloudflare DNS tunnels
+ * (API-managed and direct Zero Trust connector tokens).
  * Tunnels are spawned through ProcessManager (injected here), so Mission Control
  * process containment applies unchanged.
  */
@@ -14,7 +15,11 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { CloudflareClient } from '../cloudflare/api-client.js';
-import type { CloudflareConfig } from '../cloudflare/config-store.js';
+import {
+  extractCloudflareConnectorToken,
+  normalizePublicHostname,
+  type CloudflareConfig,
+} from '../cloudflare/config-store.js';
 import {
   autoFailoverOrder,
   buildProviderLaunchSpec,
@@ -40,6 +45,8 @@ export interface TunnelRecord {
   id: string;
   kind: TunnelKind;
   provider?: TunnelProviderId;
+  authSource?: 'api-token' | 'connector-token';
+  dnsUpserted?: boolean;
   targetPort: number;
   targetUrl: string;
   publicUrl?: string;
@@ -68,9 +75,14 @@ export type TunnelSessionStopper = (sessionId: string) => unknown;
 export type TunnelLogReader = (sessionId: string) => string;
 export type TunnelExitSubscribe = (sessionId: string, listener: () => void) => () => void;
 
+export type CloudflareTunnelClient = Pick<
+  CloudflareClient,
+  'createTunnel' | 'putTunnelIngress' | 'createDnsRecord' | 'deleteDnsRecord' | 'deleteTunnel'
+>;
+
 export interface CloudflareHook {
   loadConfig: () => CloudflareConfig | null;
-  makeClient: (apiToken: string) => CloudflareClient;
+  makeClient: (apiToken: string) => CloudflareTunnelClient;
 }
 
 export interface TunnelManagerOptions {
@@ -120,6 +132,7 @@ export interface TunnelStartInput {
 }
 
 const QUICK_TUNNEL_URL = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
+const NAMED_UP = /Registered tunnel connection|connection .* registered/i;
 
 function defaultBridgeScriptPath(): string {
   try {
@@ -260,7 +273,7 @@ export class TunnelManager {
   }
 
   /**
-   * Dismiss a settled quick-tunnel record once its supervisor process has exited
+   * Dismiss a settled tunnel record once its supervisor process has exited
    * and no external Cloudflare DNS/tunnel cleanup remains pending.
    */
   dismiss(id: string): { dismissed: string } {
@@ -504,13 +517,11 @@ export class TunnelManager {
     actor?: string;
   }): Promise<TunnelRecord> {
     const { targetPort } = input;
-    const hostname = input.hostname.trim().toLowerCase();
     if (!Number.isInteger(targetPort) || targetPort < 1024 || targetPort > 65535) {
       throw new Error(`Invalid target port: ${targetPort} (expected an integer in 1024-65535).`);
     }
-    if (
-      !/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/.test(hostname)
-    ) {
+    const hostname = normalizePublicHostname(input.hostname);
+    if (!hostname) {
       throw new Error(`Invalid hostname: ${input.hostname} (expected a DNS hostname like mcp1.example.com).`);
     }
     if (!this.cloudflare) {
@@ -542,6 +553,7 @@ export class TunnelManager {
       id: `tun_${randomUUID().slice(0, 8)}`,
       kind: 'named',
       provider: 'cloudflare',
+      authSource: 'api-token',
       targetPort,
       targetUrl: `http://127.0.0.1:${targetPort}`,
       hostname,
@@ -555,7 +567,7 @@ export class TunnelManager {
 
     this.providerAccounts.set(record.id, accountId);
     this.provisioning.add(record.id);
-    let client: CloudflareClient | undefined;
+    let client: CloudflareTunnelClient | undefined;
     try {
       const cfBin =
         this.enableProviderRuntime && this.binary === 'cloudflared'
@@ -570,6 +582,9 @@ export class TunnelManager {
       this.assertStarting(record);
       const dns = await client.createDnsRecord(zoneId, hostname, tunnel.id);
       record.dnsRecordId = dns.id;
+      if (dns.upserted === true) {
+        record.dnsUpserted = true;
+      }
       this.assertStarting(record);
 
       const protocolArg = this.enableProviderRuntime ? '--protocol http2 ' : '';
@@ -581,14 +596,25 @@ export class TunnelManager {
         this.onExitFn(session.sessionId, () => this.handleExit(record.id, session.sessionId));
       }
 
-      const NAMED_UP = /Registered tunnel connection|connection .* registered/i;
       const deadline = this.now() + this.urlTimeoutMs;
       while (this.now() < deadline) {
         this.assertStarting(record);
         const output = record.sessionId && this.readFn ? this.readFn(record.sessionId) : '';
         if (NAMED_UP.test(output)) {
           this.assertStarting(record);
-          record.publicUrl = `https://${hostname}`;
+          const publicUrl = `https://${hostname}`;
+          if (this.verifyReachabilityOnStart) {
+            const check = await this.verifyReachabilityFn(publicUrl, {
+              retries: 5,
+              retryDelayMs: 900,
+              timeoutMs: 3_500,
+            });
+            this.assertStarting(record);
+            if (!check.reachable && check.reason !== 'ORIGIN_UNREACHABLE') {
+              throw new Error(check.messageVi);
+            }
+          }
+          record.publicUrl = publicUrl;
           record.state = 'running';
           this.touch(record);
           return { ...record };
@@ -609,6 +635,155 @@ export class TunnelManager {
         this.touch(record);
       }
     }
+  }
+
+  /**
+   * Start a direct Zero Trust connector tunnel using a pasted `eyJ...` token
+   * (or `cloudflared service install eyJ...` command) without requiring a
+   * Cloudflare API token or deleting user-managed Zero Trust resources on stop.
+   */
+  async startConnector(input: {
+    targetPort: number;
+    connectorToken: string;
+    hostname?: string;
+    actor?: string;
+  }): Promise<TunnelRecord> {
+    const { targetPort } = input;
+    if (!Number.isInteger(targetPort) || targetPort < 1024 || targetPort > 65535) {
+      throw new Error(`Invalid target port: ${targetPort} (expected an integer in 1024-65535).`);
+    }
+    const extracted = extractCloudflareConnectorToken(input.connectorToken);
+    if (!extracted) {
+      throw new Error(
+        'invalid_connector_token: Không tìm thấy mã Cloudflare Tunnel Connector Token (bắt đầu bằng eyJ...). Hãy dán câu lệnh cloudflared service install eyJh... hoặc chuỗi token.',
+      );
+    }
+
+    let normalizedHostname: string | undefined;
+    if (input.hostname !== undefined && input.hostname.trim().length > 0) {
+      const parsed = normalizePublicHostname(input.hostname);
+      if (!parsed) {
+        throw new Error(
+          `Invalid hostname: ${input.hostname} (expected a DNS hostname like mcp.yourdomain.com).`,
+        );
+      }
+      normalizedHostname = parsed;
+    }
+
+    const existingPort = this.tunnels.find(
+      (t) => t.targetPort === targetPort && this.processUnsettled(t),
+    );
+    if (existingPort) {
+      throw new Error(`Port ${targetPort} is already exposed by tunnel ${existingPort.id}.`);
+    }
+    if (normalizedHostname !== undefined) {
+      const existingHost = this.tunnels.find(
+        (t) => t.hostname === normalizedHostname && this.processUnsettled(t),
+      );
+      if (existingHost) {
+        throw new Error(`Hostname ${normalizedHostname} is already exposed by tunnel ${existingHost.id}.`);
+      }
+      this.assertHostnameFree(normalizedHostname);
+    }
+    if (!this.spawnFn) {
+      throw new Error('No process spawner is wired; tunnel start is unavailable.');
+    }
+
+    const timestamp = new Date(this.now()).toISOString();
+    const record: TunnelRecord = {
+      id: `tun_${randomUUID().slice(0, 8)}`,
+      kind: 'named',
+      provider: 'cloudflare',
+      authSource: 'connector-token',
+      targetPort,
+      targetUrl: `http://127.0.0.1:${targetPort}`,
+      ...(normalizedHostname !== undefined ? { hostname: normalizedHostname } : {}),
+      state: 'starting',
+      createdBy: input.actor?.trim() || 'unknown',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    this.tunnels.push(record);
+    this.provisioning.add(record.id);
+
+    try {
+      const cfBin =
+        this.enableProviderRuntime && this.binary === 'cloudflared'
+          ? quoteShellArg(await ensureProviderBinary('cloudflare', this.binDir), this.platform)
+          : this.binary;
+      this.assertStarting(record);
+
+      const command = `${cfBin} tunnel --protocol http2 --no-autoupdate run --token ${JSON.stringify(extracted.token)}`;
+      const session = this.spawnFn(command, process.cwd());
+      record.sessionId = session.sessionId;
+      if (session.pid !== undefined) record.pid = session.pid;
+      if (this.onExitFn) {
+        this.onExitFn(session.sessionId, () => this.handleExit(record.id, session.sessionId));
+      }
+
+      const deadline = this.now() + this.urlTimeoutMs;
+      while (this.now() < deadline) {
+        this.assertStarting(record);
+        const output = record.sessionId && this.readFn ? this.readFn(record.sessionId) : '';
+        if (NAMED_UP.test(output)) {
+          this.assertStarting(record);
+          const effectiveHostname = record.hostname ?? normalizedHostname;
+          if (effectiveHostname !== undefined) {
+            const publicUrl = `https://${effectiveHostname}`;
+            if (this.verifyReachabilityOnStart) {
+              const check = await this.verifyReachabilityFn(publicUrl, {
+                retries: 4,
+                retryDelayMs: 800,
+                timeoutMs: 3_500,
+              });
+              this.assertStarting(record);
+              if (!check.reachable && check.reason !== 'ORIGIN_UNREACHABLE') {
+                throw new Error(check.messageVi);
+              }
+            }
+            record.publicUrl = publicUrl;
+          }
+          record.state = 'running';
+          this.touch(record);
+          return { ...record };
+        }
+        await new Promise((resolve) => setTimeout(resolve, this.urlPollMs));
+      }
+      throw new Error(`Timed out after ${this.urlTimeoutMs}ms waiting for the connector tunnel connection.`);
+    } catch (error) {
+      this.failStartup(record, error instanceof Error ? error.message : String(error));
+      throw error;
+    } finally {
+      this.provisioning.delete(record.id);
+      if (record.state === 'stopping' && record.sessionId === undefined) {
+        record.state = 'stopped';
+        this.touch(record);
+      }
+    }
+  }
+
+  /**
+   * Set or update the public hostname associated with a Zero Trust connector-token tunnel.
+   */
+  setConnectorHostname(id: string, rawHostname: string): TunnelRecord {
+    const normalized = normalizePublicHostname(rawHostname);
+    if (!normalized) {
+      throw new Error(`Invalid hostname: ${rawHostname} (expected a DNS hostname like mcp.yourdomain.com).`);
+    }
+    const record = this.mutable(id);
+    if (record.authSource !== 'connector-token') {
+      throw new Error(`Tunnel ${id} is not a connector-token tunnel; hostname can only be updated on connector tunnels.`);
+    }
+    const dupe = this.tunnels.find(
+      (t) => t.id !== id && t.hostname === normalized && this.processUnsettled(t),
+    );
+    if (dupe) {
+      throw new Error(`Hostname ${normalized} is already exposed by tunnel ${dupe.id}.`);
+    }
+    record.hostname = normalized;
+    record.publicUrl = `https://${normalized}`;
+    this.touch(record);
+    return { ...record };
   }
 
   /**
@@ -697,7 +872,7 @@ export class TunnelManager {
     this.touch(record);
   }
 
-  private async deleteKnownProviderResources(record: TunnelRecord, client: CloudflareClient, accountId: string): Promise<void> {
+  private async deleteKnownProviderResources(record: TunnelRecord, client: CloudflareTunnelClient, accountId: string): Promise<void> {
     record.providerCleanup = 'pending';
     this.touch(record);
     if (record.dnsRecordId && record.zoneId) {
