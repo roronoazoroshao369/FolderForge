@@ -313,7 +313,13 @@ export function Banner(props: { tone: 'warn' | 'info' | 'danger'; children: Reac
 
 /* ---------- modal ---------- */
 
-export function Modal(props: { open: boolean; title: string; onClose: () => void; children: ReactNode }) {
+export function Modal(props: {
+  open: boolean;
+  title: string;
+  size?: 'md' | 'lg' | 'xl';
+  onClose: () => void;
+  children: ReactNode;
+}) {
   useEffect(() => {
     if (!props.open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -323,27 +329,41 @@ export function Modal(props: { open: boolean; title: string; onClose: () => void
     return () => window.removeEventListener('keydown', onKey);
   }, [props.open, props.onClose]);
   if (!props.open) return null;
+  const sizeClass =
+    props.size === 'xl'
+      ? 'max-w-[820px]'
+      : props.size === 'lg'
+        ? 'max-w-[680px]'
+        : 'max-w-[540px]';
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center p-2 sm:p-4">
+    <div className="fixed inset-0 z-40 flex items-center justify-center p-2.5 sm:p-5">
       <div className="absolute inset-0 bg-scrim animate-fade-in" onClick={props.onClose} />
       <div
         role="dialog"
         aria-modal="true"
         aria-label={props.title}
-        className="relative z-10 flex max-h-[calc(100dvh-1rem)] w-full max-w-md min-h-0 flex-col overflow-hidden rounded-[6px] border border-border-strong border-t-2 border-t-accent bg-panel p-3 shadow-pop animate-slide-up sm:max-h-[calc(100dvh-2rem)] sm:p-4"
+        className={cx(
+          'relative z-10 flex max-h-[calc(100dvh-1.25rem)] w-full min-h-0 flex-col overflow-hidden rounded-[8px] border border-border-strong border-t-2 border-t-accent bg-panel shadow-pop animate-slide-up sm:max-h-[calc(100dvh-2.5rem)]',
+          sizeClass,
+        )}
       >
-        <div className="mb-3 flex shrink-0 items-center justify-between gap-3 border-b border-border pb-2.5">
-          <h2 className="m-0 font-display text-sm font-semibold tracking-tight">{props.title}</h2>
+        <div className="flex shrink-0 items-center justify-between gap-4 border-b border-border bg-panel-2 px-4 py-3 sm:px-5 sm:py-3.5">
+          <h2 className="m-0 truncate font-display text-[15px] font-semibold tracking-tight text-fg">
+            {props.title}
+          </h2>
           <button
             type="button"
             onClick={props.onClose}
             aria-label="Close dialog"
-            className="text-muted hover:text-fg p-1 rounded-[4px] hover:bg-raised transition-colors cursor-pointer"
+            className="shrink-0 rounded-[4px] p-1.5 text-muted transition-colors hover:bg-raised hover:text-fg cursor-pointer"
           >
-            <X size={15} />
+            <X size={16} />
           </button>
         </div>
-        <div data-modal-scroll-content className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
+        <div
+          data-modal-scroll-content
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5 sm:py-4"
+        >
           {props.children}
         </div>
       </div>

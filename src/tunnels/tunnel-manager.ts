@@ -26,6 +26,11 @@ import {
   type TunnelProviderId,
   type TunnelProviderStatus,
 } from './tunnel-providers.js';
+import {
+  verifyTunnelReachability,
+  type TunnelReachabilityResult,
+  type VerifyTunnelReachabilityOptions,
+} from './tunnel-reachability.js';
 
 export type TunnelState = 'starting' | 'running' | 'stopping' | 'stopped' | 'failed';
 
@@ -81,6 +86,13 @@ export interface TunnelManagerOptions {
   binary?: string;
   /** Enable real-host binary detection, auto-download, and multi-provider launch specs. */
   enableProviderRuntime?: boolean;
+  /** Verify live DNS + HTTP reachability before marking a tunnel running (default: true when enableProviderRuntime is true unless FOLDERFORGE_SKIP_TUNNEL_REACHABILITY_ON_START=1). */
+  verifyReachabilityOnStart?: boolean;
+  /** Custom reachability verifier hook for deterministic tests. */
+  verifyReachabilityFn?: (
+    publicUrl: string,
+    options?: VerifyTunnelReachabilityOptions,
+  ) => Promise<TunnelReachabilityResult>;
   /** Override managed tunnel binary cache directory. */
   binDir?: string;
   /** Override path to compiled localtunnel-bridge script. */
@@ -165,6 +177,11 @@ export class TunnelManager {
   private readonly cloudflare: CloudflareHook | undefined;
   private readonly binary: string;
   private readonly enableProviderRuntime: boolean;
+  private readonly verifyReachabilityOnStart: boolean;
+  private readonly verifyReachabilityFn: (
+    publicUrl: string,
+    options?: VerifyTunnelReachabilityOptions,
+  ) => Promise<TunnelReachabilityResult>;
   private readonly binDir: string;
   private readonly bridgeScriptPath: string;
   private readonly listProcessArgs: () => Array<{ pid: number; args: string }>;
@@ -186,6 +203,10 @@ export class TunnelManager {
     this.cloudflare = options.cloudflare;
     this.binary = options.binary ?? 'cloudflared';
     this.enableProviderRuntime = options.enableProviderRuntime === true;
+    this.verifyReachabilityOnStart =
+      options.verifyReachabilityOnStart ??
+      (this.enableProviderRuntime && process.env['FOLDERFORGE_SKIP_TUNNEL_REACHABILITY_ON_START'] !== '1');
+    this.verifyReachabilityFn = options.verifyReachabilityFn ?? verifyTunnelReachability;
     this.platform = options.platform ?? process.platform;
     this.binDir = options.binDir ?? defaultTunnelBinDir(this.platform);
     this.bridgeScriptPath = options.bridgeScriptPath ?? defaultBridgeScriptPath();
@@ -205,6 +226,32 @@ export class TunnelManager {
 
   providers(): TunnelProviderStatus[] {
     return listTunnelProvidersStatus(this.binDir);
+  }
+
+  async verifyUrl(
+    publicUrl: string,
+    options?: VerifyTunnelReachabilityOptions,
+  ): Promise<TunnelReachabilityResult> {
+    return this.verifyReachabilityFn(publicUrl, options);
+  }
+
+  async verify(
+    id: string,
+    options?: VerifyTunnelReachabilityOptions,
+  ): Promise<TunnelReachabilityResult> {
+    const record = this.mutable(id);
+    if (!record.publicUrl) {
+      return {
+        reachable: false,
+        checkedUrl: '',
+        hostname: '',
+        latencyMs: 0,
+        reason: 'INVALID_URL',
+        messageVi: `Tunnel ${id} chưa có địa chỉ Public URL (state: ${record.state}).`,
+        messageEn: `Tunnel ${id} does not have a public URL yet (state: ${record.state}).`,
+      };
+    }
+    return this.verifyReachabilityFn(record.publicUrl, options);
   }
 
   async installProvider(provider: 'cloudflare' | 'bore'): Promise<{ provider: 'cloudflare' | 'bore'; binaryPath: string }> {
@@ -273,6 +320,17 @@ export class TunnelManager {
           errors.push(`${candidate}: ${msg}`);
           const latest = this.tunnels[this.tunnels.length - 1];
           if (latest && latest.targetPort === targetPort && latest.state !== 'running') {
+            if (this.processUnsettled(latest)) {
+              const settleStepMs = Math.max(5, Math.min(this.urlPollMs, 50));
+              const settleAttempts = Math.ceil(2_000 / settleStepMs);
+              for (let i = 0; i < settleAttempts && this.processUnsettled(latest); i += 1) {
+                if (latest.sessionId !== undefined && this.hasObservedExitFn?.(latest.sessionId) === true) {
+                  this.handleExit(latest.id, latest.sessionId);
+                  break;
+                }
+                await new Promise((resolve) => setTimeout(resolve, settleStepMs));
+              }
+            }
             if (this.processUnsettled(latest)) {
               // Cannot try next provider while previous supervisor still holds unsettled process
               break;
@@ -363,7 +421,32 @@ export class TunnelManager {
         const foundUrl = extractUrl(accumulated || chunk);
         if (foundUrl) {
           this.assertStarting(record);
-          record.publicUrl = foundUrl.replace(/\/+$/, '');
+          const normalizedUrl = foundUrl.replace(/\/+$/, '');
+          if (this.verifyReachabilityOnStart) {
+            if (provider === 'cloudflare' && !/registered tunnel connection/i.test(accumulated)) {
+              const edgeDeadline = Math.min(deadline, this.now() + 3_500);
+              while (this.now() < edgeDeadline && !/registered tunnel connection/i.test(accumulated)) {
+                this.assertStarting(record);
+                await new Promise((resolve) => setTimeout(resolve, Math.min(this.urlPollMs, 150)));
+                const nextChunk = record.sessionId && this.readFn ? this.readFn(record.sessionId) : '';
+                if (nextChunk) {
+                  accumulated = nextChunk.length >= accumulated.length && nextChunk.includes(accumulated.slice(0, 32))
+                    ? nextChunk
+                    : (accumulated + '\n' + nextChunk).slice(-64_000);
+                }
+              }
+            }
+            const check = await this.verifyReachabilityFn(normalizedUrl, {
+              retries: provider === 'cloudflare' ? 5 : 3,
+              retryDelayMs: 900,
+              timeoutMs: 3_500,
+            });
+            this.assertStarting(record);
+            if (!check.reachable && check.reason !== 'ORIGIN_UNREACHABLE') {
+              throw new Error(check.messageVi);
+            }
+          }
+          record.publicUrl = normalizedUrl;
           record.state = 'running';
           this.touch(record);
           return { ...record };

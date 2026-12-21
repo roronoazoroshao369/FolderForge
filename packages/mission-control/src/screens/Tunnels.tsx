@@ -899,6 +899,7 @@ export function TunnelsScreen() {
       {webConnectTunnel ? (
         <Modal
           open
+          size="xl"
           title={`Web AI (OAuth 2.0 & Non-Auth) — :${webConnectTunnel.targetPort}`}
           onClose={() => setWebConnectTunnel(null)}
         >
@@ -910,10 +911,14 @@ export function TunnelsScreen() {
                 )?.id
               }
               publicUrl={webConnectTunnel.publicUrl}
+              onFleetMutated={() => {
+                tunnels.reload();
+                fleet.reload();
+              }}
             />
-            <div className="flex justify-end">
+            <div className="flex justify-end border-t border-border-soft pt-2.5">
               <Button size="sm" variant="ghost" onClick={() => setWebConnectTunnel(null)}>
-                Done
+                Đóng (Done)
               </Button>
             </div>
           </div>

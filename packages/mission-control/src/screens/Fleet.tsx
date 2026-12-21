@@ -923,21 +923,22 @@ export function FleetScreen() {
                     </div>
                   ) : null}
                   {tunnel?.publicUrl && canShowPublicUrl(instance) ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-info-border bg-info-surface px-2.5 py-2 text-xs">
-                      <div className="min-w-0">
-                        <span className="text-muted">Public tunnel ({tunnel.provider ?? (tunnel.kind === 'named' ? 'cloudflare-dns' : 'cloudflare')}): </span>
-                        <a href={`${tunnel.publicUrl}/mcp`} target="_blank" rel="noreferrer" className="break-all font-mono text-blue hover:underline">
-                          {tunnel.publicUrl}/mcp
-                        </a>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          onClick={() => setConnectId(instance.id)}
-                        >
-                          <Plug size={11} aria-hidden /> Web AI / OAuth 2.0
-                        </Button>
+                    <div className="grid gap-2 rounded-[6px] border border-info-border bg-info-surface px-3 py-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-muted">Public tunnel ({tunnel.provider ?? (tunnel.kind === 'named' ? 'cloudflare-dns' : 'cloudflare')}): </span>
+                          <a href={`${tunnel.publicUrl}/mcp`} target="_blank" rel="noreferrer" className="break-all font-mono text-blue hover:underline">
+                            {tunnel.publicUrl}/mcp
+                          </a>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() => setConnectId(instance.id)}
+                          >
+                            <Plug size={11} aria-hidden /> Web AI / OAuth 2.0
+                          </Button>
                         <Button
                           size="sm"
                           variant="subtle"
@@ -969,7 +970,13 @@ export function FleetScreen() {
                             {tunnel.state === 'stopping' ? 'Retry stop' : 'Stop tunnel'}
                           </Button>
                         ) : null}
+                        </div>
                       </div>
+                      {instance.state !== 'running' ? (
+                        <div className="rounded-[4px] border border-warn-border bg-warn-surface px-2.5 py-1.5 text-warn">
+                          <strong>Chú ý:</strong> Máy chủ Fleet hiện đang <strong>{instance.state}</strong> — hãy bấm <strong>Start local</strong> bên trên để link Public Tunnel hoạt động!
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
                   {instance.openAiTunnel ? (
@@ -1216,9 +1223,11 @@ export function FleetScreen() {
           onClose={() => setTunnelFor(null)}
           onStart={(opts) => {
             const payload = opts.hostname
-              ? { hostname: opts.hostname }
+              ? { hostname: opts.hostname, autoStart: true, replaceExisting: true }
               : {
                   provider: opts.provider ?? 'auto',
+                  autoStart: true,
+                  replaceExisting: true,
                   ...(opts.subdomain ? { subdomain: opts.subdomain } : {}),
                   ...(opts.ngrokAuthtoken ? { ngrokAuthtoken: opts.ngrokAuthtoken } : {}),
                 };
@@ -1247,9 +1256,11 @@ export function FleetScreen() {
           publicTunnelState={connectionTunnel?.state}
           fleetUnavailable={fleet.error !== null}
           tunnelsUnavailable={tunnels.error !== null}
+          onFleetMutated={() => {
+            fleet.reload();
+            tunnels.reload();
+          }}
           onRequestStartTunnel={
-            connectFor.state === 'running' &&
-            !connectionTunnel &&
             (connectFor.authMode !== 'none' || connectFor.allowPublicNoAuth === true)
               ? () => {
                   const target = connectFor;
@@ -1543,7 +1554,7 @@ function AuthModal(props: {
   };
 
   return (
-    <Modal open title={`Authentication — ${props.instance.id}`} onClose={props.onClose}>
+    <Modal open size="lg" title={`Authentication — ${props.instance.id}`} onClose={props.onClose}>
       <div className="grid gap-3">
         <Field label="Mode">
           <Select value={mode} onChange={(event) => setMode(event.target.value as FleetAuthMode)}>
@@ -1642,7 +1653,7 @@ function OpenAiTunnelModal(props: { instance: FleetInstance; onClose: () => void
     }
   };
   return (
-    <Modal open title={`OpenAI Secure MCP Tunnel — ${props.instance.id}`} onClose={props.onClose}>
+    <Modal open size="lg" title={`OpenAI Secure MCP Tunnel — ${props.instance.id}`} onClose={props.onClose}>
       <div className="grid gap-3">
         <Banner tone="info">
           This reuses <Code>folderforge connect chatgpt --openai-tunnel</Code>. Stop the normal local instance first; the supervisor launches its own loopback MCP child.
@@ -1672,7 +1683,7 @@ function LogsModal(props: { instance: FleetInstance; onClose: () => void }) {
   const source = props.instance.openAiTunnel ? selected : 'local';
   const endpoint = `/fleet/${encodeURIComponent(props.instance.id)}/${source === 'tunnel' ? 'openai-tunnel/logs' : 'logs'}`;
   return (
-    <Modal open title={`Logs — ${props.instance.id}`} onClose={props.onClose}>
+    <Modal open size="lg" title={`Logs — ${props.instance.id}`} onClose={props.onClose}>
       <div className="grid gap-3">
         {props.instance.openAiTunnel ? (
           <Field label="Log source">
@@ -1737,13 +1748,14 @@ export function ConnectModal(props: {
   instance: FleetInstance; publicUrl?: string; publicTunnelState?: string;
   fleetUnavailable?: boolean; tunnelsUnavailable?: boolean;
   onRequestStartTunnel?: () => void;
+  onFleetMutated?: () => void;
   onClose: () => void;
 }) {
   const toast = useToast();
   const title = `Connect Web AI & IDE — ${props.instance.id}`;
   if (props.fleetUnavailable) {
     return (
-      <Modal open title={title} onClose={props.onClose}>
+      <Modal open size="xl" title={title} onClose={props.onClose}>
         <Banner tone="warn">Fleet status unavailable. Configuration is hidden until the next successful refresh.</Banner>
       </Modal>
     );
@@ -1772,20 +1784,10 @@ export function ConnectModal(props: {
         ? props.instance.allowPublicNoAuth
           ? 'Public No-Auth opt-in is active: any caller with the endpoint URL can invoke tools without credentials.'
           : 'This endpoint has no application authentication and is intentionally loopback-only.'
-        : `Built-in 1-Click OAuth 2.0 & Secret-Path URL are active below, or paste the ${props.instance.authMode === 'api-key' ? 'API key' : 'bearer token'} for desktop IDE clients.`;
+        : `Built-in 1-Click OAuth 2.0 & Secret-Path URL are active above, or paste the ${props.instance.authMode === 'api-key' ? 'API key' : 'bearer token'} for desktop IDE clients.`;
   return (
-    <Modal open title={title} onClose={props.onClose}>
-      <div className="grid gap-3 min-w-0">
-        {props.publicUrl ? (
-          <Banner tone="info">
-            Cloudflare tunnel state reported by Fleet: {props.publicTunnelState ?? 'unknown'}.
-            This snippet uses its public URL. Public reachability is not verified here.
-            Local endpoint: <Code>{localEndpoint}</Code>
-          </Banner>
-        ) : props.tunnelsUnavailable ? (
-          <Banner tone="warn">Tunnel status unavailable. This configuration uses only the loopback endpoint.</Banner>
-        ) : <Banner tone="info">Loopback endpoint for clients on this machine.</Banner>}
-        <p className="m-0 text-xs text-muted">{explanation}</p>
+    <Modal open size="xl" title={title} onClose={props.onClose}>
+      <div className="grid gap-4 min-w-0">
         {props.instance.openAiTunnel ? (
           <Banner tone="info">
             Configured ChatGPT Secure MCP Tunnel ID: <Code>{props.instance.openAiTunnel.tunnelId}</Code>.
@@ -1799,14 +1801,34 @@ export function ConnectModal(props: {
           publicUrl={props.publicUrl}
           desktopSnippet={snippet}
           onRequestStartTunnel={props.onRequestStartTunnel}
+          onFleetMutated={props.onFleetMutated}
         />
-        <details className="rounded-[4px] border border-border-soft bg-panel p-2.5 text-xs">
+        <details className="rounded-[6px] border border-border-soft bg-panel-2 px-3.5 py-2.5 text-xs">
           <summary className="cursor-pointer font-medium text-secondary">
-            Direct IDE mcpServers JSON ({endpoint})
+            Technical endpoint summary &amp; raw mcpServers JSON ({endpoint})
           </summary>
-          <pre className="mt-2 overflow-auto rounded-[4px] border border-border bg-well p-3 font-mono text-[11px] leading-relaxed">{snippet}</pre>
+          <div className="mt-2.5 grid gap-2 text-muted">
+            {props.publicUrl ? (
+              <p className="m-0">
+                Cloudflare tunnel state reported by Fleet: {props.publicTunnelState ?? 'unknown'}.
+                This snippet uses its public URL. Public reachability is not verified here.
+                Local endpoint: <Code>{localEndpoint}</Code>
+              </p>
+            ) : props.tunnelsUnavailable ? (
+              <p className="m-0">Tunnel status unavailable. This configuration uses only the loopback endpoint.</p>
+            ) : (
+              <p className="m-0">Loopback endpoint for clients on this machine.</p>
+            )}
+            <p className="m-0">{explanation}</p>
+            <pre className="m-0 overflow-auto rounded-[4px] border border-border bg-well p-3 font-mono text-[11px] leading-relaxed text-fg">{snippet}</pre>
+          </div>
         </details>
-        <div className="flex justify-end gap-2"><Button size="sm" onClick={() => navigator.clipboard.writeText(snippet).then(() => toast('success', 'Client config copied')).catch(() => undefined)}><Copy size={13} aria-hidden /> Copy config</Button><Button size="sm" variant="ghost" onClick={props.onClose}>Done</Button></div>
+        <div className="flex justify-end gap-2 border-t border-border-soft pt-3">
+          <Button size="sm" variant="subtle" onClick={() => navigator.clipboard.writeText(snippet).then(() => toast('success', 'Client config copied')).catch(() => undefined)}>
+            <Copy size={13} aria-hidden /> Copy JSON config
+          </Button>
+          <Button size="sm" variant="ghost" onClick={props.onClose}>Đóng (Done)</Button>
+        </div>
       </div>
     </Modal>
   );

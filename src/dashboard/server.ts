@@ -2541,6 +2541,25 @@ async function handle(
     return sendJson(res, result.ok ? 200 : 409, result);
   }
 
+  const tunnelVerifyMatch = /^\/tunnels\/([^/]+)\/verify$/.exec(path);
+  if (method === "GET" && tunnelVerifyMatch) {
+    res.setHeader("cache-control", "no-store");
+    const id = decodeURIComponent(tunnelVerifyMatch[1]!);
+    try {
+      const check = await container.tunnels.verify(id, {
+        retries: 2,
+        retryDelayMs: 600,
+        timeoutMs: 3_500,
+      });
+      return sendJson(res, 200, { ok: true, reachability: check });
+    } catch (error) {
+      return sendJson(res, 404, {
+        error: "unknown_tunnel",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   if (method === "GET" && path === "/chatgpt/status") {
     return sendJson(res, 200, chatGptStatus(container));
   }
@@ -2682,13 +2701,25 @@ async function handle(
   if (method === "GET" && path === "/web-connect") {
     res.setHeader("cache-control", "no-store");
     const rootPort = container.config.server.http.port;
-    const activeTunnel = container.tunnels
+    const allPortTunnels = container.tunnels
       .list()
-      .find((t) => t.targetPort === rootPort && t.state === "running" && Boolean(t.publicUrl));
+      .filter((t) => t.targetPort === rootPort);
+    const activeTunnel = allPortTunnels.find(
+      (t) => t.state === "running" && Boolean(t.publicUrl),
+    );
+    const latestPortTunnel = activeTunnel ?? allPortTunnels[allPortTunnels.length - 1];
     const queryPublic = url.searchParams.get("publicUrl")?.trim();
     const effectivePublicUrl = (queryPublic || activeTunnel?.publicUrl || "").replace(/\/+$/, "");
     const baseUrl = effectivePublicUrl || `http://127.0.0.1:${rootPort}`;
     const isPublicTunnel = Boolean(effectivePublicUrl);
+    const shouldVerify = url.searchParams.get("verify") === "1" && isPublicTunnel;
+    const reachability = shouldVerify
+      ? await container.tunnels.verifyUrl(baseUrl, {
+          retries: 2,
+          retryDelayMs: 500,
+          timeoutMs: 3_500,
+        })
+      : undefined;
     const rootCred =
       container.config.server.http.token ||
       container.config.server.http.apiKeys?.[0];
@@ -2702,9 +2733,18 @@ async function handle(
       targetLabel: `Root MCP (:${rootPort})`,
       port: rootPort,
       authMode: rootAuthMode,
+      fleetState: "running",
       baseUrl,
       isPublicTunnel,
-      ...(activeTunnel?.provider ? { tunnelProvider: activeTunnel.provider } : {}),
+      ...(latestPortTunnel?.id ? { tunnelId: latestPortTunnel.id } : {}),
+      ...(latestPortTunnel?.state ? { tunnelState: latestPortTunnel.state } : {}),
+      ...(activeTunnel?.provider
+        ? { tunnelProvider: activeTunnel.provider }
+        : latestPortTunnel?.provider
+          ? { tunnelProvider: latestPortTunnel.provider }
+          : {}),
+      ...(latestPortTunnel?.lastError ? { tunnelLastError: latestPortTunnel.lastError } : {}),
+      ...(reachability ? { reachability } : {}),
       mcpEndpoint: `${baseUrl}/mcp`,
       ...(derived
         ? {
@@ -2737,23 +2777,44 @@ async function handle(
     } catch {
       return sendJson(res, 404, { error: "unknown_fleet", message: `Unknown Fleet instance: ${id}` });
     }
-    const activeTunnel = container.tunnels
+    const allPortTunnels = container.tunnels
       .list()
-      .find((t) => t.targetPort === instance.port && t.state === "running" && Boolean(t.publicUrl));
+      .filter((t) => t.targetPort === instance.port);
+    const activeTunnel = allPortTunnels.find(
+      (t) => t.state === "running" && Boolean(t.publicUrl),
+    );
+    const latestPortTunnel = activeTunnel ?? allPortTunnels[allPortTunnels.length - 1];
     const queryPublic = url.searchParams.get("publicUrl")?.trim();
     const effectivePublicUrl = (queryPublic || activeTunnel?.publicUrl || "").replace(/\/+$/, "");
     const baseUrl = effectivePublicUrl || `http://127.0.0.1:${instance.port}`;
     const isPublicTunnel = Boolean(effectivePublicUrl);
+    const shouldVerify = url.searchParams.get("verify") === "1" && isPublicTunnel;
+    const reachability = shouldVerify
+      ? await container.tunnels.verifyUrl(baseUrl, {
+          retries: 2,
+          retryDelayMs: 500,
+          timeoutMs: 3_500,
+        })
+      : undefined;
     const primaryCred = container.fleet.readPrimaryCredentialForOwner(id);
     const derived = primaryCred ? deriveWebMcpCredentials(primaryCred) : undefined;
     return sendJson(res, 200, {
       targetLabel: `${instance.name || instance.id} (:${instance.port})`,
       port: instance.port,
       authMode: instance.authMode,
+      fleetState: instance.state,
       ...(instance.allowPublicNoAuth ? { allowPublicNoAuth: true } : {}),
       baseUrl,
       isPublicTunnel,
-      ...(activeTunnel?.provider ? { tunnelProvider: activeTunnel.provider } : {}),
+      ...(latestPortTunnel?.id ? { tunnelId: latestPortTunnel.id } : {}),
+      ...(latestPortTunnel?.state ? { tunnelState: latestPortTunnel.state } : {}),
+      ...(activeTunnel?.provider
+        ? { tunnelProvider: activeTunnel.provider }
+        : latestPortTunnel?.provider
+          ? { tunnelProvider: latestPortTunnel.provider }
+          : {}),
+      ...(latestPortTunnel?.lastError ? { tunnelLastError: latestPortTunnel.lastError } : {}),
+      ...(reachability ? { reachability } : {}),
       mcpEndpoint: `${baseUrl}/mcp`,
       ...(derived
         ? {
@@ -2926,24 +2987,182 @@ async function handle(
     );
   }
 
+  const ensureFleetRunningAndReplaceQuickTunnels = async (
+    id: string,
+    options: { allowAutoStart: boolean; replaceExistingQuick: boolean },
+  ): Promise<
+    | { ok: true; instance: ReturnType<typeof container.fleet.get> }
+    | { ok: false; status: number; payload: Record<string, unknown> }
+  > => {
+    let instance;
+    try {
+      instance = container.fleet.get(id);
+    } catch {
+      return {
+        ok: false,
+        status: 404,
+        payload: { error: "unknown_instance", message: `Unknown instance: ${id}` },
+      };
+    }
+    if (instance.authMode === "none" && instance.allowPublicNoAuth !== true) {
+      return {
+        ok: false,
+        status: 409,
+        payload: {
+          error: "authentication_required",
+          message:
+            "Public tunnel exposure requires token, API-key, or OAuth authentication (or opting in to Public No-Auth in Fleet Auth).",
+        },
+      };
+    }
+    if (instance.state !== "running") {
+      if (!options.allowAutoStart) {
+        return {
+          ok: false,
+          status: 409,
+          payload: {
+            error: "not_running",
+            message: `Instance ${id} is not running.`,
+          },
+        };
+      }
+      if (instance.terminalExecution === "trusted-host") {
+        if (!authenticatedLoopbackDashboardOwner(req, opts)) {
+          if (!sshOperatorWebSessions || !opts.sshOperatorBroker) {
+            return {
+              ok: false,
+              status: 403,
+              payload: { error: "VERIFIED_OWNER_SESSION_REQUIRED" },
+            };
+          }
+          try {
+            sshOperatorWebSessions.requirePrivilegedWrite(req);
+          } catch {
+            return {
+              ok: false,
+              status: 403,
+              payload: { error: "VERIFIED_OWNER_SESSION_REQUIRED" },
+            };
+          }
+        }
+      }
+      const started = await runOperatorTool(
+        registry,
+        container,
+        principal,
+        "provision_start",
+        { id },
+      );
+      if (!started.ok) {
+        return {
+          ok: false,
+          status: 409,
+          payload: started as unknown as Record<string, unknown>,
+        };
+      }
+      instance = container.fleet.get(id);
+      const readyDeadline = Date.now() + 4_000;
+      while (Date.now() < readyDeadline) {
+        try {
+          const probe = await fetch(`http://127.0.0.1:${instance.port}/healthz`, {
+            signal: AbortSignal.timeout(800),
+          });
+          if (probe.ok || probe.status === 401) break;
+        } catch {
+          // Wait briefly for child HTTP server bind
+        }
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      instance = container.fleet.get(id);
+    }
+
+    if (options.replaceExistingQuick) {
+      const existingPortTunnels = container.tunnels
+        .list()
+        .filter((t) => t.targetPort === instance.port && t.kind === "quick");
+      for (const item of existingPortTunnels) {
+        if (item.state === "running" || item.state === "starting") {
+          try {
+            container.tunnels.stop(item.id);
+          } catch {
+            // Best effort stop
+          }
+        }
+      }
+      const stopDeadline = Date.now() + 2_500;
+      while (Date.now() < stopDeadline) {
+        const stillBusy = container.tunnels
+          .list()
+          .some(
+            (t) =>
+              t.targetPort === instance.port &&
+              t.kind === "quick" &&
+              (t.state === "running" || t.state === "starting" || t.state === "stopping"),
+          );
+        if (!stillBusy) break;
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      }
+      for (const item of container.tunnels.list()) {
+        if (
+          item.targetPort === instance.port &&
+          item.kind === "quick" &&
+          (item.state === "stopped" || item.state === "failed")
+        ) {
+          try {
+            container.tunnels.dismiss(item.id);
+          } catch {
+            // Keep if unsettled
+          }
+        }
+      }
+    }
+    return { ok: true, instance };
+  };
+
+  const fleetTunnelAutoMatch = /^\/fleet\/([^/]+)\/tunnel\/auto$/.exec(path);
+  if (method === "POST" && fleetTunnelAutoMatch) {
+    const id = decodeURIComponent(fleetTunnelAutoMatch[1]!);
+    const prepped = await ensureFleetRunningAndReplaceQuickTunnels(id, {
+      allowAutoStart: true,
+      replaceExistingQuick: true,
+    });
+    if (!prepped.ok) {
+      return sendJson(res, prepped.status, prepped.payload);
+    }
+    const result = await runOperatorTool(
+      registry,
+      container,
+      principal,
+      "tunnel_start",
+      {
+        targetPort: prepped.instance.port,
+        provider: "auto",
+      },
+    );
+    if (!result.ok) {
+      return sendJson(res, 409, result);
+    }
+    const record = result.data as { publicUrl?: string } | undefined;
+    return sendJson(res, 200, {
+      ok: true,
+      ...(record?.publicUrl ? { publicUrl: record.publicUrl } : {}),
+      tunnel: result.data,
+      data: result.data,
+    });
+  }
+
   const fleetTunnelMatch = /^\/fleet\/([^/]+)\/tunnel$/.exec(path);
   if (method === "POST" && fleetTunnelMatch) {
     const id = decodeURIComponent(fleetTunnelMatch[1]!);
-    const instance = container.fleet.get(id);
-    if (!instance || instance.state !== "running") {
-      return sendJson(res, 409, {
-        error: "not_running",
-        message: `Instance ${id} is not running.`,
-      });
-    }
-    if (instance.authMode === "none" && instance.allowPublicNoAuth !== true) {
-      return sendJson(res, 409, {
-        error: "authentication_required",
-        message:
-          "Public tunnel exposure requires token, API-key, or OAuth authentication (or opting in to Public No-Auth in Fleet Auth).",
-      });
-    }
     const body = await readJsonBody(req);
+    const prepped = await ensureFleetRunningAndReplaceQuickTunnels(id, {
+      allowAutoStart: body?.autoStart === true,
+      replaceExistingQuick: body?.replaceExisting === true,
+    });
+    if (!prepped.ok) {
+      return sendJson(res, prepped.status, prepped.payload);
+    }
+    const instance = prepped.instance;
     if (body && typeof body.hostname === "string" && body.hostname.trim()) {
       try {
         const record = await container.tunnels.startNamed({

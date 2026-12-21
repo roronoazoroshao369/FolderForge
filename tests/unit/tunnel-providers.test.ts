@@ -25,8 +25,8 @@ describe('Multi-provider Free Tunnel Hub', () => {
     ]);
     expect(autoFailoverOrder()).toEqual([
       'cloudflare',
-      'localhost-run',
       'pinggy',
+      'localhost-run',
       'serveo',
       'localtunnel',
     ]);
@@ -112,7 +112,7 @@ describe('Multi-provider Free Tunnel Hub', () => {
       readSession: (sessionId) =>
         sessionId === 'sess_1'
           ? 'ERR ISP blocked trycloudflare'
-          : 'tunneled with tls termination, https://auto-fallback-77.lhr.life',
+          : 'https://auto-fallback-77.a.free.pinggy.link',
       onExit: () => () => undefined,
       urlPollMs: 5,
       urlTimeoutMs: 500,
@@ -120,15 +120,77 @@ describe('Multi-provider Free Tunnel Hub', () => {
 
     const record = await manager.start({ targetPort: 4444, provider: 'auto', actor: 'test' });
     expect(record.state).toBe('running');
-    expect(record.provider).toBe('localhost-run');
-    expect(record.publicUrl).toBe('https://auto-fallback-77.lhr.life');
+    expect(record.provider).toBe('pinggy');
+    expect(record.publicUrl).toBe('https://auto-fallback-77.a.free.pinggy.link');
     expect(manager.list()).toHaveLength(1);
+  });
+
+  it('rejects DNS-blocked trycloudflare URL during startup reachability verification and fails over to pinggy', async () => {
+    let attempt = 0;
+    const exited = new Set<string>();
+    const manager = new TunnelManager({
+      enableProviderRuntime: false,
+      verifyReachabilityOnStart: true,
+      verifyReachabilityFn: async (publicUrl) => {
+        if (publicUrl.includes('.trycloudflare.com')) {
+          return {
+            reachable: false,
+            checkedUrl: `${publicUrl}/healthz`,
+            hostname: 'franklin-coffee-heard-footage.trycloudflare.com',
+            latencyMs: 38,
+            reason: 'DNS_ISP_BLOCKED',
+            messageVi: 'Nhà mạng đang chặn DNS *.trycloudflare.com (ERR_NAME_NOT_RESOLVED).',
+            messageEn: 'ISP DNS blocked *.trycloudflare.com.',
+          };
+        }
+        return {
+          reachable: true,
+          checkedUrl: `${publicUrl}/healthz`,
+          hostname: 'live-443.a.free.pinggy.link',
+          statusCode: 200,
+          latencyMs: 42,
+          messageVi: 'Tunnel hoạt động tốt.',
+          messageEn: 'Tunnel online.',
+        };
+      },
+      spawn: () => {
+        attempt += 1;
+        return { sessionId: `sess_${attempt}`, pid: 9500 + attempt };
+      },
+      stopSession: (sessionId) => {
+        // Simulate asynchronous child exit 20ms after stopSession
+        setTimeout(() => exited.add(sessionId), 20);
+      },
+      hasObservedExit: (sessionId) => exited.has(sessionId),
+      readSession: (sessionId) =>
+        sessionId === 'sess_1'
+          ? 'https://franklin-coffee-heard-footage.trycloudflare.com\nINF Registered tunnel connection'
+          : 'https://live-443.a.free.pinggy.link',
+      onExit: (sessionId, cb) => {
+        const timer = setInterval(() => {
+          if (exited.has(sessionId)) {
+            clearInterval(timer);
+            cb();
+          }
+        }, 10);
+        timer.unref();
+        return () => clearInterval(timer);
+      },
+      urlPollMs: 5,
+      urlTimeoutMs: 1_500,
+    });
+
+    const record = await manager.start({ targetPort: 4445, provider: 'auto', actor: 'test' });
+    expect(record.state).toBe('running');
+    expect(record.provider).toBe('pinggy');
+    expect(record.publicUrl).toBe('https://live-443.a.free.pinggy.link');
+    expect(attempt).toBe(2);
   });
 
   it('detects reverse SSH and localtunnel-bridge ports in tunnel exposure scanner', () => {
     const res = detectTunnelExposureFrom([
       'ssh -T -R 80:127.0.0.1:7410 nokey@localhost.run',
-      'ssh -T -p 443 -R0:127.0.0.1:4444 co+x:https+free@a.pinggy.io',
+      'ssh -T -p 443 -R0:127.0.0.1:4444 free@a.pinggy.io',
       'node /opt/dist/tunnels/localtunnel-bridge.js --port 4445',
     ]);
     expect(res.exposed).toBe(true);

@@ -465,7 +465,7 @@ function OpenFleetPublicTunnelModal(props: FleetPublicTunnelModalProps) {
   };
 
   return (
-    <Modal open title={`Public tunnel exposure — ${props.instance.id}`} onClose={props.onClose}>
+    <Modal open size="lg" title={`Public tunnel exposure — ${props.instance.id}`} onClose={props.onClose}>
       <div className="grid gap-3 min-w-0">
         <Banner tone="warn">
           Public exposure preserves instance authentication (<Code>{props.instance.authMode}</Code> on port{' '}

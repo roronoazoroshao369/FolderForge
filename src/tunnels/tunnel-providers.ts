@@ -959,8 +959,10 @@ export function buildProviderLaunchSpec(
         opts.binaryPath?.trim() || defaultExecutableFallback('ssh', platform, binDir);
       const knownHostsNull = platform === 'win32' ? 'NUL' : '/dev/null';
       const sshKey =
-        opts.sshKeyPath?.trim() ||
-        (platform === process.platform ? ensureTunnelSshKey(binDir) : undefined);
+        provider === 'localhost-run'
+          ? undefined
+          : opts.sshKeyPath?.trim() ||
+            (platform === process.platform ? ensureTunnelSshKey(binDir) : undefined);
 
       const commonSshArgs: string[] = [
         '-T',
@@ -969,6 +971,7 @@ export function buildProviderLaunchSpec(
         'StrictHostKeyChecking=no',
         '-o',
         `UserKnownHostsFile=${knownHostsNull}`,
+        ...(provider === 'localhost-run' ? ['-o', 'PubkeyAuthentication=no'] : []),
         '-o',
         'BatchMode=yes',
         '-o',
@@ -984,7 +987,7 @@ export function buildProviderLaunchSpec(
         provider === 'localhost-run'
           ? ['-R', `80:127.0.0.1:${port}`, 'nokey@localhost.run']
           : provider === 'pinggy'
-            ? [`-R0:127.0.0.1:${port}`, 'co+x:https+free@a.pinggy.io']
+            ? [`-R0:127.0.0.1:${port}`, 'free@a.pinggy.io']
             : ['-R', `80:127.0.0.1:${port}`, 'serveo.net'];
 
       const args = [...commonSshArgs, ...targetArgs];
@@ -1093,9 +1096,11 @@ export function buildProviderLaunchSpec(
 
 /**
  * Ordered zero-account HTTPS failover chain used when the `'auto'` provider is selected.
+ * Places Pinggy (SSH over TCP port 443) right after Cloudflare so networks blocking
+ * Cloudflare port 7844 / *.trycloudflare.com DNS or outbound SSH port 22 still succeed immediately.
  */
 export function autoFailoverOrder(): Exclude<TunnelProviderId, 'auto'>[] {
-  return ['cloudflare', 'localhost-run', 'pinggy', 'serveo', 'localtunnel'];
+  return ['cloudflare', 'pinggy', 'localhost-run', 'serveo', 'localtunnel'];
 }
 
 /**

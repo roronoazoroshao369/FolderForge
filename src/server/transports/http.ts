@@ -1170,6 +1170,78 @@ export async function startHttpTransport(
         return;
       }
 
+      const acceptHeader = typeof req.headers.accept === 'string' ? req.headers.accept.toLowerCase() : '';
+      const isBrowserDocumentNavigation =
+        req.method === 'GET' &&
+        ((req.headers['sec-fetch-mode'] === 'navigate' && req.headers['sec-fetch-dest'] === 'document') ||
+          (acceptHeader.includes('text/html') && !acceptHeader.includes('text/event-stream'))) &&
+        !req.headers['mcp-session-id'] &&
+        !extractBearer(req) &&
+        !extractApiKey(req);
+
+      if (
+        (req.method === 'GET' && pathname === '/' && mcpPath !== '/') ||
+        (isMcpTarget && !isSecretPathMatch && isBrowserDocumentNavigation)
+      ) {
+        const protoHeader = Array.isArray(req.headers['x-forwarded-proto'])
+          ? req.headers['x-forwarded-proto'][0]
+          : req.headers['x-forwarded-proto'];
+        const hostHeader = (
+          Array.isArray(req.headers['x-forwarded-host'])
+            ? req.headers['x-forwarded-host'][0]
+            : req.headers['x-forwarded-host']
+        ) ?? req.headers.host ?? `${opts.host}:${opts.port}`;
+        const safeHost = String(hostHeader).split(',')[0]?.trim().replace(/[^a-zA-Z0-9.\-:[\]]/g, '') || `${opts.host}:${opts.port}`;
+        const isHttpsHost =
+          /\.(?:trycloudflare\.com|lhr\.life|pinggy\.link|serveo\.net|serveousercontent\.com|loca\.lt|ngrok-free\.app|ngrok\.io|ts\.net)$/i.test(
+            safeHost.replace(/:\d+$/, ''),
+          ) || protoHeader?.split(',')[0]?.trim().toLowerCase() === 'https';
+        const originUrl = `${isHttpsHost ? 'https' : 'http'}://${safeHost}`;
+        const html = `<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>FolderForge MCP Gateway — ONLINE</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; background: #090d12; color: #e2e8f0; font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  .card { width: 100%; max-width: 600px; background: #111822; border: 1px solid #1e293b; border-top: 3px solid #10b981; border-radius: 10px; padding: 28px; box-shadow: 0 24px 48px rgba(0,0,0,0.5); }
+  .badge { display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 6px; background: rgba(16,185,129,0.14); border: 1px solid rgba(16,185,129,0.4); color: #34d399; font-family: ui-monospace, monospace; font-size: 12px; font-weight: 700; }
+  h1 { margin: 14px 0 8px; font-size: 20px; color: #f8fafc; }
+  p { margin: 0 0 16px; font-size: 14px; line-height: 1.6; color: #94a3b8; }
+  .grid { display: grid; gap: 10px; background: #0b1017; border: 1px solid #1e293b; border-radius: 8px; padding: 14px; font-family: ui-monospace, monospace; font-size: 12px; }
+  .row { display: grid; gap: 3px; }
+  .lbl { color: #64748b; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+  .val { color: #e2e8f0; word-break: break-all; }
+  .foot { margin-top: 16px; padding-top: 12px; border-top: 1px solid #1e293b; font-size: 12px; color: #64748b; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="badge">● TUNNEL &amp; MCP GATEWAY ONLINE</div>
+    <h1>Kết nối Public Tunnel hoạt động tốt 100%!</h1>
+    <p>Máy chủ <strong>FolderForge MCP</strong> đang trực tuyến và sẵn sàng nhận kết nối từ <strong>Gemini, Claude, ChatGPT</strong> hoặc IDE. Đường dẫn này là điểm cuối giao thức MCP (không phải trang web thông thường) — hãy sao chép các thông số từ bảng <strong>Connect Web AI &amp; IDE</strong> trên Dashboard và dán vào ứng dụng AI của bạn.</p>
+    <div class="grid">
+      <div class="row"><span class="lbl">01 · URL máy chủ MCP (Server URL)</span><span class="val">${originUrl}${mcpPath}</span></div>
+      ${builtinOAuthGateway ? `<div class="row"><span class="lbl">04 · OAuth 2.0 Authorization URL</span><span class="val">${originUrl}/oauth/authorize</span></div>
+      <div class="row"><span class="lbl">06 · OAuth 2.0 Token URL</span><span class="val">${originUrl}/oauth/token</span></div>` : ''}
+      <div class="row"><span class="lbl">Chế độ bảo mật</span><span class="val">${authMode.toUpperCase()}${builtinOAuthGateway ? ' + BUILT-IN OAUTH 2.0 READY' : ''}</span></div>
+    </div>
+    <div class="foot">Instance: ${instanceId} · Health: 200 OK</div>
+  </main>
+</body>
+</html>`;
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(html);
+        return;
+      }
+
       if (oauthRuntime?.protectedResourceMetadataPaths.includes(pathname)) {
         if (req.method !== 'GET') {
           res.writeHead(405, { allow: 'GET, OPTIONS' });
