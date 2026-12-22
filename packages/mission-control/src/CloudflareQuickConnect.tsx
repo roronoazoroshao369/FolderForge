@@ -102,58 +102,8 @@ export function previewConnectorToken(raw: string): {
   return { valid: true };
 }
 
-export function buildSmartSubdomainSuggestions(
-  domain: string,
-  contextName?: string,
-): string[] {
-  const cleanDomain = domain.trim().toLowerCase().replace(/^\.+|\.+$/g, '');
-  const baseLabels = ['mcp', 'ai', 'gemini', 'agent'];
-  const result: string[] = [];
-
-  const pushUnique = (candidate: string) => {
-    const label = candidate.trim().toLowerCase();
-    if (
-      label.length > 0 &&
-      label.length <= 63 &&
-      /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(label) &&
-      label !== cleanDomain &&
-      !result.includes(label)
-    ) {
-      result.push(label);
-    }
-  };
-
-  pushUnique('mcp');
-
-  if (contextName && contextName.trim().length > 0) {
-    let rawCtx = contextName.trim().toLowerCase();
-    if (cleanDomain && rawCtx.endsWith(`.${cleanDomain}`)) {
-      rawCtx = rawCtx.slice(0, -(cleanDomain.length + 1));
-    }
-    const sanitized = rawCtx
-      .replace(/^flt[_-]+/, '')
-      .replace(/[^a-z0-9-]+/g, '-')
-      .replace(/-{2,}/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 28)
-      .replace(/-+$/g, '');
-    if (
-      sanitized &&
-      sanitized.length >= 2 &&
-      sanitized !== 'root' &&
-      sanitized !== 'default' &&
-      sanitized !== 'folderforge'
-    ) {
-      pushUnique(sanitized);
-    }
-  }
-
-  for (const item of baseLabels) {
-    pushUnique(item);
-  }
-
-  return result;
-}
+import { buildSmartSubdomainSuggestions } from './cloudflare-ui-helpers';
+export { buildSmartSubdomainSuggestions };
 
 function resolveNamedHostname(
   rawInput: string,

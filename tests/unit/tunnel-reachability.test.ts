@@ -71,4 +71,66 @@ describe('verifyTunnelReachability', () => {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }
   });
+
+  it('polls DoH first (preferDohFirst) without poisoning OS DNS cache, and verifies custom domain via allowDohEdgeFallback when ISP DNS returns ENOTFOUND', async () => {
+    const seenHosts: string[] = [];
+    const srv = createServer((req, res) => {
+      seenHosts.push(String(req.headers.host ?? ''));
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'x-folderforge-instance-id': 'flt_41a4feaa',
+      });
+      res.end(JSON.stringify({ ok: true, instanceId: 'flt_41a4feaa' }));
+    });
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+    const addr = srv.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    let dohAttempts = 0;
+    let osLookupCalls = 0;
+    let flushCalls = 0;
+
+    try {
+      const res = await verifyTunnelReachability(
+        `http://mcp.musashishao.tech:${port}`,
+        {
+          retries: 3,
+          retryDelayMs: 10,
+          timeoutMs: 2_000,
+          preferDohFirst: true,
+          allowDohEdgeFallback: true,
+          dohResolveFn: async () => {
+            dohAttempts += 1;
+            if (dohAttempts < 3) {
+              return { resolved: false };
+            }
+            return { resolved: true, ipv4: '127.0.0.1', hasCname: true };
+          },
+          lookupFn: async () => {
+            osLookupCalls += 1;
+            const err = new Error('getaddrinfo ENOTFOUND mcp.musashishao.tech');
+            Object.assign(err, { code: 'ENOTFOUND' });
+            throw err;
+          },
+          flushDnsFn: () => {
+            flushCalls += 1;
+          },
+        },
+      );
+
+      expect(dohAttempts).toBe(3);
+      // OS lookup was NOT called on attempts 1..2 while DoH was still propagating,
+      // and on attempt 3 it tried once, flushed DNS once, and retried once (total 2 calls).
+      expect(osLookupCalls).toBe(2);
+      expect(flushCalls).toBe(1);
+      expect(res.reachable).toBe(true);
+      expect(res.resolvedViaDoh).toBe(true);
+      expect(res.localDnsPending).toBe(true);
+      expect(res.statusCode).toBe(200);
+      expect(res.instanceId).toBe('flt_41a4feaa');
+      expect(seenHosts[0]).toBe(`mcp.musashishao.tech:${port}`);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
 });

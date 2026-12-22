@@ -697,15 +697,16 @@ describe('Cloudflare Non-Tech Auto-Discovery, Safe CNAME Upsert & Zero-Trust Con
       expect(liveRec.dnsUpserted).toBe(true);
       expect(liveRec.publicUrl).toBe('https://mcp.example.com');
 
-      // Case 2: Reachability fails with DNS_ISP_BLOCKED -> rolls back DNS + tunnel
+      // Case 2: Local ISP DNS lags (DNS_ISP_BLOCKED) AFTER cloudflared registers NAMED_UP ->
+      // NEVER destructively delete the working Cloudflare Tunnel & CNAME; keep running + attach reachabilityWarning!
       cfCalls.length = 0;
-      let exitedFail = false;
-      const failManager = new TunnelManager({
-        spawn: () => ({ sessionId: 's-fail', pid: 2222 }),
+      let exitedLag = false;
+      const lagManager = new TunnelManager({
+        spawn: () => ({ sessionId: 's-lag', pid: 2222 }),
         stopSession: () => {
-          exitedFail = true;
+          exitedLag = true;
         },
-        hasObservedExit: () => exitedFail,
+        hasObservedExit: () => exitedLag,
         readSession: () => 'INF Registered tunnel connection connIndex=0',
         onExit: () => () => undefined,
         cloudflare: hook,
@@ -713,19 +714,45 @@ describe('Cloudflare Non-Tech Auto-Discovery, Safe CNAME Upsert & Zero-Trust Con
         verifyReachabilityFn: async (publicUrl) => ({
           reachable: false,
           checkedUrl: `${publicUrl}/healthz`,
-          hostname: 'blocked.example.com',
+          hostname: 'lagging.example.com',
           latencyMs: 25,
           reason: 'DNS_ISP_BLOCKED',
-          messageVi: 'DNS tên miền blocked.example.com chưa phân giải.',
-          messageEn: 'DNS not resolved.',
+          messageVi: 'DNS nhà mạng đang cập nhật bản ghi mới cho lagging.example.com.',
+          messageEn: 'Local ISP DNS still propagating.',
         }),
         urlPollMs: 5,
         urlTimeoutMs: 2_000,
       });
 
+      const lagRec = await lagManager.startNamed({
+        targetPort: 7431,
+        hostname: 'lagging.example.com',
+      });
+      expect(lagRec.state).toBe('running');
+      expect(lagRec.publicUrl).toBe('https://lagging.example.com');
+      expect(lagRec.reachabilityWarning).toContain('lagging.example.com');
+      expect(cfCalls).toEqual(['createTunnel', 'putTunnelIngress', 'createDnsRecord']);
+
+      // Case 3: cloudflared times out BEFORE registering NAMED_UP -> rolls back DNS + tunnel cleanly
+      cfCalls.length = 0;
+      let exitedDead = false;
+      const deadManager = new TunnelManager({
+        spawn: () => ({ sessionId: 's-dead', pid: 3333 }),
+        stopSession: () => {
+          exitedDead = true;
+        },
+        hasObservedExit: () => exitedDead,
+        readSession: () => 'INF Starting tunnel connector...',
+        onExit: () => () => undefined,
+        cloudflare: hook,
+        verifyReachabilityOnStart: true,
+        urlPollMs: 5,
+        urlTimeoutMs: 40,
+      });
+
       await expect(
-        failManager.startNamed({ targetPort: 7431, hostname: 'blocked.example.com' }),
-      ).rejects.toThrow(/blocked\.example\.com/);
+        deadManager.startNamed({ targetPort: 7432, hostname: 'dead.example.com' }),
+      ).rejects.toThrow(/Timed out/);
       expect(cfCalls).toEqual([
         'createTunnel',
         'putTunnelIngress',
@@ -907,7 +934,13 @@ describe('Cloudflare Non-Tech Auto-Discovery, Safe CNAME Upsert & Zero-Trust Con
       expect(replacedTun.status).toBe(201);
       expect(replacedTun.json['publicUrl']).toBe('https://zt-v2.example.org');
 
-      // 4. Verify audit & status endpoints never expose raw tokens
+      // 4. Verify POST /tunnels/flush-dns succeeds cleanly
+      const flushedDns = await callApi('/tunnels/flush-dns', {});
+      expect(flushedDns.status).toBe(200);
+      expect(flushedDns.json['ok']).toBe(true);
+      expect(typeof flushedDns.json['method']).toBe('string');
+
+      // 5. Verify audit & status endpoints never expose raw tokens
       const auditRes = await fetch(`${baseUrl}/audit`);
       const auditText = await auditRes.text();
       expect(auditText).not.toContain(secretApiTok);

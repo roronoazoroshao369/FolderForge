@@ -47,6 +47,7 @@ export interface TunnelRecord {
   provider?: TunnelProviderId;
   authSource?: 'api-token' | 'connector-token';
   dnsUpserted?: boolean;
+  reachabilityWarning?: string;
   targetPort: number;
   targetUrl: string;
   publicUrl?: string;
@@ -264,7 +265,12 @@ export class TunnelManager {
         messageEn: `Tunnel ${id} does not have a public URL yet (state: ${record.state}).`,
       };
     }
-    return this.verifyReachabilityFn(record.publicUrl, options);
+    return this.verifyReachabilityFn(
+      record.publicUrl,
+      record.kind === 'named'
+        ? { preferDohFirst: true, allowDohEdgeFallback: true, ...options }
+        : options,
+    );
   }
 
   async installProvider(provider: 'cloudflare' | 'bore'): Promise<{ provider: 'cloudflare' | 'bore'; binaryPath: string }> {
@@ -605,13 +611,17 @@ export class TunnelManager {
           const publicUrl = `https://${hostname}`;
           if (this.verifyReachabilityOnStart) {
             const check = await this.verifyReachabilityFn(publicUrl, {
+              preferDohFirst: true,
+              allowDohEdgeFallback: true,
               retries: 5,
               retryDelayMs: 900,
               timeoutMs: 3_500,
             });
             this.assertStarting(record);
             if (!check.reachable && check.reason !== 'ORIGIN_UNREACHABLE') {
-              throw new Error(check.messageVi);
+              record.reachabilityWarning = check.messageVi;
+            } else if (check.localDnsPending === true) {
+              record.reachabilityWarning = check.messageVi;
             }
           }
           record.publicUrl = publicUrl;
@@ -732,13 +742,17 @@ export class TunnelManager {
             const publicUrl = `https://${effectiveHostname}`;
             if (this.verifyReachabilityOnStart) {
               const check = await this.verifyReachabilityFn(publicUrl, {
+                preferDohFirst: true,
+                allowDohEdgeFallback: true,
                 retries: 4,
                 retryDelayMs: 800,
                 timeoutMs: 3_500,
               });
               this.assertStarting(record);
               if (!check.reachable && check.reason !== 'ORIGIN_UNREACHABLE') {
-                throw new Error(check.messageVi);
+                record.reachabilityWarning = check.messageVi;
+              } else if (check.localDnsPending === true) {
+                record.reachabilityWarning = check.messageVi;
               }
             }
             record.publicUrl = publicUrl;

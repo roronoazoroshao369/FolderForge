@@ -79,6 +79,7 @@ export interface TunnelRecord {
   dnsRecordId?: string;
   authSource?: 'api-token' | 'connector-token';
   dnsUpserted?: boolean;
+  reachabilityWarning?: string;
   providerCleanup?: 'pending' | 'acknowledged';
   state: string;
   lastError?: string;

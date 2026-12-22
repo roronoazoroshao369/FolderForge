@@ -75,6 +75,10 @@ import {
 import { verifyOpenAiKey } from "../control/openai-verify.js";
 import { defaultPidAlive, publicFleetInstance } from "../provisioner/fleet-manager.js";
 import { deriveWebMcpCredentials } from "../server/auth/builtin-oauth.js";
+import {
+  flushSystemDnsCache,
+  isEphemeralTunnelHost,
+} from "../tunnels/tunnel-reachability.js";
 import { logger } from "../core/logger.js";
 import { MISSION_CONTROL_OPERATOR_ROLE } from "../operator/mission-control.js";
 import { GROUP_PRESETS, resolveActiveTools } from "../tools/index.js";
@@ -2948,13 +2952,28 @@ async function handle(
     );
   }
 
+  if (method === "POST" && path === "/tunnels/flush-dns") {
+    const flushed = flushSystemDnsCache();
+    container.audit.record({
+      type: "dashboard_action",
+      summary: `tunnel_dns_cache_flushed method=${flushed.method} flushed=${String(flushed.flushed)} (principal ${principal.id})`,
+    });
+    return sendJson(res, 200, { ok: true, ...flushed });
+  }
+
   const replaceExistingPortTunnels = async (
     targetPort: number,
     destroyApiNamed: boolean,
+    targetHostname?: string,
   ): Promise<void> => {
-    const existingPortTunnels = container.tunnels
-      .list()
-      .filter((t) => t.targetPort === targetPort);
+    const normalizedHost = targetHostname
+      ? normalizePublicHostname(targetHostname) ?? undefined
+      : undefined;
+    const matchesTarget = (t: { targetPort: number; hostname?: string }) =>
+      t.targetPort === targetPort ||
+      (normalizedHost !== undefined && t.hostname === normalizedHost);
+
+    const existingPortTunnels = container.tunnels.list().filter(matchesTarget);
     for (const item of existingPortTunnels) {
       const isApiNamed =
         item.kind === "named" &&
@@ -2982,7 +3001,7 @@ async function handle(
         .list()
         .some(
           (t) =>
-            t.targetPort === targetPort &&
+            matchesTarget(t) &&
             (destroyApiNamed ||
               t.kind === "quick" ||
               t.authSource === "connector-token") &&
@@ -2995,7 +3014,7 @@ async function handle(
     }
     for (const item of container.tunnels.list()) {
       if (
-        item.targetPort === targetPort &&
+        matchesTarget(item) &&
         (item.state === "stopped" || item.state === "failed") &&
         !item.cfTunnelId &&
         !item.dnsRecordId &&
@@ -3122,7 +3141,8 @@ async function handle(
     }
 
     if (body?.replaceExisting === true) {
-      await replaceExistingPortTunnels(body.targetPort, true);
+      const reqHost = typeof body?.hostname === "string" ? body.hostname : undefined;
+      await replaceExistingPortTunnels(body.targetPort, true, reqHost);
     }
 
     const wantsConnector =
@@ -3469,11 +3489,24 @@ async function handle(
     const baseUrl = effectivePublicUrl || `http://127.0.0.1:${rootPort}`;
     const isPublicTunnel = Boolean(effectivePublicUrl);
     const shouldVerify = url.searchParams.get("verify") === "1" && isPublicTunnel;
+    const isCustomOrNamedRoot =
+      activeTunnel?.kind === "named" ||
+      (isPublicTunnel &&
+        (() => {
+          try {
+            return !isEphemeralTunnelHost(new URL(baseUrl).hostname);
+          } catch {
+            return false;
+          }
+        })());
     const reachability = shouldVerify
       ? await container.tunnels.verifyUrl(baseUrl, {
           retries: 2,
           retryDelayMs: 500,
           timeoutMs: 3_500,
+          ...(isCustomOrNamedRoot
+            ? { preferDohFirst: true, allowDohEdgeFallback: true }
+            : {}),
         })
       : undefined;
     const rootCred =
@@ -3493,6 +3526,7 @@ async function handle(
       baseUrl,
       isPublicTunnel,
       ...(latestPortTunnel?.id ? { tunnelId: latestPortTunnel.id } : {}),
+      ...(latestPortTunnel?.kind ? { tunnelKind: latestPortTunnel.kind } : {}),
       ...(latestPortTunnel?.state ? { tunnelState: latestPortTunnel.state } : {}),
       ...(activeTunnel?.provider
         ? { tunnelProvider: activeTunnel.provider }
@@ -3500,6 +3534,9 @@ async function handle(
           ? { tunnelProvider: latestPortTunnel.provider }
           : {}),
       ...(latestPortTunnel?.lastError ? { tunnelLastError: latestPortTunnel.lastError } : {}),
+      ...(latestPortTunnel?.reachabilityWarning
+        ? { tunnelReachabilityWarning: latestPortTunnel.reachabilityWarning }
+        : {}),
       ...(reachability ? { reachability } : {}),
       mcpEndpoint: `${baseUrl}/mcp`,
       ...(derived
@@ -3545,11 +3582,24 @@ async function handle(
     const baseUrl = effectivePublicUrl || `http://127.0.0.1:${instance.port}`;
     const isPublicTunnel = Boolean(effectivePublicUrl);
     const shouldVerify = url.searchParams.get("verify") === "1" && isPublicTunnel;
+    const isCustomOrNamedFleet =
+      activeTunnel?.kind === "named" ||
+      (isPublicTunnel &&
+        (() => {
+          try {
+            return !isEphemeralTunnelHost(new URL(baseUrl).hostname);
+          } catch {
+            return false;
+          }
+        })());
     const reachability = shouldVerify
       ? await container.tunnels.verifyUrl(baseUrl, {
           retries: 2,
           retryDelayMs: 500,
           timeoutMs: 3_500,
+          ...(isCustomOrNamedFleet
+            ? { preferDohFirst: true, allowDohEdgeFallback: true }
+            : {}),
         })
       : undefined;
     const primaryCred = container.fleet.readPrimaryCredentialForOwner(id);
@@ -3563,6 +3613,7 @@ async function handle(
       baseUrl,
       isPublicTunnel,
       ...(latestPortTunnel?.id ? { tunnelId: latestPortTunnel.id } : {}),
+      ...(latestPortTunnel?.kind ? { tunnelKind: latestPortTunnel.kind } : {}),
       ...(latestPortTunnel?.state ? { tunnelState: latestPortTunnel.state } : {}),
       ...(activeTunnel?.provider
         ? { tunnelProvider: activeTunnel.provider }
@@ -3570,6 +3621,9 @@ async function handle(
           ? { tunnelProvider: latestPortTunnel.provider }
           : {}),
       ...(latestPortTunnel?.lastError ? { tunnelLastError: latestPortTunnel.lastError } : {}),
+      ...(latestPortTunnel?.reachabilityWarning
+        ? { tunnelReachabilityWarning: latestPortTunnel.reachabilityWarning }
+        : {}),
       ...(reachability ? { reachability } : {}),
       mcpEndpoint: `${baseUrl}/mcp`,
       ...(derived
@@ -3745,7 +3799,11 @@ async function handle(
 
   const ensureFleetRunningAndReplaceQuickTunnels = async (
     id: string,
-    options: { allowAutoStart: boolean; replaceExistingQuick: boolean },
+    options: {
+      allowAutoStart: boolean;
+      replaceExistingQuick: boolean;
+      targetHostname?: string;
+    },
   ): Promise<
     | { ok: true; instance: ReturnType<typeof container.fleet.get> }
     | { ok: false; status: number; payload: Record<string, unknown> }
@@ -3833,7 +3891,11 @@ async function handle(
     }
 
     if (options.replaceExistingQuick) {
-      await replaceExistingPortTunnels(instance.port, true);
+      await replaceExistingPortTunnels(
+        instance.port,
+        true,
+        options.targetHostname,
+      );
     }
     return { ok: true, instance };
   };
@@ -3874,9 +3936,12 @@ async function handle(
   if (method === "POST" && fleetTunnelMatch) {
     const id = decodeURIComponent(fleetTunnelMatch[1]!);
     const body = await readJsonBody(req);
+    const requestedHost =
+      typeof body?.hostname === "string" ? body.hostname : undefined;
     const prepped = await ensureFleetRunningAndReplaceQuickTunnels(id, {
       allowAutoStart: body?.autoStart === true,
       replaceExistingQuick: body?.replaceExisting === true,
+      ...(requestedHost !== undefined ? { targetHostname: requestedHost } : {}),
     });
     if (!prepped.ok) {
       return sendJson(res, prepped.status, prepped.payload);

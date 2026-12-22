@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { api } from './api';
 import { CloudflareQuickConnect } from './CloudflareQuickConnect';
+import { CustomDomainDnsNoticeCard } from './cloudflare-ui-helpers';
 import { Banner, Button, Code, ErrorNote, cx, useToast } from './ui';
 
 export interface TunnelReachabilitySnapshot {
@@ -36,6 +37,8 @@ export interface TunnelReachabilitySnapshot {
   checkedUrl: string;
   hostname: string;
   resolvedIp?: string;
+  resolvedViaDoh?: boolean;
+  localDnsPending?: boolean;
   statusCode?: number;
   latencyMs: number;
   instanceId?: string;
@@ -53,9 +56,11 @@ export interface WebMcpConnectInfo {
   baseUrl: string;
   isPublicTunnel: boolean;
   tunnelId?: string;
+  tunnelKind?: 'quick' | 'named';
   tunnelState?: string;
   tunnelProvider?: string;
   tunnelLastError?: string;
+  tunnelReachabilityWarning?: string;
   reachability?: TunnelReachabilitySnapshot;
   mcpEndpoint: string;
   builtinOAuth?: {
@@ -693,6 +698,20 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
     void runReachabilityCheck({ notifyToast: true });
   }, [runReachabilityCheck]);
 
+  const [flushingDns, setFlushingDns] = useState<boolean>(false);
+  const handleFlushDnsAndVerify = useCallback(async (): Promise<void> => {
+    setFlushingDns(true);
+    setActionError(null);
+    try {
+      await api('/tunnels/flush-dns', { method: 'POST', sensitive: true });
+    } catch {
+      // Best-effort OS DNS cache flush before re-verifying reachability
+    } finally {
+      setFlushingDns(false);
+    }
+    await runReachabilityCheck({ notifyToast: true });
+  }, [runReachabilityCheck]);
+
   const handleCopy = useCallback(
     (key: string, value: string, label: string): void => {
       const markCopied = (): void => {
@@ -1080,6 +1099,37 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
             {info.baseUrl}
           </Code>
         </div>
+      ) : (!isEphemeralOrLoopback || info.tunnelKind === 'named') &&
+        reachability &&
+        (reachability.localDnsPending === true || !reachability.reachable) ? (
+        <CustomDomainDnsNoticeCard
+          baseUrl={info.baseUrl}
+          hostname={
+            reachability.hostname ||
+            (() => {
+              try {
+                return new URL(info.baseUrl).hostname;
+              } catch {
+                return info.baseUrl;
+              }
+            })()
+          }
+          port={info.port}
+          statusCode={reachability.statusCode}
+          latencyMs={reachability.latencyMs}
+          resolvedIp={reachability.resolvedIp}
+          localDnsPending={reachability.localDnsPending}
+          reachable={reachability.reachable}
+          reason={reachability.reason}
+          messageVi={reachability.messageVi}
+          flushingDns={flushingDns}
+          verifying={verifyingReachability}
+          switchingTunnel={switchingTunnel}
+          onFlushDnsAndVerify={() => void handleFlushDnsAndVerify()}
+          onVerifyOnly={handleManualVerify}
+          onFallbackAutoTunnel={() => void handleAutoStartOrSwitchTunnel()}
+          onOpenTunnelPicker={props.onRequestStartTunnel}
+        />
       ) : reachability?.reachable === true ? (
         <div className="grid gap-2 rounded-[6px] border border-accent-border bg-accent-surface px-3.5 py-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
