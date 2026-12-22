@@ -34,6 +34,8 @@ import { desktopTools } from './desktop-tools.js';
 import { brokerTools } from './broker-tools.js';
 import { blenderTools } from './blender-tools.js';
 import { mediaOfficeTools } from './media-office-tools.js';
+import { creativeGame2dTools } from './creative-game-2d-tools.js';
+import { gameAudioAndDesignTools } from './game-audio-and-design-tools.js';
 import {
   ADAPTIVE_PRESET,
   ADAPTIVE_SURFACE_TOOLS,
@@ -61,8 +63,10 @@ export function buildRegistry(container: Container): ToolRegistry {
     ...brokerTools(),
     ...codeTools(),
     ...creative2dTools(),
+    ...creativeGame2dTools(),
     ...blenderTools(),
     ...mediaOfficeTools(),
+    ...gameAudioAndDesignTools(),
     ...desktopTools(),
     ...browserTools(),
     ...dbTools(),
@@ -178,12 +182,28 @@ export const GROUP_PRESETS: Record<string, string[]> = {
     'workspace', 'workflow', 'agent', 'file', 'search', 'terminal', 'process', 'git', 'build',
     'memory', 'security', 'code', 'browser', 'db', 'pkg', 'format', 'coverage', 'plugin',
     'artifact', 'distributed', 'marketplace', 'game', 'provision',
-    'tunnel', 'creative', 'desktop',
+    'tunnel', 'creative', 'media', 'desktop',
   ],
   // Godot game-development focus.
   godot: [
     'workspace', 'workflow', 'agent', 'file', 'search', 'code', 'terminal', 'build', 'git',
-    'process', 'browser', 'game',
+    'process', 'browser', 'game', 'creative', 'media',
+  ],
+  // 3D Asset, GLB/Blender, CC0 & Shader pipeline.
+  'game-3d': [
+    'workspace', 'file', 'search', 'code', 'terminal', 'build', 'git', 'process', 'creative', 'media', 'game',
+  ],
+  // 2D Pixel Art, Sprite Atlas, PBR Normal Maps & LDtk Levels.
+  'game-2d-pixel': [
+    'workspace', 'file', 'search', 'code', 'terminal', 'build', 'git', 'process', 'creative', 'media', 'game',
+  ],
+  // Unity / Unreal / Bevy multi-engine workflow + Creative Asset & Balance tools.
+  'unity-pro': [
+    'workspace', 'workflow', 'agent', 'file', 'search', 'code', 'terminal', 'build', 'git', 'process', 'creative', 'media',
+  ],
+  // Game Audio Synthesis, FFmpeg Media & VFX/Asset pipeline.
+  'audio-vfx': [
+    'workspace', 'file', 'search', 'terminal', 'process', 'creative', 'media',
   ],
 };
 

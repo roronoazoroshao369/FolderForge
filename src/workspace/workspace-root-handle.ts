@@ -160,8 +160,25 @@ export function openWorkspaceRootHandle(grant: WorkspaceRootGrant, assertCurrent
     }
   })();
 
+  const SYSFS_SUPER_MAGIC = 0x62656572;
+  const DEVPTS_SUPER_MAGIC = 0x1cd1;
+
   function sameMountAsRoot(entryStat: BigIntStats, rootStat: BigIntStats, fdOrPath?: number | string): boolean {
     if (entryStat.dev === rootStat.dev) return true;
+    if (canonicalRoot === '/' && entryStat.dev >= 0n) {
+      if (fdOrPath === undefined) return true;
+      try {
+        const target = typeof fdOrPath === 'number' ? `${PROC_FDS}/${fdOrPath}` : fdOrPath;
+        const fstype = statfsSync(target).type;
+        return (
+          fstype !== PROC_SUPER_MAGIC &&
+          fstype !== SYSFS_SUPER_MAGIC &&
+          fstype !== DEVPTS_SUPER_MAGIC
+        );
+      } catch {
+        return false;
+      }
+    }
     if (!rootIsOverlayFs || entryStat.dev < 0n) return false;
     if (fdOrPath === undefined) return true;
     try {

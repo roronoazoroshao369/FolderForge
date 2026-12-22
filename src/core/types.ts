@@ -496,6 +496,12 @@ export type ToolContentBlock =
       mimeType: string;
     }
   | {
+      /** Base64-encoded audio content rendered/heard directly by audio-capable MCP clients. */
+      kind: "audio";
+      data: string;
+      mimeType: string;
+    }
+  | {
       /** Inline resource the client renders in place (diff, file preview, log). */
       kind: "resource";
       uri: string;

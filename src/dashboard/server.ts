@@ -86,13 +86,28 @@ import { paginate } from "../tools/pagination.js";
 import { readFolderForgeVersion } from "../core/version.js";
 import { getActiveHttpMcpSnapshot } from "../core/mcp-telemetry.js";
 import {
+  detectCreativeHostCapabilities,
   detectHostCapabilities,
+  type CapabilityEntry,
   type CapabilityManifest,
 } from "../doctor/capability-manifest.js";
+import { discoverOsRoots, resolveOsRoot } from "../core/os-root.js";
+import { buildAdapterToolsFor, buildFacadeTools } from "../tools/adapter-tools.js";
+import {
+  buildAdapterDefForMountedRecord,
+  publicMcpHubSnapshot,
+  removeMountedMcp,
+  upsertMountedMcpPreset,
+  type UpsertMountedMcpInput,
+} from "../plugins/creative-mcp-catalog.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CAPABILITIES_CACHE_TTL_MS = 30_000;
-let capabilitiesCache: { manifest: CapabilityManifest; expiresAt: number } | null = null;
+let capabilitiesCache: {
+  manifest: CapabilityManifest;
+  creative: CapabilityEntry[];
+  expiresAt: number;
+} | null = null;
 
 export interface DashboardOptions {
   /** Enabled only by the host-owned SSH helper runtime; absent by default. */
@@ -1459,10 +1474,18 @@ async function handle(
   if (method === "POST" && path === "/fs/browse") {
     const body = await readJsonBody(req);
     const roots = fsAllowedRoots(container);
+    const osRoot = resolveOsRoot();
+    const osRoots = discoverOsRoots().filter(
+      (r) => canonicalBrowseTarget(container, roots, resolve(r)) !== undefined,
+    );
+    const defaultFleetPath =
+      canonicalBrowseTarget(container, roots, resolve(osRoot)) !== undefined
+        ? resolve(osRoot)
+        : roots[0]!;
     const target = resolve(
       typeof body?.path === "string" && body.path.length > 0
         ? body.path
-        : roots[0]!,
+        : defaultFleetPath,
     );
     const canonicalTarget = canonicalBrowseTarget(container, roots, target);
     if (!canonicalTarget) {
@@ -1500,8 +1523,13 @@ async function handle(
     return sendJson(res, 200, {
       path: target,
       parent: dirname(target),
-      canGoUp: canonicalBrowseTarget(container, roots, dirname(target)) !== undefined,
+      canGoUp:
+        dirname(target) !== target &&
+        canonicalBrowseTarget(container, roots, dirname(target)) !== undefined,
       home: homedir(),
+      osRoot: resolve(osRoot),
+      osRoots,
+      defaultFleetPath,
       root: roots.find((r) => isWithinDir(r, target)) ?? roots[0],
       allowedRoots: roots,
       directories: folderPage,
@@ -2067,20 +2095,197 @@ async function handle(
     return sendJson(res, 200, { tools, presets });
   }
 
+  const getCachedCapabilities = async (refresh: boolean) => {
+    const now = Date.now();
+    if (!refresh && capabilitiesCache && capabilitiesCache.expiresAt > now) {
+      return capabilitiesCache;
+    }
+    const [manifest, creative] = await Promise.all([
+      detectHostCapabilities(),
+      detectCreativeHostCapabilities(),
+    ]);
+    const entry = {
+      manifest,
+      creative,
+      expiresAt: Date.now() + CAPABILITIES_CACHE_TTL_MS,
+    };
+    capabilitiesCache = entry;
+    return entry;
+  };
+
+  if (method === "GET" && path === "/mcp-hub/catalog") {
+    const refresh =
+      url.searchParams.get("refresh") === "1" ||
+      url.searchParams.get("refresh") === "true";
+    const caps = await getCachedCapabilities(refresh);
+    const mergedCaps = [...caps.manifest.capabilities, ...caps.creative];
+    const snapshot = publicMcpHubSnapshot(
+      container.projectRoot(),
+      container.adapters.status(),
+      mergedCaps,
+    );
+    return sendJson(res, 200, snapshot);
+  }
+
+  if (method === "POST" && path === "/mcp-hub/mount") {
+    if (container.missionControl.isWriteFreezeActive()) {
+      return sendJson(res, 409, {
+        error: "write_freeze_active",
+        message: "Mission Control write freeze is active.",
+      });
+    }
+    const body = await readJsonBody(req);
+    if (!body || typeof body !== "object") {
+      return sendJson(res, 400, {
+        error: "invalid_mcp_mount",
+        message: "Request body must be a JSON object.",
+      });
+    }
+    try {
+      const parseStringMapField = (
+        raw: unknown,
+      ): Record<string, string> | undefined => {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw))
+          return undefined;
+        const out: Record<string, string> = {};
+        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+          if (k.trim() && typeof v === "string") out[k.trim()] = v;
+        }
+        return Object.keys(out).length > 0 ? out : undefined;
+      };
+      const rawTransport = body.transport;
+      const transport =
+        rawTransport === "stdio" ||
+        rawTransport === "http" ||
+        rawTransport === "sse"
+          ? rawTransport
+          : undefined;
+      const rawArgs = Array.isArray(body.args)
+        ? body.args.filter((item): item is string => typeof item === "string")
+        : undefined;
+      const envMap = parseStringMapField(body.env);
+      const headersMap = parseStringMapField(body.headers);
+      const input: UpsertMountedMcpInput = {
+        ...(typeof body.id === "string" && body.id.trim()
+          ? { id: body.id.trim() }
+          : {}),
+        ...(typeof body.presetId === "string" && body.presetId.trim()
+          ? { presetId: body.presetId.trim() }
+          : {}),
+        ...(typeof body.label === "string" && body.label.trim()
+          ? { label: body.label.trim() }
+          : {}),
+        ...(transport !== undefined ? { transport } : {}),
+        ...(typeof body.command === "string" && body.command.trim()
+          ? { command: body.command.trim() }
+          : {}),
+        ...(rawArgs !== undefined ? { args: rawArgs } : {}),
+        ...(typeof body.url === "string" && body.url.trim()
+          ? { url: body.url.trim() }
+          : {}),
+        ...(headersMap !== undefined ? { headers: headersMap } : {}),
+        ...(envMap !== undefined ? { env: envMap } : {}),
+        ...(typeof body.cwd === "string" && body.cwd.trim()
+          ? { cwd: body.cwd.trim() }
+          : {}),
+        ...(typeof body.facade === "boolean" ? { facade: body.facade } : {}),
+        ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+      };
+
+      const root = container.projectRoot();
+      const record = upsertMountedMcpPreset(root, input);
+      const adapterDef = buildAdapterDefForMountedRecord(record);
+      container.adapters.upsert(record.id, adapterDef);
+
+      if (record.enabled) {
+        if (record.facade) {
+          const facadePair = buildFacadeTools(container, record.id);
+          registry.replaceWhere(
+            (tool) => tool.group === `adapter:${record.id}`,
+            facadePair,
+            true,
+          );
+        } else {
+          const wrapped = await buildAdapterToolsFor(
+            container,
+            [record.id],
+            { strict: false },
+          );
+          registry.replaceWhere(
+            (tool) => tool.group === `adapter:${record.id}`,
+            wrapped,
+            true,
+          );
+        }
+      } else {
+        registry.unregisterWhere(
+          (tool) => tool.group === `adapter:${record.id}`,
+        );
+      }
+
+      container.audit.record({
+        type: "dashboard_action",
+        summary: `mcp_hub_mounted:${record.id} (${record.transport}; facade=${String(record.facade)}; principal ${principal.id})`,
+      });
+
+      const caps = await getCachedCapabilities(false);
+      const snapshot = publicMcpHubSnapshot(
+        root,
+        container.adapters.status(),
+        [...caps.manifest.capabilities, ...caps.creative],
+      );
+      const publicEntry = snapshot.mounted.find((m) => m.id === record.id);
+      return sendJson(res, 200, {
+        ok: true,
+        mounted: publicEntry ?? null,
+        snapshot,
+      });
+    } catch (error) {
+      return sendJson(res, 400, {
+        error: "mcp_mount_failed",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  if (method === "POST" && path === "/mcp-hub/unmount") {
+    if (container.missionControl.isWriteFreezeActive()) {
+      return sendJson(res, 409, {
+        error: "write_freeze_active",
+        message: "Mission Control write freeze is active.",
+      });
+    }
+    const body = await readJsonBody(req);
+    const id = typeof body?.id === "string" ? body.id.trim() : "";
+    if (!id) {
+      return sendJson(res, 400, {
+        error: "invalid_mcp_unmount",
+        message: 'Field "id" is required.',
+      });
+    }
+    const root = container.projectRoot();
+    const removed = removeMountedMcp(root, id);
+    container.adapters.remove(id);
+    registry.unregisterWhere((tool) => tool.group === `adapter:${id}`);
+    container.audit.record({
+      type: "dashboard_action",
+      summary: `mcp_hub_unmounted:${id} (removed=${String(removed)}; principal ${principal.id})`,
+    });
+    const caps = await getCachedCapabilities(false);
+    const snapshot = publicMcpHubSnapshot(
+      root,
+      container.adapters.status(),
+      [...caps.manifest.capabilities, ...caps.creative],
+    );
+    return sendJson(res, 200, { ok: true, id, removed, snapshot });
+  }
+
   if (method === "GET" && path === "/capabilities") {
     const refresh =
       url.searchParams.get("refresh") === "1" ||
       url.searchParams.get("refresh") === "true";
-    const now = Date.now();
-    if (!refresh && capabilitiesCache && capabilitiesCache.expiresAt > now) {
-      return sendJson(res, 200, capabilitiesCache.manifest);
-    }
-    const manifest = await detectHostCapabilities();
-    capabilitiesCache = {
-      manifest,
-      expiresAt: Date.now() + CAPABILITIES_CACHE_TTL_MS,
-    };
-    return sendJson(res, 200, manifest);
+    const caps = await getCachedCapabilities(refresh);
+    return sendJson(res, 200, caps.manifest);
   }
 
   if (method === "GET" && path === "/workspaces") {
@@ -3268,6 +3473,35 @@ async function handle(
           : isUnknown
             ? "unknown_tunnel"
             : "tunnel_hostname_update_failed",
+        message: msg,
+      });
+    }
+  }
+
+  const tunnelAutoReconnectMatch = /^\/tunnels\/([^/]+)\/auto-reconnect$/.exec(
+    path,
+  );
+  if (method === "POST" && tunnelAutoReconnectMatch) {
+    const id = decodeURIComponent(tunnelAutoReconnectMatch[1]!);
+    const body = await readJsonBody(req);
+    if (typeof body?.autoReconnect !== "boolean") {
+      return sendJson(res, 400, {
+        error: "invalid_auto_reconnect",
+        message: 'Field "autoReconnect" must be a boolean.',
+      });
+    }
+    try {
+      const record = container.tunnels.setAutoReconnect(id, body.autoReconnect);
+      container.audit.record({
+        type: "dashboard_action",
+        summary: `tunnel ${id} autoReconnect=${String(record.autoReconnect)} (principal ${principal.id})`,
+      });
+      return sendJson(res, 200, { ok: true, tunnel: record, data: record });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const isUnknown = /^Unknown tunnel:/i.test(msg);
+      return sendJson(res, isUnknown ? 404 : 409, {
+        error: isUnknown ? "unknown_tunnel" : "auto_reconnect_update_failed",
         message: msg,
       });
     }

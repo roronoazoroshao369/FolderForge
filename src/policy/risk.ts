@@ -46,6 +46,7 @@ export const TOOL_RISK: Record<string, RiskLevel> = {
   workspace_list: 'LOW',
   workspace_health: 'LOW',
   workspace_route: 'LOW',
+  mcp_tool_search: 'LOW',
   policy_get: 'LOW',
   policy_explain: 'LOW',
   audit_recent: 'LOW',
@@ -401,4 +402,15 @@ export const TOOL_RISK: Record<string, RiskLevel> = {
   media_probe: 'LOW',
   media_ffmpeg_process: 'MEDIUM',
   office_document_convert: 'MEDIUM',
+
+  // Wave 5 Creative, 2D/3D Asset, SFX Audio & Game Design tools
+  sprite_atlas_pack: 'MEDIUM',
+  pbr_map_from_image: 'MEDIUM',
+  ldtk_level_edit: 'MEDIUM',
+  sfx_synthesize: 'MEDIUM',
+  asset_gltf_optimize: 'MEDIUM',
+  cc0_asset_fetch: 'MEDIUM',
+  game_balance_sim: 'LOW',
+  narrative_audit: 'LOW',
+  tunnel_providers: 'LOW',
 };

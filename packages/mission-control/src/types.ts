@@ -79,6 +79,7 @@ export interface TunnelRecord {
   dnsRecordId?: string;
   authSource?: 'api-token' | 'connector-token';
   dnsUpserted?: boolean;
+  autoReconnect?: boolean;
   reachabilityWarning?: string;
   providerCleanup?: 'pending' | 'acknowledged';
   state: string;
@@ -226,6 +227,9 @@ export interface BrowseResult {
   parent: string;
   canGoUp: boolean;
   home: string;
+  osRoot?: string;
+  osRoots?: string[];
+  defaultFleetPath?: string;
   root: string;
   allowedRoots?: string[];
   directories: Array<{ name: string; path: string }>;
@@ -252,10 +256,20 @@ export interface HostCapabilityEntry {
     | 'playwright'
     | 'chromium'
     | 'godot'
+    | 'unity'
+    | 'unreal'
     | 'blender'
+    | 'blockbench'
+    | 'aseprite'
+    | 'krita'
+    | 'tiled'
+    | 'openscad'
     | 'gimp'
     | 'inkscape'
     | 'ffmpeg'
+    | 'fluidsynth'
+    | 'rhubarb'
+    | 'comfyui'
     | 'libreoffice'
     | 'docker'
     | 'podman'

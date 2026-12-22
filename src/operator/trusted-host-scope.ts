@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { isAbsolute, normalize, sep } from 'node:path';
-import { canonicalCandidatePath, canonicalExistingPath, isPathWithin, samePath } from '../core/path-identity.js';
+import { canonicalCandidatePath, canonicalExistingPath, displayPath, isPathWithin, samePath } from '../core/path-identity.js';
+import { isOsFilesystemRoot } from '../core/os-root.js';
 
 export interface FleetProfileTuple {
   toolsPreset: string;
@@ -35,7 +36,18 @@ export function operatorStateOutsideProjects(operatorRoot: string, projectRoots:
   try {
     const protectedRoot = canonicalCandidatePath(operatorRoot);
     return projectRoots.every((root) => {
+      const lexical = displayPath(root);
       const canonical = canonicalCandidatePath(root);
+      if (
+        isOsFilesystemRoot(lexical) &&
+        isOsFilesystemRoot(canonical) &&
+        samePath(lexical, canonical) &&
+        !samePath(canonical, protectedRoot)
+      ) {
+        // Explicit owner-selected OS root ('/' on Linux/macOS, 'C:\' on Windows):
+        // PathPolicy hard-denies operator-consent, .folderforge/fleet, .ssh, .aws, .gnupg.
+        return true;
+      }
       return !isPathWithin(canonical, protectedRoot) && !isPathWithin(protectedRoot, canonical);
     });
   } catch {

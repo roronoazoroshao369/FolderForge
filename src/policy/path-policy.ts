@@ -1,4 +1,4 @@
-import { resolve, relative, isAbsolute, sep } from 'node:path';
+import { resolve, relative, isAbsolute } from 'node:path';
 import picomatchLite from './glob-match.js';
 import { PathEscapeError } from '../core/errors.js';
 import { canonicalCandidatePath, isPathWithin } from '../core/path-identity.js';
@@ -59,11 +59,11 @@ export class PathPolicy {
   }
 
   isDenied(abs: string, projectRoot: string): boolean {
-    const rel = relative(projectRoot, abs).split(sep).join('/');
-    const candidates = [rel, abs.split(sep).join('/')];
+    const rel = relative(projectRoot, abs).replace(/\\/g, '/');
+    const candidates = [rel, abs.replace(/\\/g, '/')];
     // Owner-only control files must not become workspace data when an
     // installation replaces default deniedGlobs (including between boots).
-    const reserved = /(?:^|\/)\.folderforge\/(?:fleet(?:\/|$)|(?:fleet|control-auth)\.json(?:$|\.[^/]+\.tmp$)|fleet-profile\.(?:journal|lock)(?:$|\.))/i;
+    const reserved = /(?:^|\/)\.folderforge\/(?:fleet(?:\/|$)|(?:fleet|control-auth)\.json(?:$|\.[^/]+\.tmp$)|fleet-profile\.(?:journal|lock)(?:$|\.))|(?:^|\/)folderforge\/operator-consent(?:-|$|\/)|(?:^|\/)folderforge-operator-consent-\d+(?:$|\/)/i;
     if (candidates.some(path => reserved.test(path))) return true;
     return this.deniedGlobs.some((g) => candidates.some((c) => picomatchLite(g, c)));
   }
@@ -73,7 +73,7 @@ export class PathPolicy {
       throw new PathEscapeError(`Path is denied by policy (secret/ignored): ${abs}`);
     }
     // Extra hard guards for sensitive home folders.
-    const lowered = `${abs.split(sep).join('/').toLowerCase()}/`;
+    const lowered = `${abs.replace(/\\/g, '/').toLowerCase()}/`;
     const sensitive = ['/.ssh/', '/.aws/', '/.gnupg/', '/.config/gcloud/', '/.kube/'];
     if (sensitive.some((s) => lowered.includes(s))) {
       throw new PathEscapeError(`Path touches a protected credential folder: ${abs}`);

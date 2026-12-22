@@ -52,6 +52,7 @@ export const ADAPTIVE_CORE_TOOLS: readonly string[] = [
   // Search.
   'search_text',
   'search_files',
+  'mcp_tool_search',
   // Shell + managed processes.
   'shell_exec',
   'process_start',

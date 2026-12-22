@@ -230,6 +230,30 @@ export function TunnelsScreen() {
     }
   };
 
+  const [togglingAutoId, setTogglingAutoId] = useState<string | null>(null);
+  const toggleAutoReconnect = async (t: TunnelRecord) => {
+    if (togglingAutoId !== null) return;
+    const nextValue = t.autoReconnect === false;
+    setTogglingAutoId(t.id);
+    try {
+      await api(`/tunnels/${encodeURIComponent(t.id)}/auto-reconnect`, {
+        method: 'POST',
+        body: { autoReconnect: nextValue },
+      });
+      tunnels.reload();
+      toast(
+        'success',
+        nextValue
+          ? `Đã bật Tự khởi động khi mở máy cho ${t.hostname ?? t.id}`
+          : `Đã tắt Tự khởi động cho ${t.hostname ?? t.id}`,
+      );
+    } catch (e) {
+      toast('error', e instanceof Error ? e.message : String(e));
+    } finally {
+      setTogglingAutoId(null);
+    }
+  };
+
   const saveTunnelHostname = async (tunnelId: string) => {
     const cleaned = editingHostname
       .trim()
@@ -566,6 +590,27 @@ export function TunnelsScreen() {
                       <span className="inline-flex items-center rounded-[2px] border border-accent-border bg-accent-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-[0.05em] text-accent">
                         CNAME UPSERTED
                       </span>
+                    ) : null}
+                    {t.kind === 'named' && t.providerCleanup !== 'acknowledged' ? (
+                      <button
+                        type="button"
+                        disabled={togglingAutoId === t.id}
+                        onClick={() => void toggleAutoReconnect(t)}
+                        title={
+                          t.autoReconnect !== false
+                            ? 'Đang bật Tự khởi động khi mở máy — bấm để tắt'
+                            : 'Đang tắt Tự khởi động khi mở máy — bấm để bật'
+                        }
+                        className={cx(
+                          'inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] tracking-[0.04em] transition-colors cursor-pointer',
+                          t.autoReconnect !== false
+                            ? 'border-accent-border bg-accent-surface text-accent font-semibold'
+                            : 'border-border bg-panel text-muted hover:text-fg hover:border-border-strong',
+                        )}
+                      >
+                        <Zap size={10} aria-hidden="true" />
+                        <span>{t.autoReconnect !== false ? 'AUTO-START ON' : 'AUTO-START OFF'}</span>
+                      </button>
                     ) : null}
                   </div>
                 </div>,

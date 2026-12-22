@@ -124,7 +124,7 @@ export async function buildAdapterToolsFor(
  * `call_tool` classifies the selected sub-op before OAuth/policy and then
  * forwards to the child after one governance pipeline.
  */
-function buildFacadeTools(container: Container, name: AdapterName): ToolDefinition[] {
+export function buildFacadeTools(container: Container, name: AdapterName): ToolDefinition[] {
   const listName = `${name}${NS_SEP}${LIST_TOOLS_SUFFIX}`;
   const callName = `${name}${NS_SEP}${CALL_TOOL_SUFFIX}`;
 

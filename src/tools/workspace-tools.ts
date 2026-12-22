@@ -4,11 +4,36 @@ import {
   PACKAGE_LOCAL_PLAYWRIGHT_COMMAND,
   resolvePlaywrightMcpRuntime,
 } from '../adapters/child-mcp/resolve.js';
+import { bm25Rank } from '../adapters/child-mcp/rank.js';
 import { defineTool } from './registry.js';
 import type { AdapterDef, ToolDefinition } from '../core/types.js';
 import { detectCommands } from '../workspace/project-detector.js';
 import { onboardProject } from '../workspace/onboarding.js';
+import { GATEWAY_CALL_TOOL, GATEWAY_MANIFEST_TOOL } from './adaptive-surface.js';
 import { TASK_PRESETS } from './task-presets.js';
+
+const BILINGUAL_QUERY_SYNONYMS: ReadonlyArray< readonly [RegExp, string] > = [
+  [/\b(âm thanh|tiếng động|hiệu ứng âm thanh|tiếng nổ|tiếng súng|nhạc|sfx|audio|sound|wav)\b/iu, 'sfx synthesize audio sound wav game_audio'],
+  [/\b(ảnh ghép|đóng gói ảnh|hoạt ảnh 2d|sprite|atlas|spritesheet|pixel\s*art)\b/iu, 'sprite atlas pack png spritesheet creative'],
+  [/\b(vật liệu|bản đồ bề mặt|ánh sáng 2d|pbr|normal\s*map|roughness|ambient\s*occlusion|height\s*map)\b/iu, 'pbr map normal roughness cavity height material'],
+  [/\b(màn chơi|bản đồ gạch|hầm ngục|level|tilemap|dungeon|ldtk|tiled)\b/iu, 'ldtk level edit tilemap dungeon game_tilemap'],
+  [/\b(mô hình 3d|tối ưu mesh|đa giác|glb|gltf|blender|3d|mesh|vram|polycount)\b/iu, 'asset gltf optimize blender scene render export 3d mesh'],
+  [/\b(tài nguyên miễn phí|kho asset|tải model|cc0|poly\s*haven|ambientcg|kenney|hdri|texture)\b/iu, 'cc0 asset fetch polyhaven ambientcg kenney download'],
+  [/\b(cân bằng game|sát thương|kinh tế game|mô phỏng|monte\s*carlo|ttk|dps|balance|economy|combat)\b/iu, 'game balance sim combat ttk economy monte carlo'],
+  [/\b(hội thoại|cốt truyện|nhánh truyện|kiểm tra thoại|dialogue|narrative|ink|yarn|localization)\b/iu, 'narrative audit dialogue ink yarn dead end localization'],
+  [/\b(tên miền|cổng công khai|mở port|cloudflare|tunnel|public\s*url)\b/iu, 'tunnel start status list cloudflare'],
+  [/\b(godot|scene|gdscript|node2d|node3d)\b/iu, 'game godot scene node script project'],
+];
+
+function expandBilingualToolQuery(rawQuery: string): string {
+  let expanded = rawQuery.trim();
+  for (const [pattern, terms] of BILINGUAL_QUERY_SYNONYMS) {
+    if (pattern.test(rawQuery)) {
+      expanded += ` ${terms}`;
+    }
+  }
+  return expanded;
+}
 
 /** File presence only: this does not launch a browser or prove that it can start. */
 function bundledChromiumFile(def: AdapterDef | null): 'present' | 'missing' | 'unknown' {
@@ -184,7 +209,7 @@ export function workspaceTools(): ToolDefinition[] {
     defineTool({
       name: 'workspace_route',
       description:
-        'Switch the visible tool set to a task preset (explore, run_ui, implement, fix_tests, adaptive) ' +
+        'Switch the visible tool set to a task preset (explore, run_ui, implement, fix_tests, adaptive, game-3d, game-2d-pixel, unity-pro, audio-vfx) ' +
         'or pass reset=true / preset="all" to expose every tool again.',
       group: 'workspace',
       mutates: false,
@@ -193,7 +218,8 @@ export function workspaceTools(): ToolDefinition[] {
         properties: {
           preset: {
             type: 'string',
-            description: 'Preset name: explore | run_ui | implement | fix_tests | adaptive | all',
+            description:
+              'Preset name: explore | run_ui | implement | fix_tests | adaptive | game-3d | game-2d-pixel | unity-pro | audio-vfx | all',
             enum: [...Object.keys(TASK_PRESETS), 'all'],
           },
           reset: { type: 'boolean', description: 'Expose every tool again (same as preset=all).' },
@@ -228,11 +254,128 @@ export function workspaceTools(): ToolDefinition[] {
           return { ok: false, error: `Unknown preset "${preset}". Available: ${presets.join(', ')}, all.` };
         }
 
-        registry.setActive(TASK_PRESETS[preset]);
+        registry.setActive(TASK_PRESETS[preset] ?? null);
         ctx.container.audit.record({ type: 'workspace_route', summary: preset });
         return {
           ok: true,
           data: { preset, active: registry.listAgentActive().map((t: ToolDefinition) => t.name) },
+        };
+      },
+    }),
+
+    defineTool({
+      name: 'mcp_tool_search',
+      description:
+        'Bilingual (Vietnamese & English) BM25 semantic search across all registered FolderForge tools ' +
+        '(including 2D/3D creative, game, audio/SFX, Godot, Blender, and child MCP facade tools). ' +
+        'Returns top matching tools with availability (`direct` or `gateway` via `call_runtime_tool`) ' +
+        'and compact argument summaries so AI clients stay well within Gemini/Web MCP tool limits.',
+      group: 'workspace',
+      mutates: false,
+      risk: 'LOW',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description:
+              'Natural-language or keyword query in English or Vietnamese (e.g. "đóng gói sprite atlas", "tạo âm thanh nổ", "optimize glb mesh").',
+          },
+          group: {
+            type: 'string',
+            description: 'Optional tool group filter (e.g. "creative", "game", "file", "tunnel").',
+          },
+          limit: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 50,
+            description: 'Maximum number of ranked matches to return (default 12).',
+          },
+        },
+        required: ['query'],
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        const registry = ctx.container.registry;
+        if (!registry) {
+          return { ok: false, error: 'Tool registry is not available.' };
+        }
+        const rawQuery = typeof args.query === 'string' ? args.query.trim() : '';
+        if (!rawQuery) {
+          return { ok: false, error: 'mcp_tool_search: "query" must be a non-empty string.' };
+        }
+        const groupFilter = typeof args.group === 'string' && args.group.trim() ? args.group.trim() : undefined;
+        const limitRaw = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.floor(args.limit) : 12;
+        const limit = Math.max(1, Math.min(50, limitRaw));
+
+        const allAgentTools: ToolDefinition[] = registry
+          .listAll()
+          .filter(
+            (t: ToolDefinition) =>
+              t.audience === 'agent' &&
+              t.name !== GATEWAY_CALL_TOOL &&
+              t.name !== GATEWAY_MANIFEST_TOOL &&
+              (!groupFilter || t.group === groupFilter),
+          );
+
+        const activeNames = new Set<string>(registry.listAgentActive().map((t: ToolDefinition) => t.name));
+        const hasGateway = activeNames.has(GATEWAY_CALL_TOOL);
+
+        const expandedQuery = expandBilingualToolQuery(rawQuery);
+        const docs = allAgentTools.map((tool) => {
+          const props =
+            tool.inputSchema &&
+            typeof tool.inputSchema === 'object' &&
+            tool.inputSchema['properties'] &&
+            typeof tool.inputSchema['properties'] === 'object'
+              ? Object.keys(tool.inputSchema['properties'] as Record<string, unknown>).join(' ')
+              : '';
+          return {
+            id: tool.name,
+            name: `${tool.name} ${tool.group}`,
+            description: `${tool.description} ${props}`,
+          };
+        });
+
+        const ranked = bm25Rank(docs, expandedQuery);
+        const byName = new Map<string, ToolDefinition>(allAgentTools.map((t) => [t.name, t]));
+        const matches = ranked.slice(0, limit).map((hit) => {
+          const tool = byName.get(hit.id)!;
+          const availability = activeNames.has(tool.name)
+            ? ('direct' as const)
+            : hasGateway
+              ? ('gateway' as const)
+              : ('unavailable' as const);
+          const schemaObj = (tool.inputSchema ?? {}) as Record<string, unknown>;
+          const requiredArgs = Array.isArray(schemaObj['required'])
+            ? (schemaObj['required'] as unknown[]).filter((x): x is string => typeof x === 'string')
+            : [];
+          const argKeys =
+            schemaObj['properties'] && typeof schemaObj['properties'] === 'object'
+              ? Object.keys(schemaObj['properties'] as Record<string, unknown>)
+              : [];
+          return {
+            name: tool.name,
+            group: tool.group,
+            score: Number(hit.score.toFixed(3)),
+            mutates: tool.mutates,
+            risk: tool.risk,
+            availability,
+            ...(availability === 'gateway' ? { callVia: GATEWAY_CALL_TOOL } : {}),
+            requiredArgs,
+            optionalArgs: argKeys.filter((k) => !requiredArgs.includes(k)),
+            description: tool.description,
+          };
+        });
+
+        return {
+          ok: true,
+          data: {
+            query: rawQuery,
+            totalCatalogSize: allAgentTools.length,
+            returned: matches.length,
+            matches,
+          },
         };
       },
     }),

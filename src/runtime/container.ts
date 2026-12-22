@@ -20,6 +20,7 @@ import { DbManager } from '../managers/db-manager.js';
 import { LspManager } from '../managers/lsp-manager.js';
 import { PatchTransactionManager } from '../managers/patch-transaction-manager.js';
 import { PluginManager } from '../plugins/plugin-manager.js';
+import { buildMountedAdapterDefinitions } from '../plugins/creative-mcp-catalog.js';
 import { readFolderForgeVersion } from '../core/version.js';
 import { registerAdapterRiskMap } from '../adapters/child-mcp/risk-map.js';
 import { logger } from '../core/logger.js';
@@ -146,6 +147,7 @@ export class Container {
     // Quick tunnels spawn through ProcessManager as well, so the same process
     // containment and crash detection apply to public exposure paths.
     this.tunnels = new TunnelManager({
+      projectRoot: config.workspace.defaultProject,
       spawn: (command, cwd) => this.processes.start(command, cwd, config.terminal.shell),
       stopSession: (sessionId) => this.processes.stop(sessionId),
       readSession: (sessionId) => this.processes.peek(sessionId, 64_000).output,
@@ -187,6 +189,16 @@ export class Container {
       } catch (error) {
         logger.warn({ plugin: plugin.id, error: String(error) }, 'Skipping invalid installed plugin');
       }
+    }
+    try {
+      const mountedHubDefs = buildMountedAdapterDefinitions(config.workspace.defaultProject);
+      for (const [hubId, hubDef] of Object.entries(mountedHubDefs)) {
+        if (!pluginAdapters.some((entry) => entry.name === hubId)) {
+          pluginAdapters.push({ name: hubId, def: hubDef });
+        }
+      }
+    } catch (error) {
+      logger.warn({ error: String(error) }, 'Skipping unreadable mcp-hub.json state');
     }
     this.adapters = new ChildMcpRegistry(config.adapters, pluginAdapters);
     this.browserEmulation = new BrowserEmulationManager(this.adapters);

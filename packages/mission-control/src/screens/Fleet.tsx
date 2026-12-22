@@ -50,7 +50,19 @@ import type {
   TunnelRecord,
 } from '../types';
 
-const PRESETS = ['vibe', 'vibe-lite', 'readonly', 'full', 'unrestricted', 'godot', 'adaptive'];
+const PRESETS = [
+  'unrestricted',
+  'full',
+  'game-3d',
+  'game-2d-pixel',
+  'unity-pro',
+  'audio-vfx',
+  'godot',
+  'vibe',
+  'vibe-lite',
+  'adaptive',
+  'readonly',
+];
 const POLICIES = ['readonly', 'safe', 'dev', 'danger'];
 const EXECUTION_PROFILES = ['sandbox-required', 'trusted-host'] as const;
 const AUTH_MODES: FleetAuthMode[] = ['token', 'api-key', 'oauth', 'none'];
@@ -223,7 +235,7 @@ export function FleetScreen() {
       } else if (result.data.apiKey) {
         setCredential({ id: result.data.id, kind: 'api-key', value: result.data.apiKey, reason: 'created' });
       }
-      setPath('');
+      setPath(defaultRootPath);
       setApiKey('');
       updatePortMode('automatic');
       fleet.reload();
@@ -355,7 +367,7 @@ export function FleetScreen() {
       setOptionalConnectionKey({
         id: created.data.id, kind: 'token', value: created.data.token, reason: 'created',
       });
-      setPath('');
+      setPath(defaultRootPath);
       updatePortMode('automatic');
       fleet.reload();
       if (created.data.activation.status === 'failed') {
@@ -525,15 +537,37 @@ export function FleetScreen() {
 
   // Start on the server's already-allowed folder. New users should not need
   // to know a Unix path or open Browse just to create their first AI Fleet.
-  // This never expands allowed roots or grants host-execution permission.
+  const [defaultRootPath, setDefaultRootPath] = useState('');
+  const [osRootOptions, setOsRootOptions] = useState<string[]>([]);
+  const [homeDirOption, setHomeDirOption] = useState('');
+
+  // Default Fleet opens the host OS root directory (C:\ on Windows, / on Linux & macOS)
+  // whenever governed by the control plane, falling back to the primary allowed root.
   useEffect(() => {
     let mounted = true;
-    void api<{ path?: string }>('/fs/browse', {
+    void api<{
+      path?: string;
+      osRoot?: string;
+      osRoots?: string[];
+      defaultFleetPath?: string;
+      home?: string;
+    }>('/fs/browse', {
       method: 'POST', sensitive: true, body: {},
     }).then(result => {
-      if (mounted && typeof result.path === 'string' && result.path.trim()) {
-        setPath(current => current.trim() ? current : result.path!);
-      } else if (mounted) {
+      if (!mounted) return;
+      const preferred = (result.defaultFleetPath ?? result.osRoot ?? result.path ?? '').trim();
+      if (Array.isArray(result.osRoots)) {
+        setOsRootOptions(result.osRoots.filter((r): r is string => typeof r === 'string' && r.trim().length > 0));
+      } else if (typeof result.osRoot === 'string' && result.osRoot.trim()) {
+        setOsRootOptions([result.osRoot.trim()]);
+      }
+      if (typeof result.home === 'string' && result.home.trim()) {
+        setHomeDirOption(result.home.trim());
+      }
+      if (preferred) {
+        setDefaultRootPath(preferred);
+        setPath(current => current.trim() ? current : preferred);
+      } else {
         // No governable default: show the picker rather than a dead-end button.
         setEditingProjectFolder(true);
       }
@@ -626,7 +660,7 @@ export function FleetScreen() {
         subtitle="Provision and operate one governed MCP server per folder, with independent authentication and exposure choices."
       />
 
-      <Card title="Create an AI Fleet" hint="Choose a project folder. Host access is scoped to that Fleet.">
+      <Card title="Create an AI Fleet" hint="Default workspace targets the OS root (C:\ on Windows, / on Linux & macOS). Host access is scoped per Fleet.">
         <div className="rounded-[6px] border border-border-soft bg-panel-2 p-4">
           <div className="mb-3">
             <h2 className="m-0 text-sm font-semibold">Vibe coding — quick start</h2>
@@ -640,8 +674,31 @@ export function FleetScreen() {
             <div className="grid min-w-0 gap-2">
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-[6px] border border-border-soft bg-raised px-3 py-2">
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-muted">AI workspace</p>
-                  <p className="mt-1 break-all font-mono text-xs" data-visual-dynamic-path>{path.trim() || 'No project folder selected'}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="m-0 text-xs font-medium text-muted">AI workspace (Default: OS Root)</p>
+                    {osRootOptions.map((rootOpt) => (
+                      <Button
+                        key={rootOpt}
+                        size="sm"
+                        variant={path.trim() === rootOpt ? 'primary' : 'subtle'}
+                        onClick={() => setPath(rootOpt)}
+                        title={`Select OS Root ${rootOpt}`}
+                      >
+                        {rootOpt === '/' ? 'OS Root (/)' : `OS Root (${rootOpt})`}
+                      </Button>
+                    ))}
+                    {homeDirOption && homeDirOption !== path.trim() ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setPath(homeDirOption)}
+                        title={`Select Home (${homeDirOption})`}
+                      >
+                        Home (~)
+                      </Button>
+                    ) : null}
+                  </div>
+                  <p className="mt-1 break-all font-mono text-xs" data-visual-dynamic-path>{path.trim() || defaultRootPath || 'No project folder selected'}</p>
                 </div>
                 <Button variant="subtle" onClick={() => setEditingProjectFolder(!editingProjectFolder)}>
                   {editingProjectFolder ? 'Use selected folder' : 'Change folder'}
@@ -653,7 +710,7 @@ export function FleetScreen() {
                     <Input
                       value={path}
                       onChange={(event) => setPath(event.target.value)}
-                      placeholder="/home/devops/my-project"
+                      placeholder={defaultRootPath || '/'}
                       aria-label="Folder path to provision"
                     />
                     <Button variant="subtle" title="Browse folders on this machine"

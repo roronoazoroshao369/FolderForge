@@ -22,14 +22,24 @@ export function FolderPicker(props: FolderPickerProps) {
 }
 
 function rootLabel(rootPath: string): string {
-  const cleaned = rootPath.replace(/[\\/]+$/, '');
+  const trimmed = rootPath.trim();
+  if (trimmed === '/') return 'OS Root (/)';
+  if (/^[A-Za-z]:[\\/]*$/.test(trimmed)) {
+    return `Drive ${trimmed[0]!.toUpperCase()}:\\`;
+  }
+  const cleaned = trimmed.replace(/[\\/]+$/, '');
   const parts = cleaned.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? rootPath;
 }
 
 function isInsideRoot(root: string, candidate: string): boolean {
-  const normRoot = root.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  const normCand = candidate.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const normRootRaw = root.replace(/\\/g, '/').trim();
+  const normCandRaw = candidate.replace(/\\/g, '/').trim();
+  if (normRootRaw === '/') {
+    return normCandRaw.startsWith('/');
+  }
+  const normRoot = normRootRaw.replace(/\/+$/, '').toLowerCase();
+  const normCand = normCandRaw.replace(/\/+$/, '').toLowerCase();
   return normCand === normRoot || normCand.startsWith(normRoot + '/');
 }
 
@@ -74,6 +84,9 @@ function OpenFolderPicker(props: FolderPickerProps) {
   };
 
   const allowedRoots = browse?.allowedRoots ?? (browse?.root ? [browse.root] : []);
+  const osRootTarget = browse?.osRoot && allowedRoots.some(r => isInsideRoot(r, browse.osRoot!))
+    ? browse.osRoot
+    : undefined;
   const homeTarget = browse
     ? (allowedRoots.some(r => isInsideRoot(r, browse.home)) ? browse.home : (allowedRoots[0] ?? browse.root))
     : undefined;
@@ -85,6 +98,11 @@ function OpenFolderPicker(props: FolderPickerProps) {
           <code className="flex-1 min-w-0 truncate font-mono text-xs text-blue" title={browse?.path}>
             {browse?.path ?? '…'}
           </code>
+          {osRootTarget ? (
+            <Button size="sm" variant="subtle" title={`OS Root (${osRootTarget})`} onClick={() => void load(osRootTarget)} disabled={busy || !browse}>
+              {osRootTarget === '/' ? 'OS /' : osRootTarget}
+            </Button>
+          ) : null}
           <Button size="sm" variant="ghost" title="Primary root / Home" onClick={() => void load(homeTarget)} disabled={busy || !browse}>
             <Home size={14} aria-hidden />
           </Button>

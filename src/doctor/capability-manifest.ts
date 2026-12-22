@@ -27,10 +27,20 @@ export interface HostCapabilityEntry {
     | 'playwright'
     | 'chromium'
     | 'godot'
+    | 'unity'
+    | 'unreal'
     | 'blender'
+    | 'blockbench'
+    | 'aseprite'
+    | 'krita'
+    | 'tiled'
+    | 'openscad'
     | 'gimp'
     | 'inkscape'
     | 'ffmpeg'
+    | 'fluidsynth'
+    | 'rhubarb'
+    | 'comfyui'
     | 'libreoffice'
     | 'docker'
     | 'podman'
@@ -948,4 +958,255 @@ export function detectHostCapabilities(
     },
     capabilities,
   };
+}
+
+/**
+ * Detect extended Creative, Asset, Graphics, Audio & Multi-Engine Game tools
+ * across Windows 11 (`win32`), macOS (`darwin`), and Linux (`linux`) without
+ * altering the 13-entry core `detectHostCapabilities` contract.
+ */
+export function detectCreativeHostCapabilities(
+  partialDeps: Partial<CapabilityProbeDeps> = {},
+): HostCapabilityEntry[] {
+  const env = partialDeps.env ?? process.env;
+  const platform = partialDeps.platform ?? process.platform;
+  const arch = partialDeps.arch ?? process.arch;
+  const nodeVersion = partialDeps.nodeVersion ?? process.versions.node;
+  const now = partialDeps.now ?? Date.now();
+
+  const deps: CapabilityProbeDeps = {
+    env,
+    platform,
+    arch,
+    nodeVersion,
+    now,
+    homedir: partialDeps.homedir ?? osHomedir,
+    existsSync: partialDeps.existsSync ?? fsExistsSync,
+    readdirSync: partialDeps.readdirSync ?? ((p) => fsReaddirSync(p)),
+    which: partialDeps.which ?? ((bin) => defaultWhich(bin, env, platform)),
+    exec:
+      partialDeps.exec ??
+      ((cmd, args, timeoutMs) => defaultExec(cmd, args, env, platform, timeoutMs)),
+    resolvePackageVersion:
+      partialDeps.resolvePackageVersion ?? defaultResolvePackageVersion,
+  };
+
+  const winDirs = windowsProgramDirs(deps);
+  const home = deps.homedir();
+  const localAppData =
+    deps.platform === 'win32'
+      ? env['LOCALAPPDATA']?.trim() || pathWin32.join(home, 'AppData', 'Local')
+      : '';
+  const appData =
+    deps.platform === 'win32'
+      ? env['APPDATA']?.trim() || pathWin32.join(home, 'AppData', 'Roaming')
+      : '';
+
+  const detectUnity = (): HostCapabilityEntry => {
+    const hubJsonCandidates =
+      deps.platform === 'win32'
+        ? [pathWin32.join(appData, 'UnityHub', 'editors.json')]
+        : deps.platform === 'darwin'
+          ? [join(home, 'Library', 'Application Support', 'UnityHub', 'editors.json')]
+          : [join(home, '.config', 'UnityHub', 'editors.json')];
+    for (const hubJson of hubJsonCandidates) {
+      if (safeExists(deps, hubJson)) {
+        return {
+          id: 'unity',
+          label: 'Unity Engine',
+          category: 'creative',
+          status: 'available',
+          available: true,
+          path: hubJson,
+          detail: 'Unity Hub editors configured',
+        };
+      }
+    }
+    return probeSimpleBinary(deps, {
+      id: 'unity',
+      label: 'Unity Engine',
+      category: 'creative',
+      envKeys: ['UNITY_BIN'],
+      binaries: ['Unity', 'unity-editor', 'unityhub'],
+      candidatePaths: [
+        ...(deps.platform === 'darwin'
+          ? ['/Applications/Unity Hub.app/Contents/MacOS/Unity Hub']
+          : []),
+        ...winDirs.map((d) => pathWin32.join(d, 'Unity Hub', 'Unity Hub.exe')),
+      ],
+      versionArgs: ['--version'],
+    });
+  };
+
+  const detectUnreal = (): HostCapabilityEntry => {
+    const epicDatCandidates =
+      deps.platform === 'win32'
+        ? [
+            pathWin32.join(
+              env['ProgramData']?.trim() || 'C:\\ProgramData',
+              'Epic',
+              'UnrealEngineLauncher',
+              'LauncherInstalled.dat',
+            ),
+          ]
+        : deps.platform === 'darwin'
+          ? ['/Users/Shared/Epic Games/Launcher/Portal/Data/LauncherInstalled.dat']
+          : [];
+    for (const dat of epicDatCandidates) {
+      if (safeExists(deps, dat)) {
+        return {
+          id: 'unreal',
+          label: 'Unreal Engine 5',
+          category: 'creative',
+          status: 'available',
+          available: true,
+          path: dat,
+          detail: 'Epic Launcher UE installation detected',
+        };
+      }
+    }
+    return probeSimpleBinary(deps, {
+      id: 'unreal',
+      label: 'Unreal Engine 5',
+      category: 'creative',
+      envKeys: ['UNREAL_EDITOR_BIN'],
+      binaries: ['UnrealEditor', 'UnrealEditor-Cmd'],
+      candidatePaths: [],
+      versionArgs: ['-version'],
+    });
+  };
+
+  const detectComfyUi = (): HostCapabilityEntry => {
+    const configuredUrl = env['COMFYUI_URL']?.trim();
+    if (configuredUrl) {
+      return {
+        id: 'comfyui',
+        label: 'ComfyUI Local',
+        category: 'creative',
+        status: 'available',
+        available: true,
+        detail: configuredUrl,
+      };
+    }
+    return probeSimpleBinary(deps, {
+      id: 'comfyui',
+      label: 'ComfyUI Local',
+      category: 'creative',
+      binaries: ['comfy', 'comfyui'],
+      candidatePaths: [
+        ...(deps.platform === 'darwin'
+          ? ['/Applications/ComfyUI.app/Contents/MacOS/ComfyUI']
+          : []),
+        ...(localAppData
+          ? [pathWin32.join(localAppData, 'Programs', 'ComfyUI', 'ComfyUI.exe')]
+          : []),
+      ],
+      versionArgs: ['--version'],
+    });
+  };
+
+  return [
+    detectUnity(),
+    detectUnreal(),
+    probeSimpleBinary(deps, {
+      id: 'blockbench',
+      label: 'Blockbench',
+      category: 'creative',
+      binaries: ['blockbench'],
+      candidatePaths: [
+        ...macHomebrewPrefixes(deps, ['blockbench']),
+        ...(deps.platform === 'darwin'
+          ? ['/Applications/Blockbench.app/Contents/MacOS/Blockbench']
+          : []),
+        ...(localAppData
+          ? [pathWin32.join(localAppData, 'Programs', 'Blockbench', 'Blockbench.exe')]
+          : []),
+      ],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'aseprite',
+      label: 'Aseprite / LibreSprite',
+      category: 'creative',
+      envKeys: ['ASEPRITE_BIN'],
+      binaries: ['aseprite', 'libresprite'],
+      candidatePaths: [
+        ...macHomebrewPrefixes(deps, ['aseprite', 'libresprite']),
+        ...(deps.platform === 'darwin'
+          ? [
+              '/Applications/Aseprite.app/Contents/MacOS/aseprite',
+              '/Applications/LibreSprite.app/Contents/MacOS/libresprite',
+            ]
+          : []),
+        ...winDirs.flatMap((d) => [
+          pathWin32.join(d, 'Aseprite', 'Aseprite.exe'),
+          pathWin32.join(d, 'LibreSprite', 'libresprite.exe'),
+          pathWin32.join(d, 'Steam', 'steamapps', 'common', 'Aseprite', 'Aseprite.exe'),
+        ]),
+      ],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'krita',
+      label: 'Krita',
+      category: 'creative',
+      binaries: ['krita'],
+      candidatePaths: [
+        ...macHomebrewPrefixes(deps, ['krita']),
+        ...(deps.platform === 'darwin'
+          ? ['/Applications/krita.app/Contents/MacOS/krita']
+          : []),
+        ...winDirs.flatMap((d) => [
+          pathWin32.join(d, 'Krita (x64)', 'bin', 'krita.exe'),
+          pathWin32.join(d, 'Krita', 'bin', 'krita.exe'),
+        ]),
+      ],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'tiled',
+      label: 'Tiled Map Editor',
+      category: 'creative',
+      binaries: ['tiled'],
+      candidatePaths: [
+        ...macHomebrewPrefixes(deps, ['tiled']),
+        ...(deps.platform === 'darwin'
+          ? ['/Applications/Tiled.app/Contents/MacOS/Tiled']
+          : []),
+        ...winDirs.map((d) => pathWin32.join(d, 'Tiled', 'tiled.exe')),
+      ],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'openscad',
+      label: 'OpenSCAD',
+      category: 'creative',
+      binaries: ['openscad'],
+      candidatePaths: [
+        ...macHomebrewPrefixes(deps, ['openscad']),
+        ...(deps.platform === 'darwin'
+          ? ['/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD']
+          : []),
+        ...winDirs.map((d) => pathWin32.join(d, 'OpenSCAD', 'openscad.exe')),
+      ],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'fluidsynth',
+      label: 'FluidSynth',
+      category: 'media',
+      binaries: ['fluidsynth'],
+      candidatePaths: [...macHomebrewPrefixes(deps, ['fluidsynth'])],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'rhubarb',
+      label: 'Rhubarb Lip-Sync',
+      category: 'media',
+      binaries: ['rhubarb'],
+      candidatePaths: [...macHomebrewPrefixes(deps, ['rhubarb'])],
+      versionArgs: ['--version'],
+    }),
+    detectComfyUi(),
+  ];
 }

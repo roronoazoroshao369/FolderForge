@@ -39,7 +39,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { defaultFleetNameForPath } from '../core/os-root.js';
 import { canonicalCandidatePath, canonicalExistingPath, samePath } from '../core/path-identity.js';
 import { FleetProfileTransaction } from './fleet-profile-transaction.js';
 import { FleetRuntimeProof, linuxFleetRuntimeEpoch, type FleetRuntimeEpoch } from './fleet-runtime-proof.js';
@@ -215,7 +216,19 @@ export interface FleetManagerOptions {
   resolveTrustedHostConsent?: () => TrustedHostConsentService | null;
 }
 
-export const FLEET_TOOLS_PRESETS = ['vibe', 'vibe-lite', 'readonly', 'full', 'unrestricted', 'godot', 'adaptive'] as const;
+export const FLEET_TOOLS_PRESETS = [
+  'vibe',
+  'vibe-lite',
+  'readonly',
+  'full',
+  'unrestricted',
+  'godot',
+  'adaptive',
+  'game-3d',
+  'game-2d-pixel',
+  'unity-pro',
+  'audio-vfx',
+] as const;
 export const FLEET_POLICY_MODES = ['readonly', 'safe', 'dev', 'danger'] as const;
 export const FLEET_AUTH_MODES = ['none', 'token', 'api-key', 'oauth'] as const;
 
@@ -1062,7 +1075,7 @@ export class FleetManager {
     const timestamp = new Date(this.now()).toISOString();
     const instance: FleetInstance = {
       id,
-      name: input.name?.trim() || basename(projectPath),
+      name: input.name?.trim() || defaultFleetNameForPath(projectPath),
       projectPath,
       port,
       toolsPreset,

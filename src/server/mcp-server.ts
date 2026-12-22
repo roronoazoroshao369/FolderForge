@@ -688,6 +688,12 @@ function appendRichContent(
       target.push({ type: 'text', text: block.text });
     } else if (block.kind === 'image') {
       target.push({ type: 'image', data: block.data, mimeType: block.mimeType });
+    } else if (block.kind === 'audio') {
+      target.push({
+        type: 'audio',
+        data: block.data,
+        mimeType: block.mimeType,
+      } as CallToolResult['content'][number]);
     } else if (block.kind === 'resource') {
       target.push({
         type: 'resource',

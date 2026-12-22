@@ -52,6 +52,7 @@ export const FROZEN_TOOLS: readonly FrozenTool[] = [
   { name: 'workspace_list', mutates: false, risk: 'LOW' },
   { name: 'workspace_health', mutates: false, risk: 'LOW' },
   { name: 'workspace_route', mutates: false, risk: 'LOW' },
+  { name: 'mcp_tool_search', mutates: false, risk: 'LOW' },
   { name: 'workspace_activate', mutates: true, risk: 'MEDIUM' },
   { name: 'workspace_switch', mutates: true, risk: 'MEDIUM' },
   { name: 'workspace_deactivate', mutates: true, risk: 'MEDIUM' },
@@ -271,6 +272,7 @@ export const FROZEN_TOOLS: readonly FrozenTool[] = [
   { name: 'tunnel_stop', mutates: true, risk: 'MEDIUM' },
   { name: 'tunnel_list', mutates: false, risk: 'LOW' },
   { name: 'tunnel_status', mutates: false, risk: 'LOW' },
+  { name: 'tunnel_providers', mutates: false, risk: 'LOW' },
 
   // --- policy / audit / approvals ---
   { name: 'policy_get', mutates: false, risk: 'LOW' },
@@ -492,6 +494,16 @@ export const FROZEN_TOOLS: readonly FrozenTool[] = [
   { name: 'media_probe', mutates: false, risk: 'LOW' },
   { name: 'media_ffmpeg_process', mutates: true, risk: 'MEDIUM' },
   { name: 'office_document_convert', mutates: true, risk: 'MEDIUM' },
+
+  // --- Wave 5: Built-in Creative, 2D/3D Asset, SFX Audio & Game Design tools ---
+  { name: 'sprite_atlas_pack', mutates: true, risk: 'MEDIUM' },
+  { name: 'pbr_map_from_image', mutates: true, risk: 'MEDIUM' },
+  { name: 'ldtk_level_edit', mutates: true, risk: 'MEDIUM' },
+  { name: 'sfx_synthesize', mutates: true, risk: 'MEDIUM' },
+  { name: 'asset_gltf_optimize', mutates: true, risk: 'MEDIUM' },
+  { name: 'cc0_asset_fetch', mutates: true, risk: 'MEDIUM' },
+  { name: 'game_balance_sim', mutates: false, risk: 'LOW' },
+  { name: 'narrative_audit', mutates: true, risk: 'LOW' },
 
 ] as const;
 

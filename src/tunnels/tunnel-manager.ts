@@ -36,6 +36,11 @@ import {
   type TunnelReachabilityResult,
   type VerifyTunnelReachabilityOptions,
 } from './tunnel-reachability.js';
+import {
+  loadPersistedTunnels,
+  savePersistedTunnels,
+  type PersistedTunnelEntry,
+} from './tunnel-store.js';
 
 export type TunnelState = 'starting' | 'running' | 'stopping' | 'stopped' | 'failed';
 
@@ -47,6 +52,7 @@ export interface TunnelRecord {
   provider?: TunnelProviderId;
   authSource?: 'api-token' | 'connector-token';
   dnsUpserted?: boolean;
+  autoReconnect?: boolean;
   reachabilityWarning?: string;
   targetPort: number;
   targetUrl: string;
@@ -93,6 +99,8 @@ export interface CloudflareHook {
 }
 
 export interface TunnelManagerOptions {
+  /** Optional workspace root to persist Named/Connector tunnels across restarts (.folderforge/tunnels.json). */
+  projectRoot?: string;
   spawn?: TunnelSpawner;
   /** When wired, enables named tunnels backed by a linked Cloudflare account. */
   cloudflare?: CloudflareHook;
@@ -189,6 +197,7 @@ function defaultListProcessArgs(): Array<{ pid: number; args: string }> {
 }
 
 export class TunnelManager {
+  private readonly projectRoot: string | undefined;
   private readonly spawnFn: TunnelSpawner | undefined;
   private readonly stopFn: TunnelSessionStopper | undefined;
   private readonly readFn: TunnelLogReader | undefined;
@@ -216,6 +225,7 @@ export class TunnelManager {
   private readonly providerCleanupTasks = new Map<string, Promise<void>>();
 
   constructor(options: TunnelManagerOptions = {}) {
+    this.projectRoot = options.projectRoot;
     this.spawnFn = options.spawn;
     this.stopFn = options.stopSession;
     this.readFn = options.readSession;
@@ -235,6 +245,71 @@ export class TunnelManager {
     this.urlTimeoutMs = options.urlTimeoutMs ?? 15_000;
     this.urlPollMs = options.urlPollMs ?? 250;
     this.now = options.now ?? (() => Date.now());
+    this.hydratePersistedTunnels();
+  }
+
+  private hydratePersistedTunnels(): void {
+    if (!this.projectRoot) return;
+    const saved = loadPersistedTunnels(this.projectRoot);
+    if (saved.length === 0) return;
+    const cfAccountId = this.cloudflare?.loadConfig()?.accountId;
+    for (const entry of saved) {
+      if (this.tunnels.some((t) => t.id === entry.id)) continue;
+      const hydrated: TunnelRecord = {
+        id: entry.id,
+        kind: 'named',
+        provider: entry.provider,
+        authSource: entry.authSource,
+        targetPort: entry.targetPort,
+        targetUrl: entry.targetUrl,
+        ...(entry.hostname !== undefined ? { hostname: entry.hostname } : {}),
+        ...(entry.publicUrl !== undefined ? { publicUrl: entry.publicUrl } : {}),
+        ...(entry.zoneId !== undefined ? { zoneId: entry.zoneId } : {}),
+        ...(entry.cfTunnelId !== undefined ? { cfTunnelId: entry.cfTunnelId } : {}),
+        ...(entry.dnsRecordId !== undefined ? { dnsRecordId: entry.dnsRecordId } : {}),
+        ...(entry.dnsUpserted === true ? { dnsUpserted: true } : {}),
+        ...(entry.providerCleanup !== undefined ? { providerCleanup: entry.providerCleanup } : {}),
+        autoReconnect: entry.autoReconnect ?? true,
+        state: 'stopped',
+        createdBy: entry.createdBy,
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt,
+      };
+      this.tunnels.push(hydrated);
+      if (cfAccountId && entry.authSource === 'api-token') {
+        this.providerAccounts.set(entry.id, cfAccountId);
+      }
+    }
+  }
+
+  private persistStore(): void {
+    if (!this.projectRoot) return;
+    try {
+      const entries: PersistedTunnelEntry[] = this.tunnels
+        .filter((t) => t.kind === 'named' && t.providerCleanup !== 'acknowledged')
+        .map((t) => ({
+          id: t.id,
+          kind: 'named' as const,
+          provider: t.provider ?? 'cloudflare',
+          authSource: t.authSource ?? 'api-token',
+          targetPort: t.targetPort,
+          targetUrl: t.targetUrl,
+          ...(t.hostname !== undefined ? { hostname: t.hostname } : {}),
+          ...(t.publicUrl !== undefined ? { publicUrl: t.publicUrl } : {}),
+          ...(t.zoneId !== undefined ? { zoneId: t.zoneId } : {}),
+          ...(t.cfTunnelId !== undefined ? { cfTunnelId: t.cfTunnelId } : {}),
+          ...(t.dnsRecordId !== undefined ? { dnsRecordId: t.dnsRecordId } : {}),
+          ...(t.dnsUpserted === true ? { dnsUpserted: true } : {}),
+          ...(t.providerCleanup !== undefined ? { providerCleanup: t.providerCleanup } : {}),
+          autoReconnect: t.autoReconnect ?? true,
+          createdBy: t.createdBy,
+          createdAt: t.createdAt,
+          updatedAt: t.updatedAt,
+        }));
+      savePersistedTunnels(this.projectRoot, entries);
+    } catch {
+      // Best-effort persistence: read-only sandboxes or transient fs errors must not disrupt runtime
+    }
   }
 
   list(): TunnelRecord[] {
@@ -299,6 +374,7 @@ export class TunnelManager {
     }
     this.tunnels = this.tunnels.filter((item) => item.id !== id);
     this.tunnelTokens.delete(id);
+    this.persistStore();
     return { dismissed: id };
   }
 
@@ -584,6 +660,7 @@ export class TunnelManager {
       kind: 'named',
       provider: 'cloudflare',
       authSource: 'api-token',
+      autoReconnect: true,
       targetPort,
       targetUrl: `http://127.0.0.1:${targetPort}`,
       hostname,
@@ -993,6 +1070,7 @@ export class TunnelManager {
       kind: 'named',
       provider: 'cloudflare',
       authSource: 'connector-token',
+      autoReconnect: true,
       targetPort,
       targetUrl: `http://127.0.0.1:${targetPort}`,
       ...(normalizedHostname !== undefined ? { hostname: normalizedHostname } : {}),
@@ -1063,6 +1141,54 @@ export class TunnelManager {
         this.touch(record);
       }
     }
+  }
+
+  /**
+   * Toggle whether a Named or Connector tunnel automatically resumes on host/control-plane startup.
+   */
+  setAutoReconnect(id: string, autoReconnect: boolean): TunnelRecord {
+    const record = this.mutable(id);
+    if (record.kind !== 'named') {
+      throw new Error(`Tunnel ${id} is a quick tunnel; auto-reconnect applies only to named/connector tunnels.`);
+    }
+    record.autoReconnect = autoReconnect;
+    this.touch(record);
+    return { ...record };
+  }
+
+  /**
+   * Best-effort auto-resume of persisted Named/Connector tunnels marked `autoReconnect: true`.
+   */
+  async autoStartSavedTunnels(options?: {
+    connectorToken?: string;
+    actor?: string;
+  }): Promise<{ attempted: number; started: number; errors: Array<{ id: string; error: string }> }> {
+    const candidates = this.tunnels.filter(
+      (t) =>
+        t.kind === 'named' &&
+        t.autoReconnect !== false &&
+        t.state === 'stopped' &&
+        t.providerCleanup !== 'acknowledged',
+    );
+    let started = 0;
+    const errors: Array<{ id: string; error: string }> = [];
+    for (const candidate of candidates) {
+      try {
+        await this.resume(candidate.id, {
+          ...(options?.actor !== undefined ? { actor: options.actor } : {}),
+          ...(candidate.authSource === 'connector-token' && options?.connectorToken !== undefined
+            ? { connectorToken: options.connectorToken }
+            : {}),
+        });
+        started += 1;
+      } catch (error) {
+        errors.push({
+          id: candidate.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return { attempted: candidates.length, started, errors };
   }
 
   /**
@@ -1229,5 +1355,6 @@ export class TunnelManager {
 
   private touch(record: TunnelRecord): void {
     record.updatedAt = new Date(this.now()).toISOString();
+    this.persistStore();
   }
 }

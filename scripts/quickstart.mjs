@@ -27,7 +27,7 @@ import {
 import { get as httpGet, request as httpRequest } from 'node:http';
 import { createServer as createTcpServer } from 'node:net';
 import { homedir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join, parse as parsePath, relative, resolve, sep } from 'node:path';
+import { delimiter, dirname, join, parse as parsePath, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -200,30 +200,52 @@ function safeRealpath(dir) {
   }
 }
 
-function isInsideOrEqual(parentDir, childDir) {
-  const rel = relative(parentDir, childDir);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+function resolveOsRoot() {
+  if (process.platform === 'win32') {
+    const sysDrive = (process.env.SystemDrive || process.env.SYSTEMDRIVE || '').trim();
+    if (/^[A-Za-z]:[\\/]*$/.test(sysDrive)) {
+      return `${sysDrive[0].toUpperCase()}:\\`;
+    }
+    const parsed = parsePath(process.cwd()).root;
+    if (parsed && /^[A-Za-z]:[\\/]*$/.test(parsed)) {
+      return `${parsed[0].toUpperCase()}:\\`;
+    }
+    return 'C:\\';
+  }
+  return '/';
+}
+
+function discoverOsRoots() {
+  const primary = resolveOsRoot();
+  if (process.platform !== 'win32') {
+    return [primary];
+  }
+  const roots = [primary];
+  const seen = new Set([primary.toUpperCase()]);
+  for (let code = 67; code <= 90; code += 1) {
+    const drive = `${String.fromCharCode(code)}:\\`;
+    if (seen.has(drive)) continue;
+    try {
+      if (existsSync(drive) && statSync(drive).isDirectory()) {
+        seen.add(drive);
+        roots.push(drive);
+      }
+    } catch {
+      /* skip unready drive */
+    }
+  }
+  return roots;
 }
 
 function discoverSafeAllowedDirs(projectRoot) {
   const home = safeRealpath(homedir());
-  const protectedOperatorDirs = [
-    process.env.FOLDERFORGE_OPERATOR_CONSENT_DIR,
-    process.platform === 'win32'
-      ? join(process.env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'FolderForge', 'operator-consent')
-      : process.platform === 'darwin'
-        ? join(home, 'Library', 'Application Support', 'FolderForge', 'operator-consent')
-        : typeof process.getuid === 'function'
-          ? join('/var/tmp', `folderforge-operator-consent-${process.getuid()}`)
-          : undefined,
-  ].filter(Boolean).map((p) => resolve(p));
-
-  const candidates = [];
+  const candidates = [...discoverOsRoots()];
   const envExtra = (process.env.FOLDERFORGE_ALLOWED_DIRS || '')
     .split(delimiter)
     .map((s) => s.trim())
     .filter(Boolean);
   candidates.push(...envExtra);
+  candidates.push(home);
 
   const projectParent = dirname(resolve(projectRoot));
   candidates.push(projectParent);
@@ -246,12 +268,6 @@ function discoverSafeAllowedDirs(projectRoot) {
       if (!existsSync(raw) || !statSync(raw).isDirectory()) continue;
       const canon = safeRealpath(raw);
       if (seen.has(canon)) continue;
-      const fsRoot = parsePath(canon).root;
-      if (canon === fsRoot || isInsideOrEqual(canon, home)) continue;
-      const overlapsConsent = protectedOperatorDirs.some(
-        (op) => isInsideOrEqual(canon, op) || isInsideOrEqual(op, canon),
-      );
-      if (overlapsConsent) continue;
       seen.add(canon);
       accepted.push(canon);
     } catch {
@@ -615,6 +631,38 @@ async function main() {
     ) + '\n',
     'utf8',
   );
+
+  // Auto-provision & start Default Fleet targeting OS Root (C:\ on Windows, / on Linux & macOS)
+  // whenever no Fleet exists yet (unless explicitly disabled via FOLDERFORGE_NO_DEFAULT_FLEET=1).
+  const osRoot = resolveOsRoot();
+  if (!opts.selfTest && process.env.FOLDERFORGE_NO_DEFAULT_FLEET !== '1') {
+    try {
+      const listRes = await fetch(`http://127.0.0.1:${dashboardPort}/fleet`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      if (listRes.ok) {
+        const listJson = await listRes.json();
+        if (Array.isArray(listJson?.instances) && listJson.instances.length === 0) {
+          const origin = `http://127.0.0.1:${dashboardPort}`;
+          const qsRes = await fetch(`${origin}/fleet/quickstart`, {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${token}`,
+              'content-type': 'application/json',
+              origin,
+              host: `127.0.0.1:${dashboardPort}`,
+            },
+            body: JSON.stringify({ projectPath: osRoot }),
+          });
+          if (qsRes.ok) {
+            console.log(`  [Fleet] Da tu dong khoi tao & chay Default Fleet tai OS Root: ${osRoot}`);
+          }
+        }
+      }
+    } catch {
+      /* non-fatal: user can still create Fleet in 1 click on Dashboard */
+    }
+  }
 
   const hasSpa = existsSync(join(ROOT, 'dist', 'dashboard', 'app', 'index.html'));
   const signedDashUrl = `http://127.0.0.1:${dashboardPort}${hasSpa ? '/app/' : '/'}?token=${encodeURIComponent(token)}`;
