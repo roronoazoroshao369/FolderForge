@@ -773,6 +773,15 @@ describe('Cloudflare Non-Tech Auto-Discovery, Safe CNAME Upsert & Zero-Trust Con
           res.end(JSON.stringify({ success: false, errors: [{ message: 'Invalid API Token' }] }));
           return;
         }
+        if (req.url?.startsWith('/zones/z-two/dns_records')) {
+          res.end(
+            JSON.stringify({
+              success: true,
+              result: req.method === 'GET' ? [] : { id: 'dns-gemini-2' },
+            }),
+          );
+          return;
+        }
         if (req.url?.startsWith('/zones')) {
           const zones =
             zonesMode === 'single'
@@ -803,6 +812,23 @@ describe('Cloudflare Non-Tech Auto-Discovery, Safe CNAME Upsert & Zero-Trust Con
         }
         if (req.url?.startsWith('/accounts/acc-auto/tokens/verify')) {
           res.end(JSON.stringify({ success: true, result: { id: 'tok-acc', status: 'active' } }));
+          return;
+        }
+        if (req.url === '/accounts/acc-auto/cfd_tunnel' && req.method === 'POST') {
+          res.end(
+            JSON.stringify({
+              success: true,
+              result: { id: 'cf-tun-gemini-1', token: 'eyJ_cf_tun_gemini_tok' },
+            }),
+          );
+          return;
+        }
+        if (req.url?.endsWith('/configurations') && req.method === 'PUT') {
+          res.end(JSON.stringify({ success: true, result: { version: 1 } }));
+          return;
+        }
+        if (req.url?.endsWith('/token') && req.method === 'GET') {
+          res.end(JSON.stringify({ success: true, result: 'eyJ_cf_tun_gemini_tok' }));
           return;
         }
         res.statusCode = 404;
@@ -836,6 +862,10 @@ describe('Cloudflare Non-Tech Auto-Discovery, Safe CNAME Upsert & Zero-Trust Con
         hasObservedExit: (sid) => exitedSessions.has(sid),
         readSession: () => 'INF Registered tunnel connection connIndex=0',
         onExit: () => () => undefined,
+        cloudflare: {
+          loadConfig: () => loadCloudflareConfig(root),
+          makeClient: (apiToken) => makeCloudflareClient(apiToken),
+        },
         urlPollMs: 5,
         urlTimeoutMs: 2_000,
       });
@@ -940,11 +970,148 @@ describe('Cloudflare Non-Tech Auto-Discovery, Safe CNAME Upsert & Zero-Trust Con
       expect(flushedDns.json['ok']).toBe(true);
       expect(typeof flushedDns.json['method']).toBe('string');
 
-      // 5. Verify audit & status endpoints never expose raw tokens
+      // 5. Named Tunnel Stop -> 1-Click Resume (POST /tunnels/:id/start) -> Port Retarget (:7410 -> :7411)
+      const namedStart = await callApi('/tunnels', {
+        targetPort: 7410,
+        hostname: 'gemini.two.example.org',
+        replaceExisting: true,
+      });
+      expect(namedStart.status).toBe(201);
+      expect(namedStart.json['publicUrl']).toBe('https://gemini.two.example.org');
+      const namedId = (namedStart.json['data'] as { id: string }).id;
+
+      const stoppedNamed = await callApi(`/tunnels/${namedId}/stop`, {});
+      expect(stoppedNamed.status).toBe(200);
+      expect((stoppedNamed.json['data'] as { state: string }).state).toBe('stopped');
+
+      const resumedNamed = await callApi(`/tunnels/${namedId}/start`, {});
+      expect(resumedNamed.status).toBe(200);
+      expect(resumedNamed.json['publicUrl']).toBe('https://gemini.two.example.org');
+      expect((resumedNamed.json['data'] as { state: string; targetPort: number }).state).toBe(
+        'running',
+      );
+      expect((resumedNamed.json['data'] as { targetPort: number }).targetPort).toBe(7410);
+
+      // Stop again and retarget the exact same hostname (`gemini.two.example.org`) to `:7411`
+      // via `POST /tunnels` (`replaceExisting: true`) — must reuse tunnel cleanly without "already exposed"!
+      await callApi(`/tunnels/${namedId}/stop`, {});
+      const retargetedNamed = await callApi('/tunnels', {
+        targetPort: 7411,
+        hostname: 'gemini.two.example.org',
+        replaceExisting: true,
+      });
+      expect(retargetedNamed.status).toBe(201);
+      expect(retargetedNamed.json['publicUrl']).toBe('https://gemini.two.example.org');
+      expect((retargetedNamed.json['data'] as { id: string; targetPort: number }).id).toBe(namedId);
+      expect((retargetedNamed.json['data'] as { targetPort: number }).targetPort).toBe(7411);
+
+      // 6. Verify audit & status endpoints never expose raw tokens
       const auditRes = await fetch(`${baseUrl}/audit`);
       const auditText = await auditRes.text();
       expect(auditText).not.toContain(secretApiTok);
       expect(auditText).not.toContain(secretConnTok);
+    });
+  });
+
+  describe('api-client: existing tunnel reuse on 409 & lingering connection cleanup on deleteTunnel (code 1023)', () => {
+    it('reuses an existing Cloudflare tunnel when POST /cfd_tunnel returns 409 already exists', async () => {
+      const calls: CapturedRequest[] = [];
+      const fetchImpl = (async (input: unknown, init?: { method?: string }) => {
+        const method = init?.method ?? 'GET';
+        const url = String(input);
+        calls.push({ method, url });
+        if (method === 'POST' && url.endsWith('/accounts/acc-1/cfd_tunnel')) {
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              success: false,
+              errors: [{ code: 1013, message: 'A tunnel with that name already exists' }],
+            }),
+          } as Response;
+        }
+        if (
+          method === 'GET' &&
+          url.includes('/accounts/acc-1/cfd_tunnel?name=ff-gemini.musashishao.tech&is_deleted=false')
+        ) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              result: [{ id: 'existing-tun-uuid', name: 'ff-gemini.musashishao.tech' }],
+            }),
+          } as Response;
+        }
+        if (method === 'GET' && url.endsWith('/accounts/acc-1/cfd_tunnel/existing-tun-uuid/token')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              result: 'eyJ_existing_tunnel_token_reused',
+            }),
+          } as Response;
+        }
+        throw new Error(`Unexpected call: ${method} ${url}`);
+      }) as typeof fetch;
+
+      const client = makeCloudflareClient('tok', { baseUrl: 'https://cf.local/v4', fetchImpl });
+      const reused = await client.createTunnel('acc-1', 'ff-gemini.musashishao.tech', 'sec-b64');
+      expect(reused).toEqual({
+        id: 'existing-tun-uuid',
+        token: 'eyJ_existing_tunnel_token_reused',
+      });
+      expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'GET']);
+    });
+
+    it('clears lingering active connections and retries DELETE when Cloudflare returns 400 code 1023', async () => {
+      const calls: CapturedRequest[] = [];
+      let clearedConnections = false;
+      const fetchImpl = (async (input: unknown, init?: { method?: string }) => {
+        const method = init?.method ?? 'GET';
+        const url = String(input);
+        calls.push({ method, url });
+        if (method === 'DELETE' && url.endsWith('/accounts/acc-1/cfd_tunnel/tun-busy/connections')) {
+          clearedConnections = true;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ success: true, result: null }),
+          } as Response;
+        }
+        if (method === 'DELETE' && url.endsWith('/accounts/acc-1/cfd_tunnel/tun-busy')) {
+          if (!clearedConnections) {
+            return {
+              ok: false,
+              status: 400,
+              json: async () => ({
+                success: false,
+                errors: [
+                  { code: 1023, message: 'Cannot delete tunnel because it has active connections.' },
+                ],
+              }),
+            } as Response;
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              result: { id: 'tun-busy', account_tag: 'acc-1' },
+            }),
+          } as Response;
+        }
+        throw new Error(`Unexpected call: ${method} ${url}`);
+      }) as typeof fetch;
+
+      const client = makeCloudflareClient('tok', { baseUrl: 'https://cf.local/v4', fetchImpl });
+      await client.deleteTunnel('acc-1', 'tun-busy');
+      expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+        'DELETE https://cf.local/v4/accounts/acc-1/cfd_tunnel/tun-busy',
+        'DELETE https://cf.local/v4/accounts/acc-1/cfd_tunnel/tun-busy/connections',
+        'DELETE https://cf.local/v4/accounts/acc-1/cfd_tunnel/tun-busy',
+      ]);
     });
   });
 });

@@ -2975,23 +2975,26 @@ async function handle(
 
     const existingPortTunnels = container.tunnels.list().filter(matchesTarget);
     for (const item of existingPortTunnels) {
+      const isSameHostReusableNamed =
+        normalizedHost !== undefined &&
+        item.hostname === normalizedHost &&
+        item.kind === "named" &&
+        item.authSource !== "connector-token";
       const isApiNamed =
         item.kind === "named" &&
         item.authSource !== "connector-token" &&
         Boolean(item.cfTunnelId || item.dnsRecordId);
-      if (isApiNamed) {
-        if (destroyApiNamed) {
-          try {
-            await container.tunnels.destroy(item.id);
-          } catch {
-            // Best-effort destroy of previous API-managed named tunnel
-          }
+      if (isApiNamed && destroyApiNamed && !isSameHostReusableNamed) {
+        try {
+          await container.tunnels.destroy(item.id);
+        } catch {
+          // Best-effort destroy of previous API-managed named tunnel
         }
       } else if (item.state === "running" || item.state === "starting") {
         try {
           container.tunnels.stop(item.id);
         } catch {
-          // Best-effort stop of quick or connector tunnel
+          // Best-effort local stop of tunnel process
         }
       }
     }
@@ -3002,9 +3005,6 @@ async function handle(
         .some(
           (t) =>
             matchesTarget(t) &&
-            (destroyApiNamed ||
-              t.kind === "quick" ||
-              t.authSource === "connector-token") &&
             (t.state === "running" ||
               t.state === "starting" ||
               t.state === "stopping"),
@@ -3013,7 +3013,13 @@ async function handle(
       await new Promise((resolve) => setTimeout(resolve, 80));
     }
     for (const item of container.tunnels.list()) {
+      const isSameHostReusableNamed =
+        normalizedHost !== undefined &&
+        item.hostname === normalizedHost &&
+        item.kind === "named" &&
+        item.authSource !== "connector-token";
       if (
+        !isSameHostReusableNamed &&
         matchesTarget(item) &&
         (item.state === "stopped" || item.state === "failed") &&
         !item.cfTunnelId &&
@@ -3142,7 +3148,7 @@ async function handle(
 
     if (body?.replaceExisting === true) {
       const reqHost = typeof body?.hostname === "string" ? body.hostname : undefined;
-      await replaceExistingPortTunnels(body.targetPort, true, reqHost);
+      await replaceExistingPortTunnels(body.targetPort, false, reqHost);
     }
 
     const wantsConnector =
@@ -3170,6 +3176,7 @@ async function handle(
           targetPort: body.targetPort,
           hostname: body.hostname,
           actor: principal.id,
+          reuseExisting: body?.replaceExisting === true,
         });
         container.audit.record({
           type: "dashboard_action",
@@ -3280,6 +3287,79 @@ async function handle(
       } catch (error) {
         return sendJson(res, 409, {
           error: "tunnel_dismiss_refused",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+
+  const tunnelStartMatch = /^\/tunnels\/([^/]+)\/start$/.exec(path);
+  if (method === "POST" && tunnelStartMatch) {
+    const id = decodeURIComponent(tunnelStartMatch[1]!);
+    if (id !== "providers" && id !== "flush-dns") {
+      const body = await readJsonBody(req);
+      let existingRecord;
+      try {
+        existingRecord = container.tunnels.get(id);
+      } catch {
+        return sendJson(res, 404, {
+          error: "unknown_tunnel",
+          message: `Unknown tunnel: ${id}`,
+        });
+      }
+      const nextPort =
+        typeof body?.targetPort === "number" && Number.isInteger(body.targetPort)
+          ? body.targetPort
+          : existingRecord.targetPort;
+      const fleetTarget = container.fleet
+        .list()
+        .find((instance) => instance.port === nextPort);
+      if (
+        fleetTarget?.authMode === "none" &&
+        fleetTarget.allowPublicNoAuth !== true
+      ) {
+        return sendJson(res, 409, {
+          error: "authentication_required",
+          message: `Port ${nextPort} belongs to Fleet instance ${fleetTarget.id}, which has no application authentication.`,
+        });
+      }
+      // Stop any OTHER active tunnel currently occupying nextPort before resuming
+      for (const other of container.tunnels.list()) {
+        if (
+          other.id !== id &&
+          other.targetPort === nextPort &&
+          (other.state === "running" || other.state === "starting")
+        ) {
+          try {
+            container.tunnels.stop(other.id);
+          } catch {
+            // Best-effort local stop
+          }
+        }
+      }
+      const savedConn =
+        existingRecord.authSource === "connector-token"
+          ? loadCloudflareConnectorConfig(container.projectRoot())?.connectorToken
+          : undefined;
+      try {
+        const record = await container.tunnels.resume(id, {
+          targetPort: nextPort,
+          actor: principal.id,
+          ...(savedConn ? { connectorToken: savedConn } : {}),
+        });
+        container.audit.record({
+          type: "dashboard_action",
+          summary: `tunnel ${record.id} resumed ${record.hostname ?? record.publicUrl ?? ""} -> :${String(record.targetPort)} (principal ${principal.id})`,
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          ...(record.publicUrl ? { publicUrl: record.publicUrl } : {}),
+          tunnel: record,
+          data: record,
+        });
+      } catch (error) {
+        return sendJson(res, 409, {
+          error: "tunnel_resume_failed",
           message: error instanceof Error ? error.message : String(error),
         });
       }
@@ -3893,7 +3973,7 @@ async function handle(
     if (options.replaceExistingQuick) {
       await replaceExistingPortTunnels(
         instance.port,
-        true,
+        false,
         options.targetHostname,
       );
     }
@@ -3971,6 +4051,7 @@ async function handle(
           targetPort: instance.port,
           hostname: body.hostname,
           actor: principal.id,
+          reuseExisting: body?.replaceExisting === true,
         });
         container.audit.record({
           type: "dashboard_action",

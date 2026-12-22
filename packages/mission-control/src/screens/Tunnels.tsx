@@ -4,6 +4,7 @@ import {
   Copy,
   MessageSquare,
   Pencil,
+  Play,
   Plug,
   RefreshCw,
   Share2,
@@ -192,6 +193,40 @@ export function TunnelsScreen() {
       toast('success', `Cleared settled tunnel ${id}`);
     } catch (e) {
       toast('error', e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const [resumingId, setResumingId] = useState<string | null>(null);
+  const resumeTunnel = async (t: TunnelRecord) => {
+    if (resumingId !== null || action.busy) return;
+    setResumingId(t.id);
+    try {
+      const res = await api<{
+        ok?: boolean;
+        publicUrl?: string;
+        data?: TunnelRecord;
+        tunnel?: TunnelRecord;
+        message?: string;
+        error?: string;
+      }>(`/tunnels/${encodeURIComponent(t.id)}/start`, {
+        method: 'POST',
+        body: {},
+      });
+      if (res.ok === false) {
+        throw new Error(res.message ?? res.error ?? `Không thể chạy lại tunnel ${t.id}.`);
+      }
+      tunnels.reload();
+      cf.reload();
+      const revived = res.data ?? res.tunnel;
+      const url = res.publicUrl ?? revived?.publicUrl ?? t.publicUrl;
+      toast('success', `Đã chạy lại ${url ?? t.id} thành công!`);
+      if (revived && revived.publicUrl) {
+        setWebConnectTunnel(revived);
+      }
+    } catch (e) {
+      toast('error', e instanceof Error ? e.message : String(e));
+    } finally {
+      setResumingId(null);
     }
   };
 
@@ -620,70 +655,87 @@ export function TunnelsScreen() {
                     <span className="text-xs text-muted">External exposure unverified</span>
                   ) : null}
                 </div>,
-                t.state === 'running' ||
-                t.state === 'starting' ||
-                t.state === 'stopping' ||
-                isApiManagedNamed ? (
-                  <div key="a" className="flex flex-wrap gap-1.5">
-                    {t.state !== 'stopped' && t.state !== 'failed' ? (
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        disabled={action.busy}
-                        onClick={() =>
-                          void action
-                            .run('/tunnels/' + encodeURIComponent(t.id) + '/stop')
-                            .then((ok) => {
-                              if (ok) {
-                                tunnels.reload();
-                                toast('success', t.id + ' stop requested — check state');
-                              }
-                            })
-                        }
-                      >
-                        {t.state === 'stopping' ? 'Retry stop' : 'Stop'}
-                      </Button>
-                    ) : null}
-                    {isApiManagedNamed ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={action.busy}
-                        title="Request deletion of the known DNS and Cloudflare tunnel resources"
-                        onClick={() =>
-                          void action
-                            .run('/tunnels/' + encodeURIComponent(t.id) + '/stop', {
-                              cleanup: true,
-                            })
-                            .then((ok) => {
-                              if (ok) {
-                                tunnels.reload();
-                                toast(
-                                  'success',
-                                  t.id + ' stop and provider cleanup requested — check state',
-                                );
-                              }
-                            })
-                        }
-                      >
-                        {t.providerCleanup === 'pending'
-                          ? 'Retry provider cleanup'
-                          : 'Stop + delete DNS'}
-                      </Button>
-                    ) : null}
-                  </div>
-                ) : canDismiss ? (
-                  <Button
-                    key="a"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void dismissTunnel(t.id)}
-                  >
-                    <Trash2 size={11} aria-hidden="true" /> Clear
-                  </Button>
-                ) : (
-                  <span key="a" className="text-muted">—</span>
-                ),
+                <div key="a" className="flex flex-wrap gap-1.5">
+                  {(t.state === 'stopped' || t.state === 'failed') &&
+                  !(t.kind === 'named' && t.providerCleanup === 'acknowledged') ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      busy={resumingId === t.id}
+                      disabled={action.busy || resumingId !== null}
+                      title={
+                        t.hostname
+                          ? `Chạy lại ngay tên miền cố định https://${t.hostname} (giữ nguyên cấu hình DNS Cloudflare)`
+                          : `Khởi chạy lại Tunnel trên cổng :${t.targetPort}`
+                      }
+                      onClick={() => void resumeTunnel(t)}
+                    >
+                      <Play size={11} aria-hidden="true" />
+                      <span>Chạy lại</span>
+                    </Button>
+                  ) : null}
+
+                  {t.state !== 'stopped' && t.state !== 'failed' ? (
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      disabled={action.busy || resumingId !== null}
+                      title="Tạm dừng kết nối trên máy tính (giữ nguyên tên miền & DNS trên Cloudflare để lần sau bấm Chạy lại trong 1 giây)"
+                      onClick={() =>
+                        void action
+                          .run('/tunnels/' + encodeURIComponent(t.id) + '/stop')
+                          .then((ok) => {
+                            if (ok) {
+                              tunnels.reload();
+                              toast(
+                                'success',
+                                `${t.hostname ?? t.id} đã tạm dừng — bấm "Chạy lại" bất kỳ lúc nào để bật tiếp!`,
+                              );
+                            }
+                          })
+                      }
+                    >
+                      {t.state === 'stopping' ? 'Retry stop' : 'Tạm dừng (Stop)'}
+                    </Button>
+                  ) : null}
+
+                  {isApiManagedNamed ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={action.busy || resumingId !== null}
+                      title="Xoá hoàn toàn cả Tunnel lẫn bản ghi DNS CNAME này khỏi tài khoản Cloudflare"
+                      onClick={() =>
+                        void action
+                          .run('/tunnels/' + encodeURIComponent(t.id) + '/stop', {
+                            cleanup: true,
+                          })
+                          .then((ok) => {
+                            if (ok) {
+                              tunnels.reload();
+                              toast(
+                                'success',
+                                t.id + ' đã gửi yêu cầu xoá Tunnel & DNS trên Cloudflare',
+                              );
+                            }
+                          })
+                      }
+                    >
+                      {t.providerCleanup === 'pending'
+                        ? 'Xoá hẳn trên Cloudflare'
+                        : 'Xoá Tunnel & DNS'}
+                    </Button>
+                  ) : canDismiss ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={resumingId !== null}
+                      onClick={() => void dismissTunnel(t.id)}
+                    >
+                      <Trash2 size={11} aria-hidden="true" /> Clear
+                    </Button>
+                  ) : null}
+                </div>,
               ];
             })}
             empty={

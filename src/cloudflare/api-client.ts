@@ -59,6 +59,8 @@ export interface CloudflareClient {
   verifyToken(accountIdHint?: string): Promise<CloudflareTokenVerifyResult>;
   resolveZoneId(domain: string): Promise<string>;
   discoverZones?: (accountIdHint?: string) => Promise<CloudflareDiscoveryResult>;
+  findTunnelByName?: (accountId: string, name: string) => Promise<{ id: string } | null>;
+  getTunnelToken?: (accountId: string, tunnelId: string) => Promise<string>;
   createTunnel(
     accountId: string,
     name: string,
@@ -81,6 +83,8 @@ export interface CloudflareClient {
 
 export interface CloudflareApiClient extends CloudflareClient {
   discoverZones(accountIdHint?: string): Promise<CloudflareDiscoveryResult>;
+  findTunnelByName(accountId: string, name: string): Promise<{ id: string } | null>;
+  getTunnelToken(accountId: string, tunnelId: string): Promise<string>;
   createDnsRecord(
     zoneId: string,
     hostname: string,
@@ -330,24 +334,108 @@ export function makeCloudflareClient(
       return zone.id as string;
     },
 
-    async createTunnel(accountId, name, secretB64) {
-      const result = await call(
-        'POST',
-        `/accounts/${encodeURIComponent(accountId)}/cfd_tunnel`,
-        {
-          name,
-          tunnel_secret: secretB64,
-          config_src: 'cloudflare',
-        },
+    async findTunnelByName(accountId, name) {
+      const list = await call(
+        'GET',
+        `/accounts/${encodeURIComponent(accountId)}/cfd_tunnel?name=${encodeURIComponent(name)}&is_deleted=false`,
       );
-      if (!result?.id || !result?.token) {
+      if (!Array.isArray(list)) return null;
+      const found = list.find(
+        (item: unknown): item is Record<string, unknown> =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as Record<string, unknown>)['id'] === 'string' &&
+          ((item as Record<string, unknown>)['id'] as string).length > 0 &&
+          !(item as Record<string, unknown>)['deleted_at'] &&
+          (typeof (item as Record<string, unknown>)['name'] !== 'string' ||
+            (item as Record<string, unknown>)['name'] === name),
+      );
+      return found ? { id: String(found['id']) } : null;
+    },
+
+    async getTunnelToken(accountId, tunnelId) {
+      const result = await call(
+        'GET',
+        `/accounts/${encodeURIComponent(accountId)}/cfd_tunnel/${encodeURIComponent(tunnelId)}/token`,
+      );
+      const token =
+        typeof result === 'string'
+          ? result.trim()
+          : result && typeof result === 'object' && typeof (result as Record<string, unknown>)['token'] === 'string'
+            ? String((result as Record<string, unknown>)['token']).trim()
+            : '';
+      if (!token) {
         throw new CloudflareApiError(
-          'Cloudflare did not return a tunnel id + token.',
+          'Cloudflare did not return a valid tunnel token.',
           502,
           result,
         );
       }
-      return { id: result.id as string, token: result.token as string };
+      return token;
+    },
+
+    async createTunnel(accountId, name, secretB64) {
+      try {
+        const result = await call(
+          'POST',
+          `/accounts/${encodeURIComponent(accountId)}/cfd_tunnel`,
+          {
+            name,
+            tunnel_secret: secretB64,
+            config_src: 'cloudflare',
+          },
+        );
+        if (!result?.id || !result?.token) {
+          throw new CloudflareApiError(
+            'Cloudflare did not return a tunnel id + token.',
+            502,
+            result,
+          );
+        }
+        return { id: result.id as string, token: result.token as string };
+      } catch (err) {
+        const isDuplicateName =
+          err instanceof CloudflareApiError &&
+          (err.status === 409 ||
+            err.status === 400 ||
+            /already exists|tunnel with that name|duplicate/i.test(
+              `${err.message} ${JSON.stringify(err.errors ?? '')}`,
+            ));
+        if (!isDuplicateName) {
+          throw err;
+        }
+        const list = await call(
+          'GET',
+          `/accounts/${encodeURIComponent(accountId)}/cfd_tunnel?name=${encodeURIComponent(name)}&is_deleted=false`,
+        );
+        const existing = Array.isArray(list)
+          ? list.find(
+              (item: unknown): item is Record<string, unknown> =>
+                Boolean(item) &&
+                typeof item === 'object' &&
+                typeof (item as Record<string, unknown>)['id'] === 'string' &&
+                !(item as Record<string, unknown>)['deleted_at'],
+            )
+          : undefined;
+        const existingId = existing ? String(existing['id']) : '';
+        if (!existingId) {
+          throw err;
+        }
+        const tokenRes = await call(
+          'GET',
+          `/accounts/${encodeURIComponent(accountId)}/cfd_tunnel/${encodeURIComponent(existingId)}/token`,
+        );
+        const token =
+          typeof tokenRes === 'string'
+            ? tokenRes.trim()
+            : tokenRes && typeof tokenRes === 'object' && typeof (tokenRes as Record<string, unknown>)['token'] === 'string'
+              ? String((tokenRes as Record<string, unknown>)['token']).trim()
+              : '';
+        if (!token) {
+          throw err;
+        }
+        return { id: existingId, token };
+      }
     },
 
     async putTunnelIngress(accountId, tunnelId, hostname, service) {
@@ -461,21 +549,54 @@ export function makeCloudflareClient(
     },
 
     async deleteDnsRecord(zoneId, recordId) {
-      await call(
-        'DELETE',
-        `/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(recordId)}`,
-        undefined,
-        { id: recordId },
-      );
+      try {
+        await call(
+          'DELETE',
+          `/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(recordId)}`,
+          undefined,
+          { id: recordId },
+        );
+      } catch (err) {
+        const combined = err instanceof CloudflareApiError
+          ? `${err.message} ${JSON.stringify(err.errors ?? '')}`
+          : '';
+        if (
+          err instanceof CloudflareApiError &&
+          err.status === 404 &&
+          /81044|does not exist|not found/i.test(combined)
+        ) {
+          return;
+        }
+        throw err;
+      }
     },
 
     async deleteTunnel(accountId, tunnelId) {
-      await call(
-        'DELETE',
-        `/accounts/${encodeURIComponent(accountId)}/cfd_tunnel/${encodeURIComponent(tunnelId)}`,
-        undefined,
-        { id: tunnelId, accountId },
-      );
+      const tunnelPath = `/accounts/${encodeURIComponent(accountId)}/cfd_tunnel/${encodeURIComponent(tunnelId)}`;
+      try {
+        await call('DELETE', tunnelPath, undefined, { id: tunnelId, accountId });
+      } catch (err) {
+        const combined = err instanceof CloudflareApiError
+          ? `${err.message} ${JSON.stringify(err.errors ?? '')}`
+          : '';
+        if (
+          err instanceof CloudflareApiError &&
+          err.status === 404 &&
+          /1003|tunnel not found|does not exist/i.test(combined)
+        ) {
+          return;
+        }
+        if (
+          err instanceof CloudflareApiError &&
+          (err.status === 400 || err.status === 409) &&
+          /connection|active|1023|in use|cannot delete/i.test(combined)
+        ) {
+          await call('DELETE', `${tunnelPath}/connections`).catch(() => undefined);
+          await call('DELETE', tunnelPath, undefined, { id: tunnelId, accountId });
+          return;
+        }
+        throw err;
+      }
     },
   };
 }

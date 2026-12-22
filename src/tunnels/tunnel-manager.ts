@@ -78,7 +78,13 @@ export type TunnelExitSubscribe = (sessionId: string, listener: () => void) => (
 
 export type CloudflareTunnelClient = Pick<
   CloudflareClient,
-  'createTunnel' | 'putTunnelIngress' | 'createDnsRecord' | 'deleteDnsRecord' | 'deleteTunnel'
+  | 'createTunnel'
+  | 'putTunnelIngress'
+  | 'createDnsRecord'
+  | 'deleteDnsRecord'
+  | 'deleteTunnel'
+  | 'findTunnelByName'
+  | 'getTunnelToken'
 >;
 
 export interface CloudflareHook {
@@ -205,6 +211,7 @@ export class TunnelManager {
   private readonly now: () => number;
   private tunnels: TunnelRecord[] = [];
   private readonly providerAccounts = new Map<string, string>();
+  private readonly tunnelTokens = new Map<string, string>();
   private readonly provisioning = new Set<string>();
   private readonly providerCleanupTasks = new Map<string, Promise<void>>();
 
@@ -291,6 +298,7 @@ export class TunnelManager {
       throw new Error(`Tunnel ${id} still has unverified Cloudflare DNS/tunnel resources; run provider cleanup first.`);
     }
     this.tunnels = this.tunnels.filter((item) => item.id !== id);
+    this.tunnelTokens.delete(id);
     return { dismissed: id };
   }
 
@@ -521,6 +529,7 @@ export class TunnelManager {
     targetPort: number;
     hostname: string;
     actor?: string;
+    reuseExisting?: boolean;
   }): Promise<TunnelRecord> {
     const { targetPort } = input;
     if (!Number.isInteger(targetPort) || targetPort < 1024 || targetPort > 65535) {
@@ -540,6 +549,21 @@ export class TunnelManager {
     const { accountId, zoneId, apiToken } = config;
     if (!hostname.endsWith(`.${config.domain}`) && hostname !== config.domain) {
       throw new Error(`Hostname must be under the linked domain ${config.domain}.`);
+    }
+    if (input.reuseExisting === true) {
+      const reusable = this.tunnels.find(
+        (tunnel) =>
+          tunnel.hostname === hostname &&
+          tunnel.kind === 'named' &&
+          tunnel.authSource !== 'connector-token' &&
+          !this.provisioning.has(tunnel.id),
+      );
+      if (reusable) {
+        return this.resume(reusable.id, {
+          targetPort,
+          ...(input.actor !== undefined ? { actor: input.actor } : {}),
+        });
+      }
     }
     const dupe = this.tunnels.find(
       (tunnel) =>
@@ -583,6 +607,7 @@ export class TunnelManager {
       const secret = randomBytes(32).toString('base64');
       const tunnel = await client.createTunnel(accountId, `ff-${hostname}`, secret);
       record.cfTunnelId = tunnel.id;
+      this.tunnelTokens.set(record.id, tunnel.token);
       this.assertStarting(record);
       await client.putTunnelIngress(accountId, tunnel.id, hostname, record.targetUrl);
       this.assertStarting(record);
@@ -637,6 +662,269 @@ export class TunnelManager {
       if (client && (record.dnsRecordId || record.cfTunnelId)) {
         await this.deleteKnownProviderResources(record, client, accountId);
       }
+      throw error;
+    } finally {
+      this.provisioning.delete(record.id);
+      if (record.state === 'stopping' && record.sessionId === undefined) {
+        record.state = 'stopped';
+        this.touch(record);
+      }
+    }
+  }
+
+  /**
+   * Resume a stopped/failed tunnel in 1 click (or retarget an existing Named Tunnel
+   * to a new local port without deleting and recreating its Cloudflare DNS CNAME).
+   */
+  async resume(
+    id: string,
+    options?: { targetPort?: number; actor?: string; connectorToken?: string },
+  ): Promise<TunnelRecord> {
+    const inflightCleanup = this.providerCleanupTasks.get(id);
+    if (inflightCleanup) {
+      await inflightCleanup;
+    }
+    const record = this.mutable(id);
+    if (this.provisioning.has(id)) {
+      throw new Error(`Tunnel ${id} is currently provisioning; wait a moment and retry.`);
+    }
+    const nextPort = options?.targetPort ?? record.targetPort;
+    if (!Number.isInteger(nextPort) || nextPort < 1024 || nextPort > 65535) {
+      throw new Error(`Invalid target port: ${nextPort} (expected an integer in 1024-65535).`);
+    }
+
+    if (record.state === 'running' && nextPort === record.targetPort && !this.hasObservedExitFn?.(record.sessionId ?? '')) {
+      return { ...record };
+    }
+
+    if (this.processUnsettled(record)) {
+      this.stop(id);
+      const settleStepMs = Math.max(5, Math.min(this.urlPollMs, 50));
+      const settleAttempts = Math.ceil(2_000 / settleStepMs);
+      for (let i = 0; i < settleAttempts && this.processUnsettled(record); i += 1) {
+        if (record.sessionId !== undefined && this.hasObservedExitFn?.(record.sessionId) === true) {
+          this.handleExit(record.id, record.sessionId);
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, settleStepMs));
+      }
+      if (this.processUnsettled(record)) {
+        throw new Error(`Tunnel ${id} is still stopping; wait a second and click Start again.`);
+      }
+    }
+
+    const otherOnPort = this.tunnels.find(
+      (t) => t.id !== id && t.targetPort === nextPort && this.processUnsettled(t),
+    );
+    if (otherOnPort) {
+      throw new Error(`Port ${nextPort} is already exposed by tunnel ${otherOnPort.id}.`);
+    }
+
+    if (record.kind === 'quick') {
+      const quickProvider = record.provider;
+      this.dismiss(id);
+      return this.start({
+        targetPort: nextPort,
+        ...(quickProvider !== undefined ? { provider: quickProvider } : {}),
+        ...(options?.actor !== undefined ? { actor: options.actor } : { actor: record.createdBy }),
+      });
+    }
+
+    if (!this.spawnFn) {
+      throw new Error('No process spawner is wired; tunnel start is unavailable.');
+    }
+
+    record.targetPort = nextPort;
+    record.targetUrl = `http://127.0.0.1:${nextPort}`;
+    delete record.lastError;
+    delete record.reachabilityWarning;
+
+    if (record.authSource === 'connector-token') {
+      let token = this.tunnelTokens.get(record.id);
+      if (options?.connectorToken) {
+        const extracted = extractCloudflareConnectorToken(options.connectorToken);
+        if (extracted) {
+          token = extracted.token;
+          this.tunnelTokens.set(record.id, token);
+        }
+      }
+      if (!token) {
+        throw new Error(
+          'connector_token_missing: Phiên Connector chưa lưu token trong bộ nhớ — hãy bấm Chạy Connector ở khung phía trên để khởi động lại.',
+        );
+      }
+      record.state = 'starting';
+      this.touch(record);
+      this.provisioning.add(record.id);
+      try {
+        const cfBin =
+          this.enableProviderRuntime && this.binary === 'cloudflared'
+            ? quoteShellArg(await ensureProviderBinary('cloudflare', this.binDir), this.platform)
+            : this.binary;
+        this.assertStarting(record);
+        const command = `${cfBin} tunnel --protocol http2 --no-autoupdate run --token ${JSON.stringify(token)}`;
+        const session = this.spawnFn(command, process.cwd());
+        record.sessionId = session.sessionId;
+        if (session.pid !== undefined) record.pid = session.pid;
+        if (this.onExitFn) {
+          this.onExitFn(session.sessionId, () => this.handleExit(record.id, session.sessionId));
+        }
+        const deadline = this.now() + this.urlTimeoutMs;
+        while (this.now() < deadline) {
+          this.assertStarting(record);
+          const output = record.sessionId && this.readFn ? this.readFn(record.sessionId) : '';
+          if (NAMED_UP.test(output)) {
+            this.assertStarting(record);
+            if (record.hostname !== undefined) {
+              const publicUrl = `https://${record.hostname}`;
+              if (this.verifyReachabilityOnStart) {
+                const check = await this.verifyReachabilityFn(publicUrl, {
+                  preferDohFirst: true,
+                  allowDohEdgeFallback: true,
+                  retries: 4,
+                  retryDelayMs: 800,
+                  timeoutMs: 3_500,
+                });
+                this.assertStarting(record);
+                if (!check.reachable && check.reason !== 'ORIGIN_UNREACHABLE') {
+                  record.reachabilityWarning = check.messageVi;
+                } else if (check.localDnsPending === true) {
+                  record.reachabilityWarning = check.messageVi;
+                }
+              }
+              record.publicUrl = publicUrl;
+            }
+            record.state = 'running';
+            this.touch(record);
+            return { ...record };
+          }
+          await new Promise((resolve) => setTimeout(resolve, this.urlPollMs));
+        }
+        throw new Error(`Timed out after ${this.urlTimeoutMs}ms waiting for the connector tunnel connection.`);
+      } catch (error) {
+        this.failStartup(record, error instanceof Error ? error.message : String(error));
+        throw error;
+      } finally {
+        this.provisioning.delete(record.id);
+        if (record.state === 'stopping' && record.sessionId === undefined) {
+          record.state = 'stopped';
+          this.touch(record);
+        }
+      }
+    }
+
+    // API-managed Named Cloudflare Tunnel
+    if (!this.cloudflare) {
+      throw new Error('cloudflare_not_configured: link a Cloudflare account first (Settings → Cloudflare).');
+    }
+    const config = this.cloudflare.loadConfig();
+    if (!config) {
+      throw new Error('cloudflare_not_configured: link a Cloudflare account first (Settings → Cloudflare).');
+    }
+    const hostname = record.hostname;
+    if (!hostname) {
+      throw new Error(`Tunnel ${id} has no hostname configured.`);
+    }
+    this.assertHostnameFree(hostname);
+
+    const accountId = this.providerAccounts.get(record.id) ?? config.accountId;
+    const zoneId = record.zoneId ?? config.zoneId;
+    this.providerAccounts.set(record.id, accountId);
+    record.zoneId = zoneId;
+    delete record.providerCleanup;
+    record.state = 'starting';
+    this.touch(record);
+    this.provisioning.add(record.id);
+
+    try {
+      const cfBin =
+        this.enableProviderRuntime && this.binary === 'cloudflared'
+          ? quoteShellArg(await ensureProviderBinary('cloudflare', this.binDir), this.platform)
+          : this.binary;
+      const client = this.cloudflare.makeClient(config.apiToken);
+
+      let tunnelId = record.cfTunnelId;
+      let token = this.tunnelTokens.get(record.id);
+
+      if (tunnelId && !token && client.getTunnelToken) {
+        try {
+          token = await client.getTunnelToken(accountId, tunnelId);
+        } catch {
+          tunnelId = undefined;
+        }
+      }
+
+      if (tunnelId && token) {
+        try {
+          await client.putTunnelIngress(accountId, tunnelId, hostname, record.targetUrl);
+        } catch {
+          tunnelId = undefined;
+          token = undefined;
+        }
+      }
+
+      if (!tunnelId || !token) {
+        const secret = randomBytes(32).toString('base64');
+        const created = await client.createTunnel(accountId, `ff-${hostname}`, secret);
+        tunnelId = created.id;
+        token = created.token;
+        record.cfTunnelId = tunnelId;
+        this.assertStarting(record);
+        await client.putTunnelIngress(accountId, tunnelId, hostname, record.targetUrl);
+      }
+
+      record.cfTunnelId = tunnelId;
+      this.tunnelTokens.set(record.id, token);
+      this.assertStarting(record);
+
+      const dns = await client.createDnsRecord(zoneId, hostname, tunnelId);
+      record.dnsRecordId = dns.id;
+      if (dns.upserted === true) {
+        record.dnsUpserted = true;
+      }
+      this.assertStarting(record);
+
+      const protocolArg = this.enableProviderRuntime ? '--protocol http2 ' : '';
+      const command = `${cfBin} tunnel ${protocolArg}--no-autoupdate run --token ${JSON.stringify(token)}`;
+      const session = this.spawnFn(command, process.cwd());
+      record.sessionId = session.sessionId;
+      if (session.pid !== undefined) record.pid = session.pid;
+      if (this.onExitFn) {
+        this.onExitFn(session.sessionId, () => this.handleExit(record.id, session.sessionId));
+      }
+
+      const deadline = this.now() + this.urlTimeoutMs;
+      while (this.now() < deadline) {
+        this.assertStarting(record);
+        const output = record.sessionId && this.readFn ? this.readFn(record.sessionId) : '';
+        if (NAMED_UP.test(output)) {
+          this.assertStarting(record);
+          const publicUrl = `https://${hostname}`;
+          if (this.verifyReachabilityOnStart) {
+            const check = await this.verifyReachabilityFn(publicUrl, {
+              preferDohFirst: true,
+              allowDohEdgeFallback: true,
+              retries: 5,
+              retryDelayMs: 900,
+              timeoutMs: 3_500,
+            });
+            this.assertStarting(record);
+            if (!check.reachable && check.reason !== 'ORIGIN_UNREACHABLE') {
+              record.reachabilityWarning = check.messageVi;
+            } else if (check.localDnsPending === true) {
+              record.reachabilityWarning = check.messageVi;
+            }
+          }
+          record.publicUrl = publicUrl;
+          record.state = 'running';
+          this.touch(record);
+          return { ...record };
+        }
+        await new Promise((resolve) => setTimeout(resolve, this.urlPollMs));
+      }
+      throw new Error(`Timed out after ${this.urlTimeoutMs}ms waiting for the named tunnel connection.`);
+    } catch (error) {
+      this.failStartup(record, error instanceof Error ? error.message : String(error));
       throw error;
     } finally {
       this.provisioning.delete(record.id);
@@ -714,6 +1002,7 @@ export class TunnelManager {
       updatedAt: timestamp,
     };
     this.tunnels.push(record);
+    this.tunnelTokens.set(record.id, extracted.token);
     this.provisioning.add(record.id);
 
     try {
@@ -901,7 +1190,10 @@ export class TunnelManager {
         delete record.cfTunnelId;
       } catch { /* keep ID for retry */ }
     }
-    if (!record.dnsRecordId && !record.cfTunnelId) record.providerCleanup = 'acknowledged';
+    if (!record.dnsRecordId && !record.cfTunnelId) {
+      record.providerCleanup = 'acknowledged';
+      this.tunnelTokens.delete(record.id);
+    }
     this.touch(record);
   }
 
