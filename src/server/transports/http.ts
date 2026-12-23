@@ -48,7 +48,11 @@ export interface HttpTransportOptions {
   /** Path that carries the MCP JSON-RPC stream. Defaults to `/mcp`. */
   path?: string;
   protocolMode?: ProtocolMode;
-  modernServerFactory?: (principal: ToolPrincipal, guard?: ManagedHttpAuthorityGuard) => ModernSdkServer;
+  modernServerFactory?: (
+    principal: ToolPrincipal,
+    guard?: ManagedHttpAuthorityGuard,
+    options?: { surfaceProfile?: 'gemini' },
+  ) => ModernSdkServer;
   /** Production listeners pin token/OAuth authority to their configured
    * project, not the process-wide mutable workspace selector.
    * Omit only for standalone MCP fixtures without a FolderForge workspace. */
@@ -195,6 +199,7 @@ interface HttpMcpSession {
   id: string;
   authorizationContext: string;
   authMode: string;
+  surfaceProfile?: 'gemini' | undefined;
   server: Server;
   transport: StreamableHTTPServerTransport;
   connectedAt: number;
@@ -511,10 +516,15 @@ function fenceOAuthGetStream(res: ServerResponse, expiresAtMs: number): void {
 
 /** Bind the MCP server to a hardened Streamable HTTP transport with durable sessions. */
 export async function startHttpTransport(
-  makeMcpServer: (principal: ToolPrincipal, guard?: ManagedHttpAuthorityGuard) => Server,
+  makeMcpServer: (
+    principal: ToolPrincipal,
+    guard?: ManagedHttpAuthorityGuard,
+    options?: { surfaceProfile?: 'gemini' },
+  ) => Server,
   opts: HttpTransportOptions
 ): Promise<HttpServer> {
   const mcpPath = opts.path ?? '/mcp';
+  const geminiMcpPath = mcpPath === '/' ? '/gemini' : `${mcpPath}/gemini`;
   const credentials = [opts.token, ...(opts.apiKeys ?? [])].filter(
     (credential): credential is string => typeof credential === 'string' && credential.length > 0
   );
@@ -736,6 +746,7 @@ export async function startHttpTransport(
     credentialSha256?: string,
     credentialCheck?: RequestCredentialCheck,
     clientMeta?: { clientName?: string | undefined; clientVersion?: string | undefined },
+    surfaceProfile?: 'gemini',
   ): Promise<HttpMcpSession | undefined> => {
     const id = randomUUID();
     const sessionPrincipal: ToolPrincipal = {
@@ -749,7 +760,11 @@ export async function startHttpTransport(
     }
     let server: Server;
     try {
-      server = makeMcpServer(sessionPrincipal, managedScope?.guard);
+      server = makeMcpServer(
+        sessionPrincipal,
+        managedScope?.guard,
+        surfaceProfile ? { surfaceProfile } : undefined,
+      );
     } catch (error) {
       managedScope?.close();
       throw error;
@@ -765,6 +780,7 @@ export async function startHttpTransport(
       id,
       authorizationContext: authorizationContext(principal),
       authMode: principal.authMode ?? authMode,
+      ...(surfaceProfile ? { surfaceProfile } : {}),
       server,
       transport,
       connectedAt: nowMs,
@@ -795,6 +811,7 @@ export async function startHttpTransport(
     parsedBody?: unknown,
     credentialSha256?: string,
     credentialCheck?: RequestCredentialCheck,
+    surfaceProfile?: 'gemini',
   ): Promise<void> => {
     // Legacy stateless and modern requests have no client-supplied session
     // authority. Mint a unique scoped session for this one HTTP exchange.
@@ -805,7 +822,11 @@ export async function startHttpTransport(
     requestsServed += 1;
     try {
       if (!await requireManagedAuthority(res, managedScope?.guard) || !requireRequestAuthority(res, credentialCheck)) return;
-      const server = makeMcpServer(requestPrincipal, managedScope?.guard);
+      const server = makeMcpServer(
+        requestPrincipal,
+        managedScope?.guard,
+        surfaceProfile ? { surfaceProfile } : undefined,
+      );
       const transport = new StreamableHTTPServerTransport({});
       try {
         await server.connect(transport as Transport);
@@ -833,6 +854,7 @@ export async function startHttpTransport(
     body: unknown,
     credentialSha256?: string,
     credentialCheck?: RequestCredentialCheck,
+    surfaceProfile?: 'gemini',
   ): Promise<void> => {
     if (!opts.modernServerFactory) {
       writeJson(res, 500, { error: 'Modern MCP adapter is not configured' });
@@ -857,7 +879,13 @@ export async function startHttpTransport(
     try {
       if (!await requireManagedAuthority(res, managedScope?.guard) || !requireRequestAuthority(res, credentialCheck)) return;
       const modernHandler = createMcpHandler(
-        () => opts.modernServerFactory!(requestPrincipal, managedScope?.guard), { legacy: 'reject' },
+        () =>
+          opts.modernServerFactory!(
+            requestPrincipal,
+            managedScope?.guard,
+            surfaceProfile ? { surfaceProfile } : undefined,
+          ),
+        { legacy: 'reject' },
       );
       const headers = new Headers();
       for (const [name, value] of Object.entries(req.headers)) {
@@ -890,6 +918,7 @@ export async function startHttpTransport(
     verifiedPrincipal: ToolPrincipal,
     credentialSha256?: string,
     credentialCheck?: RequestCredentialCheck,
+    surfaceProfile?: 'gemini',
   ): Promise<void> => {
     if (!requireRequestAuthority(res, credentialCheck)) return;
     const principal = boundProjectId === undefined
@@ -899,6 +928,7 @@ export async function startHttpTransport(
     if (requestedSessionId) {
       const session = sessions.get(requestedSessionId);
       if (!session || session.authorizationContext !== authorizationContext(principal) ||
+          session.surfaceProfile !== surfaceProfile ||
           (managedAuthority && session.verifiedCredentialSha256 !== credentialSha256)) {
         writeJson(res, 404, {
           jsonrpc: '2.0',
@@ -1007,7 +1037,7 @@ export async function startHttpTransport(
     }
 
     if (req.method !== 'POST') {
-      await handleStateless(req, res, principal, undefined, credentialSha256, credentialCheck);
+      await handleStateless(req, res, principal, undefined, credentialSha256, credentialCheck, surfaceProfile);
       return;
     }
 
@@ -1052,7 +1082,7 @@ export async function startHttpTransport(
         statelessInFlight += 1;
         requestsServed += 1;
         try {
-          await handleModernMcp(req, res, principal, parsedBody, credentialSha256, credentialCheck);
+          await handleModernMcp(req, res, principal, parsedBody, credentialSha256, credentialCheck, surfaceProfile);
         } finally {
           statelessInFlight = Math.max(0, statelessInFlight - 1);
         }
@@ -1061,12 +1091,12 @@ export async function startHttpTransport(
     }
 
     if (!isInitializeRequest(parsedBody)) {
-      await handleStateless(req, res, principal, parsedBody, credentialSha256, credentialCheck);
+      await handleStateless(req, res, principal, parsedBody, credentialSha256, credentialCheck, surfaceProfile);
       return;
     }
 
     const clientMeta = extractInitializeClientInfo(parsedBody);
-    const session = await createStatefulSession(principal, res, credentialSha256, credentialCheck, clientMeta);
+    const session = await createStatefulSession(principal, res, credentialSha256, credentialCheck, clientMeta, surfaceProfile);
     if (!session) return;
     if (!await requireManagedAuthority(res, session.managedAuthority?.guard) || !requireRequestAuthority(res, credentialCheck)) {
       await closeSession(session.id, 'project_scope_changed');
@@ -1113,7 +1143,11 @@ export async function startHttpTransport(
       const isSecretPathMatch = Boolean(
         builtinOAuthGateway?.matchesSecretPath(pathname, requestUrl.searchParams)
       );
-      const isMcpTarget = pathname === mcpPath || isSecretPathMatch;
+      const isGeminiSecretPath = Boolean(
+        builtinOAuthGateway?.isGeminiSecretPath(pathname, requestUrl.searchParams)
+      );
+      const isGeminiSurface = pathname === geminiMcpPath || isGeminiSecretPath;
+      const isMcpTarget = pathname === mcpPath || pathname === geminiMcpPath || isSecretPathMatch;
 
       // Only MCP traffic participates in dual-era origin validation. Other
       // routes retain their existing gateway, CORS, and auth behavior.
@@ -1258,7 +1292,8 @@ export async function startHttpTransport(
       }
 
       if (isMcpTarget) {
-        if (isSecretPathMatch) {
+        const effectiveSurfaceProfile: 'gemini' | undefined = isGeminiSurface ? 'gemini' : undefined;
+        if (isSecretPathMatch || isGeminiSurface) {
           req.url = mcpPath;
         }
         if (authMode === 'oauth') {
@@ -1319,7 +1354,7 @@ export async function startHttpTransport(
           };
           await withOAuthRequestExpiry(expiresAtMs, () => handleMcp(req, res, runtime.principalFor(verified), undefined, {
             requireFresh: requireFreshCredential, expiresAtMs,
-          }));
+          }, effectiveSurfaceProfile));
           return;
         }
 
@@ -1382,10 +1417,10 @@ export async function startHttpTransport(
         const check = builtinExpiryCheck;
         if (check) {
           await withOAuthRequestExpiry(check.expiresAtMs, () =>
-            handleMcp(req, res, agentPrincipalFromCredential(verifiedCredential), credDigest, check)
+            handleMcp(req, res, agentPrincipalFromCredential(verifiedCredential), credDigest, check, effectiveSurfaceProfile)
           );
         } else {
-          await handleMcp(req, res, agentPrincipalFromCredential(verifiedCredential), credDigest);
+          await handleMcp(req, res, agentPrincipalFromCredential(verifiedCredential), credDigest, undefined, effectiveSurfaceProfile);
         }
         return;
       }

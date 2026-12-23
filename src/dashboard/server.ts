@@ -100,6 +100,18 @@ import {
   upsertMountedMcpPreset,
   type UpsertMountedMcpInput,
 } from "../plugins/creative-mcp-catalog.js";
+import {
+  ALL_LOCAL_MCP_CLIENT_IDS,
+  autoInstallLocalMcpClients,
+  buildBookmarkletScript,
+  buildClaudeDesktopMcpbBundle,
+  buildMcpProtocolDeeplinks,
+  buildWebBridgeExtensionZip,
+  inspectLocalMcpClients,
+  materializeWebBridgeExtensionDir,
+  type LocalMcpClientId,
+  type McpConnectionTarget,
+} from "../setup/mcp-client-installer.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CAPABILITIES_CACHE_TTL_MS = 30_000;
@@ -3853,6 +3865,7 @@ async function handle(
         : {}),
       ...(reachability ? { reachability } : {}),
       mcpEndpoint: `${baseUrl}/mcp`,
+      geminiMcpEndpoint: `${baseUrl}/mcp/gemini`,
       ...(derived
         ? {
             builtinOAuth: {
@@ -3868,6 +3881,7 @@ async function handle(
               basicAuthSupported: true,
             },
             secretPathMcpUrl: `${baseUrl}/mcp/${derived.secretPathSegment}`,
+            geminiSecretPathMcpUrl: `${baseUrl}/mcp/gemini/${derived.secretPathSegment}`,
           }
         : {}),
       ...(rootAuthMode === "none" ? { rawPublicNoAuthUrl: `${baseUrl}/mcp` } : {}),
@@ -3940,6 +3954,7 @@ async function handle(
         : {}),
       ...(reachability ? { reachability } : {}),
       mcpEndpoint: `${baseUrl}/mcp`,
+      geminiMcpEndpoint: `${baseUrl}/mcp/gemini`,
       ...(derived
         ? {
             builtinOAuth: {
@@ -3955,10 +3970,299 @@ async function handle(
               basicAuthSupported: true,
             },
             secretPathMcpUrl: `${baseUrl}/mcp/${derived.secretPathSegment}`,
+            geminiSecretPathMcpUrl: `${baseUrl}/mcp/gemini/${derived.secretPathSegment}`,
           }
         : {}),
       ...(instance.authMode === "none" ? { rawPublicNoAuthUrl: `${baseUrl}/mcp` } : {}),
     });
+  }
+
+  // --- Wave 6: 1-Click MCP Client Auto-Installer, .mcpb & Chrome/Edge Web Bridge ---
+  const resolveMcpClientTarget = (
+    rawFleetId?: string | undefined,
+    rawPublicUrl?: string | undefined,
+  ): {
+    target: McpConnectionTarget;
+    oauthGeminiMcpUrl: string;
+    secretPathMcpUrl?: string;
+    geminiSecretPathMcpUrl?: string;
+  } => {
+    const trimmedFleet = rawFleetId?.trim();
+    const trimmedPublic = rawPublicUrl?.trim().replace(/\/+$/, "");
+
+    if (trimmedFleet) {
+      const instance = container.fleet.get(trimmedFleet);
+      const activeTunnel = container.tunnels
+        .list()
+        .find((t) => t.targetPort === instance.port && t.state === "running" && Boolean(t.publicUrl));
+      const baseUrl = trimmedPublic || (activeTunnel?.publicUrl ?? "").replace(/\/+$/, "") || `http://127.0.0.1:${instance.port}`;
+      const primaryCred =
+        instance.authMode === "token"
+          ? container.fleet.readPrimaryCredentialForOwner(trimmedFleet)
+          : undefined;
+      const derived = primaryCred ? deriveWebMcpCredentials(primaryCred) : undefined;
+      const cleanKey =
+        (instance.name || "folderforge")
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, "-")
+          .replace(/^-+|-+$/g, "") || "folderforge";
+      const secretUrl = derived ? `${baseUrl}/mcp/${derived.secretPathSegment}` : undefined;
+      const geminiSecretUrl = derived ? `${baseUrl}/mcp/gemini/${derived.secretPathSegment}` : undefined;
+      const oauthGeminiMcpUrl = `${baseUrl}/mcp/gemini`;
+      return {
+        target: {
+          serverName: cleanKey === "default-os-root" ? "folderforge" : `folderforge-${cleanKey}`.slice(0, 48),
+          mcpUrl: secretUrl ?? `${baseUrl}/mcp`,
+          geminiMcpUrl: geminiSecretUrl ?? oauthGeminiMcpUrl,
+          ...(!secretUrl && primaryCred ? { bearerToken: primaryCred } : {}),
+          ...(derived
+            ? {
+                builtinOAuth: {
+                  clientId: derived.clientId,
+                  clientSecret: derived.clientSecret,
+                  authorizationUrl: `${baseUrl}/oauth/authorize`,
+                  tokenUrl: `${baseUrl}/oauth/token`,
+                  registrationUrl: `${baseUrl}/oauth/register`,
+                  discoveryUrl: `${baseUrl}/.well-known/oauth-authorization-server`,
+                  scopes: "folderforge.mcp.read folderforge.mcp.write",
+                  approvalPin: derived.approvalPin,
+                },
+              }
+            : {}),
+        },
+        oauthGeminiMcpUrl,
+        ...(secretUrl ? { secretPathMcpUrl: secretUrl } : {}),
+        ...(geminiSecretUrl ? { geminiSecretPathMcpUrl: geminiSecretUrl } : {}),
+      };
+    }
+
+    // Fallback: if a running Fleet instance exists and Root is stdio, prefer the first running Fleet instance;
+    // otherwise target Root HTTP MCP port.
+    const runningFleet =
+      container.config.server.transport !== "http"
+        ? container.fleet.list().find((item) => item.state === "running")
+        : undefined;
+    if (runningFleet) {
+      return resolveMcpClientTarget(runningFleet.id, trimmedPublic);
+    }
+
+    const rootPort = container.config.server.http.port;
+    const activeTunnel = container.tunnels
+      .list()
+      .find((t) => t.targetPort === rootPort && t.state === "running" && Boolean(t.publicUrl));
+    const baseUrl = trimmedPublic || (activeTunnel?.publicUrl ?? "").replace(/\/+$/, "") || `http://127.0.0.1:${rootPort}`;
+    const rootCred =
+      container.config.server.http.token || container.config.server.http.apiKeys?.[0];
+    const rootAuthMode =
+      container.config.server.http.auth?.mode ?? (rootCred ? "token" : "none");
+    const derived =
+      rootCred && rootAuthMode === "token" ? deriveWebMcpCredentials(rootCred) : undefined;
+    const secretUrl = derived ? `${baseUrl}/mcp/${derived.secretPathSegment}` : undefined;
+    const geminiSecretUrl = derived ? `${baseUrl}/mcp/gemini/${derived.secretPathSegment}` : undefined;
+    const oauthGeminiMcpUrl = `${baseUrl}/mcp/gemini`;
+    return {
+      target: {
+        serverName: "folderforge",
+        mcpUrl: secretUrl ?? `${baseUrl}/mcp`,
+        geminiMcpUrl: geminiSecretUrl ?? oauthGeminiMcpUrl,
+        ...(!secretUrl && rootCred && rootAuthMode === "token"
+          ? { bearerToken: rootCred }
+          : {}),
+        ...(derived
+          ? {
+              builtinOAuth: {
+                clientId: derived.clientId,
+                clientSecret: derived.clientSecret,
+                authorizationUrl: `${baseUrl}/oauth/authorize`,
+                tokenUrl: `${baseUrl}/oauth/token`,
+                registrationUrl: `${baseUrl}/oauth/register`,
+                discoveryUrl: `${baseUrl}/.well-known/oauth-authorization-server`,
+                scopes: "folderforge.mcp.read folderforge.mcp.write",
+                approvalPin: derived.approvalPin,
+              },
+            }
+          : {}),
+      },
+      oauthGeminiMcpUrl,
+      ...(secretUrl ? { secretPathMcpUrl: secretUrl } : {}),
+      ...(geminiSecretUrl ? { geminiSecretPathMcpUrl: geminiSecretUrl } : {}),
+    };
+  };
+
+  if (method === "GET" && path === "/mcp-clients/status") {
+    res.setHeader("cache-control", "no-store");
+    try {
+      const resolved = resolveMcpClientTarget(
+        url.searchParams.get("fleetId") ?? undefined,
+        url.searchParams.get("publicUrl") ?? undefined,
+      );
+      const unpackedDir = join(homedir(), ".folderforge", "web-bridge-extension");
+      const webBridgeMaterialized = existsSync(join(unpackedDir, "manifest.json"));
+      const clients = inspectLocalMcpClients(resolved.target);
+      const deeplinks = buildMcpProtocolDeeplinks(resolved.target);
+      const bookmarkletCode = buildBookmarkletScript(resolved.target);
+      return sendJson(res, 200, {
+        serverName: resolved.target.serverName,
+        mcpUrl: resolved.target.mcpUrl,
+        geminiMcpUrl: resolved.oauthGeminiMcpUrl,
+        ...(resolved.secretPathMcpUrl ? { secretPathMcpUrl: resolved.secretPathMcpUrl } : {}),
+        ...(resolved.geminiSecretPathMcpUrl
+          ? { geminiSecretPathMcpUrl: resolved.geminiSecretPathMcpUrl }
+          : {}),
+        ...(resolved.target.builtinOAuth?.approvalPin
+          ? { approvalPin: resolved.target.builtinOAuth.approvalPin }
+          : {}),
+        deeplinks,
+        webBridgeUnpackedDir: unpackedDir,
+        webBridgeMaterialized,
+        bookmarkletCode,
+        clients,
+      });
+    } catch (err) {
+      return sendJson(res, 404, {
+        error: "mcp_clients_status_failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  if (method === "POST" && path === "/mcp-clients/materialize-web-bridge") {
+    if (container.missionControl.isWriteFreezeActive()) {
+      return sendJson(res, 409, {
+        error: "write_freeze_active",
+        message: "Mission Control write freeze is active.",
+      });
+    }
+    const body = await readJsonBody(req);
+    try {
+      const resolved = resolveMcpClientTarget(
+        typeof body?.fleetId === "string" ? body.fleetId : undefined,
+        typeof body?.publicUrl === "string" ? body.publicUrl : undefined,
+      );
+      const dashboardOrigin = `http://127.0.0.1:${container.config.server.dashboard.port}`;
+      const unpackedDir = join(homedir(), ".folderforge", "web-bridge-extension");
+      const resolvedDir = materializeWebBridgeExtensionDir(
+        unpackedDir,
+        resolved.target,
+        dashboardOrigin,
+      );
+      container.audit.record({
+        type: "mcp_web_bridge_materialized",
+        summary: `server=${resolved.target.serverName} dir=${resolvedDir}`,
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        webBridgeUnpackedDir: resolvedDir,
+      });
+    } catch (err) {
+      return sendJson(res, 400, {
+        ok: false,
+        error: "web_bridge_materialize_failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  if (method === "POST" && path === "/mcp-clients/auto-install") {
+    if (container.missionControl.isWriteFreezeActive()) {
+      return sendJson(res, 409, {
+        error: "write_freeze_active",
+        message: "Mission Control write freeze is active.",
+      });
+    }
+    const body = await readJsonBody(req);
+    try {
+      const resolved = resolveMcpClientTarget(
+        typeof body?.fleetId === "string" ? body.fleetId : undefined,
+        typeof body?.publicUrl === "string" ? body.publicUrl : undefined,
+      );
+      const dashboardOrigin = `http://127.0.0.1:${container.config.server.dashboard.port}`;
+      const unpackedDir = join(homedir(), ".folderforge", "web-bridge-extension");
+      try {
+        materializeWebBridgeExtensionDir(unpackedDir, resolved.target, dashboardOrigin);
+      } catch {
+        // Non-fatal if home directory is read-only in restricted sandbox
+      }
+      const allowedSet = new Set<string>(ALL_LOCAL_MCP_CLIENT_IDS);
+      const requestedClients: LocalMcpClientId[] | undefined = Array.isArray(body?.clients)
+        ? (body.clients as unknown[]).filter(
+            (id): id is LocalMcpClientId => typeof id === "string" && allowedSet.has(id),
+          )
+        : undefined;
+      const createIfMissing =
+        typeof body?.createIfMissing === "boolean"
+          ? body.createIfMissing
+          : requestedClients !== undefined && requestedClients.length > 0;
+      const results = autoInstallLocalMcpClients(resolved.target, {
+        ...(requestedClients && requestedClients.length > 0 ? { clients: requestedClients } : {}),
+        createIfMissing,
+      });
+      const installedCount = results.filter(
+        (r) => r.ok && (r.action === "installed" || r.action === "updated"),
+      ).length;
+      container.audit.record({
+        type: "mcp_client_auto_install",
+        summary: `installed=${installedCount} server=${resolved.target.serverName}`,
+      });
+      return sendJson(res, 200, {
+        ok: results.every((r) => r.ok || r.action === "skipped"),
+        installedCount,
+        results,
+      });
+    } catch (err) {
+      return sendJson(res, 400, {
+        ok: false,
+        error: "mcp_clients_install_failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  if (method === "GET" && path === "/mcp-clients/bundle.mcpb") {
+    try {
+      const resolved = resolveMcpClientTarget(
+        url.searchParams.get("fleetId") ?? undefined,
+        url.searchParams.get("publicUrl") ?? undefined,
+      );
+      const zipBuf = buildClaudeDesktopMcpbBundle(resolved.target);
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-disposition": `attachment; filename="${resolved.target.serverName}.mcpb"`,
+        "content-length": String(zipBuf.byteLength),
+        "cache-control": "no-store",
+      });
+      res.end(zipBuf);
+      return;
+    } catch (err) {
+      return sendJson(res, 400, {
+        error: "mcpb_bundle_failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  if (method === "GET" && path === "/mcp-clients/chrome-extension.zip") {
+    try {
+      const resolved = resolveMcpClientTarget(
+        url.searchParams.get("fleetId") ?? undefined,
+        url.searchParams.get("publicUrl") ?? undefined,
+      );
+      const dashboardOrigin = `http://127.0.0.1:${container.config.server.dashboard.port}`;
+      const zipBuf = buildWebBridgeExtensionZip(resolved.target, dashboardOrigin);
+      res.writeHead(200, {
+        "content-type": "application/zip",
+        "content-disposition": 'attachment; filename="FolderForge-1Click-Web-Bridge.zip"',
+        "content-length": String(zipBuf.byteLength),
+        "cache-control": "no-store",
+      });
+      res.end(zipBuf);
+      return;
+    } catch (err) {
+      return sendJson(res, 400, {
+        error: "web_bridge_zip_failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   const fleetAuthMatch = /^\/fleet\/([^/]+)\/auth$/.exec(path);

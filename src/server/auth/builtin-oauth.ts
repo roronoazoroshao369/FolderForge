@@ -53,10 +53,12 @@ export interface BuiltinOAuthGateway {
   /** Verify an "ffoa_..." bearer token issued by this gateway. Returns undefined if invalid/expired. */
   verifyAccessToken(bearerToken: string): VerifiedBuiltinOAuthAccess | undefined;
   /**
-   * Constant-time check whether `pathname` (e.g. "/mcp/k_<secret>") or query `?access_key=k_<secret>`
-   * matches `credentials.secretPathSegment` for `mcpPath` ("/mcp").
+   * Constant-time check whether `pathname` (e.g. "/mcp/k_<secret>" or "/mcp/gemini/k_<secret>")
+   * or query `?access_key=k_<secret>` matches `credentials.secretPathSegment`.
    */
   matchesSecretPath(pathname: string, searchParams?: URLSearchParams): boolean;
+  /** True when a valid secret-path request specifically targets the `/mcp/gemini` surface. */
+  isGeminiSecretPath(pathname: string, searchParams?: URLSearchParams): boolean;
   /** Build RFC 9728 WWW-Authenticate header value for 401 responses on /mcp. */
   buildWwwAuthenticateChallenge(req: IncomingMessage): string;
 }
@@ -242,17 +244,21 @@ export function createBuiltinOAuthGateway(options: BuiltinOAuthOptions): Builtin
 
   const activeAuthorizationCodes = new Map<string, StoredAuthorizationCode>();
 
+  const geminiMcpPath = mcpPath === "/" ? "/gemini" : `${mcpPath}/gemini`;
   const oauthAsPaths = new Set<string>([
     "/.well-known/oauth-authorization-server",
     `/.well-known/oauth-authorization-server${mcpPath === "/" ? "" : mcpPath}`,
+    `/.well-known/oauth-authorization-server${geminiMcpPath}`,
   ]);
   const openIdPaths = new Set<string>([
     "/.well-known/openid-configuration",
     `/.well-known/openid-configuration${mcpPath === "/" ? "" : mcpPath}`,
+    `/.well-known/openid-configuration${geminiMcpPath}`,
   ]);
   const protectedResourcePaths = new Set<string>([
     "/.well-known/oauth-protected-resource",
     `/.well-known/oauth-protected-resource${mcpPath === "/" ? "" : mcpPath}`,
+    `/.well-known/oauth-protected-resource${geminiMcpPath}`,
   ]);
 
   function isManagedPathname(pathname: string): boolean {
@@ -583,16 +589,17 @@ export function createBuiltinOAuthGateway(options: BuiltinOAuthOptions): Builtin
       return [...defaultScopes];
     }
     const tokens = deduplicateNonEmpty(rawScope.split(/[\s,]+/));
+    const wantsOffline = tokens.includes("offline_access");
     if (tokens.length === 0 || tokens.includes("mcp")) {
-      return [...defaultScopes];
+      return wantsOffline ? [...defaultScopes, "offline_access"] : [...defaultScopes];
     }
 
     const matchingDefault = tokens.filter((scope) => defaultScopes.includes(scope));
     if (matchingDefault.length > 0) {
-      return matchingDefault;
+      return wantsOffline ? [...matchingDefault, "offline_access"] : matchingDefault;
     }
 
-    return [...defaultScopes];
+    return wantsOffline ? [...defaultScopes, "offline_access"] : [...defaultScopes];
   }
 
   function handleDiscoveryMetadata(
@@ -601,11 +608,15 @@ export function createBuiltinOAuthGateway(options: BuiltinOAuthOptions): Builtin
     pathname: string,
   ): void {
     const origin = resolveRequestPublicOrigin(req);
+    const advertisedScopes = defaultScopes.includes("offline_access")
+      ? defaultScopes
+      : [...defaultScopes, "offline_access"];
+    const targetResourcePath = pathname.endsWith("/gemini") ? geminiMcpPath : mcpPath;
     if (protectedResourcePaths.has(pathname)) {
       sendJson(res, 200, {
-        resource: `${origin}${mcpPath}`,
+        resource: `${origin}${targetResourcePath}`,
         authorization_servers: [origin],
-        scopes_supported: defaultScopes,
+        scopes_supported: advertisedScopes,
         bearer_methods_supported: ["header"],
         resource_name: serverName,
       });
@@ -618,7 +629,7 @@ export function createBuiltinOAuthGateway(options: BuiltinOAuthOptions): Builtin
       authorization_endpoint: `${origin}/oauth/authorize`,
       token_endpoint: `${origin}/oauth/token`,
       registration_endpoint: `${origin}/oauth/register`,
-      scopes_supported: defaultScopes,
+      scopes_supported: advertisedScopes,
       response_types_supported: ["code"],
       response_modes_supported: ["query"],
       grant_types_supported: ["authorization_code", "refresh_token", "client_credentials"],
@@ -628,7 +639,7 @@ export function createBuiltinOAuthGateway(options: BuiltinOAuthOptions): Builtin
         "none",
       ],
       code_challenge_methods_supported: ["S256", "plain"],
-      service_documentation: `${origin}${mcpPath}`,
+      service_documentation: `${origin}${targetResourcePath}`,
       ...(isOpenId
         ? {
             subject_types_supported: ["public"],
@@ -1408,43 +1419,75 @@ export function createBuiltinOAuthGateway(options: BuiltinOAuthOptions): Builtin
     },
 
     matchesSecretPath(pathname: string, searchParams?: URLSearchParams): boolean {
-      let cleanPath = pathname;
-      let effectiveParams = searchParams;
+      const parsed = extractSecretPathCandidate(pathname, searchParams, mcpPath, geminiMcpPath);
+      return constantTimeEqual(parsed.candidateSecret, credentials.secretPathSegment);
+    },
 
-      const queryIdx = pathname.indexOf("?");
-      if (queryIdx !== -1) {
-        cleanPath = pathname.slice(0, queryIdx);
-        if (effectiveParams === undefined) {
-          effectiveParams = new URLSearchParams(pathname.slice(queryIdx + 1));
-        }
-      }
-
-      const normalizedInputPath =
-        cleanPath.length > 1 ? cleanPath.replace(/\/+$/, "") || "/" : cleanPath;
-      const secretPrefix = mcpPath === "/" ? "/" : `${mcpPath}/`;
-
-      let candidateSecret = "";
-      if (normalizedInputPath.startsWith(secretPrefix)) {
-        const remainder = normalizedInputPath.slice(secretPrefix.length);
-        if (remainder.length > 0 && !remainder.includes("/")) {
-          candidateSecret = safeDecodePathSegment(remainder);
-        }
-      } else if (normalizedInputPath === mcpPath && effectiveParams !== undefined) {
-        const querySecret = effectiveParams.get("access_key");
-        if (querySecret !== null) {
-          candidateSecret = querySecret;
-        }
-      }
-
-      return constantTimeEqual(candidateSecret, credentials.secretPathSegment);
+    isGeminiSecretPath(pathname: string, searchParams?: URLSearchParams): boolean {
+      const parsed = extractSecretPathCandidate(pathname, searchParams, mcpPath, geminiMcpPath);
+      return (
+        parsed.isGemini &&
+        constantTimeEqual(parsed.candidateSecret, credentials.secretPathSegment)
+      );
     },
 
     buildWwwAuthenticateChallenge(req: IncomingMessage): string {
       const origin = resolveRequestPublicOrigin(req);
-      const metadataPath = `/.well-known/oauth-protected-resource${mcpPath === "/" ? "" : mcpPath}`;
+      const reqPath = (req.url ?? "/").split("?")[0] ?? "/";
+      const isGem = reqPath === geminiMcpPath || reqPath.startsWith(`${geminiMcpPath}/`);
+      const metadataPath = `/.well-known/oauth-protected-resource${isGem ? geminiMcpPath : mcpPath === "/" ? "" : mcpPath}`;
       return `Bearer realm="${escapeHeaderQuotes(serverName)}", resource_metadata="${origin}${metadataPath}", scope="${defaultScopes.join(" ")}"`;
     },
   };
+}
+
+function extractSecretPathCandidate(
+  pathname: string,
+  searchParams: URLSearchParams | undefined,
+  mcpPath: string,
+  geminiMcpPath: string,
+): { candidateSecret: string; isGemini: boolean } {
+  let cleanPath = pathname;
+  let effectiveParams = searchParams;
+
+  const queryIdx = pathname.indexOf("?");
+  if (queryIdx !== -1) {
+    cleanPath = pathname.slice(0, queryIdx);
+    if (effectiveParams === undefined) {
+      effectiveParams = new URLSearchParams(pathname.slice(queryIdx + 1));
+    }
+  }
+
+  const normalizedInputPath =
+    cleanPath.length > 1 ? cleanPath.replace(/\/+$/, "") || "/" : cleanPath;
+  const geminiPrefix = `${geminiMcpPath}/`;
+  const secretPrefix = mcpPath === "/" ? "/" : `${mcpPath}/`;
+
+  if (normalizedInputPath.startsWith(geminiPrefix)) {
+    const remainder = normalizedInputPath.slice(geminiPrefix.length);
+    if (remainder.length > 0 && !remainder.includes("/")) {
+      return { candidateSecret: safeDecodePathSegment(remainder), isGemini: true };
+    }
+    return { candidateSecret: "", isGemini: true };
+  }
+  if (normalizedInputPath === geminiMcpPath && effectiveParams !== undefined) {
+    const querySecret = effectiveParams.get("access_key");
+    if (querySecret !== null) {
+      return { candidateSecret: querySecret, isGemini: true };
+    }
+  }
+  if (normalizedInputPath.startsWith(secretPrefix)) {
+    const remainder = normalizedInputPath.slice(secretPrefix.length);
+    if (remainder.length > 0 && !remainder.includes("/")) {
+      return { candidateSecret: safeDecodePathSegment(remainder), isGemini: false };
+    }
+  } else if (normalizedInputPath === mcpPath && effectiveParams !== undefined) {
+    const querySecret = effectiveParams.get("access_key");
+    if (querySecret !== null) {
+      return { candidateSecret: querySecret, isGemini: false };
+    }
+  }
+  return { candidateSecret: "", isGemini: false };
 }
 
 function deriveSubKey(primaryCredential: string, domainContext: string) {

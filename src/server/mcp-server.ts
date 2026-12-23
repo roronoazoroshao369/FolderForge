@@ -33,9 +33,110 @@ import { buildBearerChallenge } from './auth/oauth.js';
 import { oauthRequestExpiry } from './auth/request-lifetime.js';
 import { McpPromptCatalog } from './mcp-prompts.js';
 import { canReadMcpResource, McpResourceCatalog, McpResourceSubscriptions } from './mcp-resources.js';
-import { GATEWAY_CALL_TOOL } from '../tools/adaptive-surface.js';
+import {
+  ADAPTIVE_SURFACE_TOOLS,
+  GATEWAY_CALL_TOOL,
+  GATEWAY_MANIFEST_TOOL,
+} from '../tools/adaptive-surface.js';
 import { TASK_PRESETS } from '../tools/task-presets.js';
 import { managedTaskAuthority, managedWorkflowAuthoritySha256, type ManagedAuthorityGuard } from './managed-authority.js';
+
+/**
+ * Google Gemini Web Custom MCP Server enforces a strict `<= 100` advertised tool
+ * ceiling on `tools/list`. When a client connects to `/mcp/gemini`, we advertise
+ * up to 85 high-signal core + creative + sensory + facade tools (always including
+ * `mcp_tool_search`, `tool_manifest`, and `call_runtime_tool`) while keeping 100%
+ * of the full catalog reachable at runtime.
+ */
+export const GEMINI_MAX_ADVERTISED_TOOLS = 85;
+
+const GEMINI_PRIORITY_TOOLS: readonly string[] = [
+  ...ADAPTIVE_SURFACE_TOOLS,
+  'vision_ocr',
+  'web_search',
+  'web_fetch_clean',
+  'pdf_read_deep',
+  'office_workbook_pro',
+  'tts_speak',
+  'audio_listen',
+  'stt_transcribe',
+  'os_notify',
+  'autonomy_schedule',
+  'memory_semantic_search',
+  'memory_list',
+  'memory_read',
+  'memory_write',
+  'desktop_screenshot',
+  'desktop_input',
+  'desktop_window_list',
+  'desktop_window_focus',
+  'desktop_clipboard',
+  'desktop_a11y_tree',
+  'browser_open',
+  'browser_click',
+  'browser_type',
+  'browser_screenshot',
+  'sprite_atlas_pack',
+  'pbr_map_from_image',
+  'ldtk_level_edit',
+  'sfx_synthesize',
+  'asset_gltf_optimize',
+  'cc0_asset_fetch',
+  'game_balance_sim',
+  'narrative_audit',
+  'blender_scene_inspect',
+  'blender_scene_edit',
+  'blender_render_preview',
+  'creative_svg_document',
+  'media_probe',
+  'media_ffmpeg_process',
+  'office_document_convert',
+];
+
+export function curateGeminiSurfaceTools(
+  registry: ToolRegistry,
+  candidateTools: ToolDefinition[],
+  options?: { includeGatewayPair?: boolean },
+): ToolDefinition[] {
+  const byName = new Map<string, ToolDefinition>(candidateTools.map((t) => [t.name, t]));
+  // Ensure the gateway pair & semantic router are always available on `/mcp/gemini`
+  // even if the active preset omitted them (unless caller is a read-only modern adapter).
+  const gatewayNames =
+    options?.includeGatewayPair === false
+      ? ['mcp_tool_search', GATEWAY_MANIFEST_TOOL]
+      : ['mcp_tool_search', GATEWAY_CALL_TOOL, GATEWAY_MANIFEST_TOOL];
+  for (const gatewayName of gatewayNames) {
+    if (!byName.has(gatewayName)) {
+      const regTool = registry.get(gatewayName);
+      if (regTool && regTool.audience === 'agent') {
+        byName.set(gatewayName, regTool);
+      }
+    }
+  }
+
+  const selected: ToolDefinition[] = [];
+  const chosen = new Set<string>();
+  const tryPush = (tool: ToolDefinition | undefined): void => {
+    if (!tool || chosen.has(tool.name) || selected.length >= GEMINI_MAX_ADVERTISED_TOOLS) return;
+    chosen.add(tool.name);
+    selected.push(tool);
+  };
+
+  for (const priorityName of GEMINI_PRIORITY_TOOLS) {
+    tryPush(byName.get(priorityName));
+  }
+  // Always prioritize mounted 2-slot child MCP facades (`*__list_tools`, `*__call_tool`).
+  for (const tool of candidateTools) {
+    if (tool.name.endsWith('__list_tools') || tool.name.endsWith('__call_tool')) {
+      tryPush(tool);
+    }
+  }
+  for (const tool of candidateTools) {
+    if (selected.length >= GEMINI_MAX_ADVERTISED_TOOLS) break;
+    tryPush(tool);
+  }
+  return selected;
+}
 
 const MAX_MUTATION_REPLAY_ENTRIES = 256;
 
@@ -101,6 +202,12 @@ export interface McpServerInfo {
    * routing hint. Default false: other presets keep their existing surface.
    */
   hideScopeInsufficientTools?: boolean;
+  /**
+   * Surface profile hint for client-specific MCP endpoints (e.g. `/mcp/gemini`
+   * caps `tools/list` to `<= 85` advertised tools while keeping 100% of tools
+   * discoverable via `mcp_tool_search` and callable via `call_runtime_tool`).
+   */
+  surfaceProfile?: 'gemini';
   /** Shared runtime state for resources, prompts, and durable MCP tasks. */
   container?: Container;
   /** Private authenticated managed-child request guard. */
@@ -192,6 +299,9 @@ export function createMcpServer(registry: ToolRegistry, info: McpServerInfo): Se
         'are hints only. Resources expose bounded live state, prompts encode ' +
         'governed engineering workflows, and task-augmented tool calls remain ' +
         'principal-bound and use the same policy pipeline.' +
+        (info.surfaceProfile === 'gemini'
+          ? ' [Gemini Surface]: tools/list advertises the curated core (<=85 tools) to stay within client schema caps; use `mcp_tool_search`, `tool_manifest`, and `call_runtime_tool` to discover and execute 100% of FolderForge tools.'
+          : '') +
         rootsLine,
     }
   );
@@ -309,10 +419,14 @@ export function createMcpServer(registry: ToolRegistry, info: McpServerInfo): Se
     const adaptiveActive =
       activeTools.some((t) => t.name === GATEWAY_CALL_TOOL) &&
       activeTools.every((t) => adaptiveSurfaceNames.has(t.name));
-    const listedTools =
+    const scopeFilteredTools =
       (hideScopeInsufficient || adaptiveActive) && principal.authMode === 'oauth'
         ? activeTools.filter((t) => hasRequiredScopes(t, principal))
         : activeTools;
+    const listedTools =
+      info.surfaceProfile === 'gemini'
+        ? curateGeminiSurfaceTools(registry, scopeFilteredTools)
+        : scopeFilteredTools;
     const tools: Tool[] = listedTools.map((t) => {
       const tool: Tool = {
         name: t.name,

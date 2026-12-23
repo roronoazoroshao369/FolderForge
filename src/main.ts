@@ -823,7 +823,11 @@ async function main(): Promise<void> {
   }
   assertManagedAttachment(container.projectRoot());
 
-  const makeServer = (principal: ToolPrincipal = STDIO_AGENT_PRINCIPAL, guard?: ManagedAuthorityGuard) =>
+  const makeServer = (
+    principal: ToolPrincipal = STDIO_AGENT_PRINCIPAL,
+    guard?: ManagedAuthorityGuard,
+    options?: { surfaceProfile?: "gemini" },
+  ) =>
     createMcpServer(registry, {
       name: config.server.name,
       version: VERSION,
@@ -831,6 +835,7 @@ async function main(): Promise<void> {
       principal: withExecutionContext(principal, container.projectRoot()),
       // Adaptive surface: OAuth tools/list hides scope-insufficient tools.
       hideScopeInsufficientTools: effectivePreset === "adaptive",
+      ...(options?.surfaceProfile ? { surfaceProfile: options.surfaceProfile } : {}),
       ...(guard ? { managedAuthority: guard } : {}),
       container,
     });
@@ -958,13 +963,14 @@ async function main(): Promise<void> {
       workspaceBinding: { root: config.workspace.defaultProject, currentRoot: () => container.projectRoot() },
       protocolMode: config.server.mcpProtocol?.mode ?? 'legacy',
       ...(managedClient ? { managedAuthority: (principal: ToolPrincipal, digest: string) => managedClient.authorize(principal, digest) } : {}),
-      modernServerFactory: (principal, guard) => createModernMcpServer(registry, {
+      modernServerFactory: (principal, guard, options) => createModernMcpServer(registry, {
         name: config.server.name,
         version: VERSION,
         principal: withExecutionContext(principal, container.projectRoot()),
         container,
         allowedToolNames: modernAllowedToolNames,
         ...(guard ? { managedAuthority: guard } : {}),
+        ...(options?.surfaceProfile ? { surfaceProfile: options.surfaceProfile } : {}),
       }),
 
       host: httpHost,

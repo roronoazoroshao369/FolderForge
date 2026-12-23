@@ -142,9 +142,18 @@ node scripts/check-roadmap-coverage.mjs
 
 ---
 
-## 6. Tổng hợp các năng lực chuyên sâu đã tích hợp sẵn (Wave 1 → Wave 5: Boutique Studio, Asset/Graphics/Game Suite & 1-Click MCP Hub)
+## 6. Tổng hợp các năng lực chuyên sâu đã tích hợp sẵn (Wave 1 → Wave 6: 390 Công Cụ Gốc + 16 MCP Đồ Họa/Game + 1-Click Auto-Connect & Giác Quan Cơ Thể AI)
 
+- **1-Click MCP Auto-Installer & Chrome/Edge Web Bridge (`Web AI / OAuth 2.0` -> `1-Click MCP Hub`)**:
+  - **Nhóm AI cài trên máy (`Claude Desktop`, `Cursor`, `VS Code`, `Windsurf`, `Claude Code`, `Gemini CLI`, `Codex CLI`)**: Bấm **`Tự gắn vào tất cả AI trên máy`** để tự tạo bản sao lưu `.folderforge.bak` và ghi cấu hình MCP an toàn (`0600`) không cần sửa tay JSON/TOML, hoặc mở thẳng giao thức `cursor://`, `vscode:`, gói `.mcpb`.
+  - **Nhóm Web AI (`Google Gemini Web`, `Claude.ai`, `ChatGPT`)**: Cổng chuyên biệt **`/mcp/gemini`** (và **`/mcp/gemini/k_<secret>`**) tự động giới hạn quảng bá `<=85` tools kèm Gateway tới toàn bộ `390` tools (giúp Gemini Web không bao giờ vướng trần `100` tools), đi kèm tiện ích **`FolderForge-1Click-Web-Bridge.zip`** (khởi tạo thư mục giải nén sẵn `0700`/`0600` tại `~/.folderforge/web-bridge-extension`, không lộ khóa qua URL hay `web_accessible_resources`) tự động điền sạch 8 ô OAuth chỉ với 1 cú nhấp.
 - **Default OS-Root Fleet Đa nền tảng (`win32`, `linux`, `darwin`)**: Mặc định mở thư mục gốc hệ điều hành (`C:\` + khám phá ổ đĩa `D:\..Z:\` trên Windows; `/` trên Linux & macOS), tương thích đầy đủ các mount point con mà vẫn bảo vệ nghiêm ngặt kho `operator-consent` và khóa cá nhân `.ssh`/`.aws`.
+- **11 Giác Quan, Đôi Tay Văn Phòng, Phản Xạ Tự Động & Trí Nhớ Dài Hạn Cho Cơ Thể AI (Wave 6 — Đa Nền Tảng Windows / macOS / Linux)**:
+  - `vision_ocr`: Đôi mắt nhận diện chữ (OCR tiếng Việt & Anh qua `tesseract` / Windows WinRT `Windows.Media.Ocr` / fallback lưới tương phản PNG) kèm định vị chính xác tọa độ nút bấm `{ clickX, clickY }`.
+  - `web_search` & `web_fetch_clean`: Tìm kiếm Internet tốc độ cao (DuckDuckGo / SearXNG) và đọc trang web sạch sang Markdown có tường lửa chống SSRF & DNS Rebinding.
+  - `pdf_read_deep` & `office_workbook_pro`: Đọc sâu PDF đa trang (3 tầng `pdftotext` / `pypdf` / thuần TypeScript) và đọc/ghi trực tiếp Excel `.xlsx` (kèm công thức `=SUM(...)`) + Word `.docx` (tiêu đề, đoạn văn, bảng biểu) thuần TypeScript không phụ thuộc LibreOffice.
+  - `tts_speak`, `audio_listen` & `stt_transcribe`: Phát giọng nói tự nhiên trên Windows SAPI / macOS `say` / Linux `espeak-ng` (kèm fallback sóng âm `.wav` `AudioContent`), thu âm micro/loopback qua `ffmpeg`, và nhận diện giọng nói offline (Whisper / Windows SpeechRecognition / VAD).
+  - `os_notify`, `autonomy_schedule` & `memory_semantic_search`: Bắn thông báo nổi hệ điều hành + Webhook HTTPS (nâng cấp phê duyệt `HIGH`-risk và chống SSRF khi gửi ra ngoài), hẹn giờ định kỳ + canh sự kiện tệp `fs.watch` (chống lỗi khóa tệp `EPERM`/`EBUSY` trên Windows), và trí nhớ ngữ nghĩa dài hạn liên dự án (`~/.folderforge/brain.sqlite` dùng `node:sqlite` FTS5 BM25 song ngữ Việt – Anh).
 - **8 Công cụ Đồ họa 2D/3D, Tài nguyên CC0, Âm thanh SFX & Thiết kế Game Thuần TypeScript (Chạy Offline 100% — Không cần cài Python/C++)**:
   - `sprite_atlas_pack`: Đóng gói Sprite Sheet thuật toán MaxRects, cắt viền trong suốt (`trimAlpha`), viền chống lem màu (`extrude`), tâm chân nhân vật, 9-slice UI, xuất `.png` + JSON Phaser/PixiJS + Godot 4 `SpriteFrames` (`.tres`).
   - `pbr_map_from_image`: Sinh bản đồ vật liệu 2.5D PBR (`Normal Map` Scharr+Sobel hỗ trợ chuẩn OpenGL `+Y` & DirectX `-Y`, `Roughness`, `Cavity AO`, `Height`) và Godot `CanvasTexture` `.tres` trực tiếp từ ảnh `.png`.
@@ -155,7 +164,7 @@ node scripts/check-roadmap-coverage.mjs
   - `game_balance_sim`: Mô phỏng Monte Carlo có hạt giống cố định kiểm định cân bằng chiến đấu (`combat_ttk`, ma trận tỉ lệ thắng, DPS thực tế) và đường cong kinh tế (`economy_curve` P10/P50/P90, phát hiện điểm nghẽn cày cuốc & lạm phát).
   - `narrative_audit`: Kiểm định tĩnh đồ thị hội thoại `.ink` và `.yarn` (phát hiện nhánh cụt `deadEndNodes`, node mồ côi `unreachableNodes`, lỗi lựa chọn một lần tại hub lặp và xuất bảng dịch thuật `.csv`).
 - **1-Click Creative, Asset & Game MCP Hub (`Plugins` — 16 Preset Chuẩn Facade BM25)**: Gắn chỉ với 1 cú nhấp chuột **Blender Live**, **Blockbench**, **MagicaVoxel**, **Asset-Gate 75k+ CC0**, **OpenSCAD**, **Unity MCP**, **Unreal Engine 5**, **Bevy BRP**, **PlayCanvas**, **Aseprite/LibreSprite**, **Tiled**, **Krita**, **GIMP 3**, **Penpot/Rive UI**, **ComfyUI Local** và **Kokoro-82M Offline Voice** (mỗi MCP chỉ tốn đúng 2 slot Facade `<id>__list_tools` + `<id>__call_tool`, tự bọc `cmd.exe /d /s /c` an toàn trên Windows).
-- **Không giới hạn số lượng AI dùng đồng thời & Không giới hạn giác quan (`unrestricted`)**: Streamable HTTP MCP `:7410/mcp` cho phép vô hạn phiên AI kết nối cùng lúc, trần gói tin JSON-RPC `16 MB`, cùng đầy đủ **Desktop Computer-Use (`desktop_*`)**, **Scoped Host Capability Broker (`capability_grant_*`)**, **Blender Headless (`blender_*`)**, **Media/Office (`media_*`, `office_document_convert`)** và **Godot 4 (`game_*`)**.
+- **Không giới hạn số lượng AI dùng đồng thời & Không giới hạn giác quan (`unrestricted` — `390` công cụ gốc)**: Streamable HTTP MCP `:7410/mcp` (và `:7410/mcp/gemini` `<=85` tools cho Gemini Web) cho phép vô hạn phiên AI kết nối cùng lúc, trần gói tin JSON-RPC `16 MB`, cùng đầy đủ **Desktop Computer-Use (`desktop_*`)**, **Scoped Host Capability Broker (`capability_grant_*`)**, **Blender Headless (`blender_*`)**, **Media/Office (`media_*`, `office_document_convert`)** và **Godot 4 (`game_*`)**.
 
 ---
 

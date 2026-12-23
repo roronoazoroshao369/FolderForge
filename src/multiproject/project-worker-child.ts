@@ -67,11 +67,16 @@ process.on("message", (data: unknown) => {
     const registry = buildRegistry(localContainer);
     const active = resolveActiveTools(registry, { preset: toolsPreset });
     if (active) registry.setActive(active);
-    const makeServer = (principal: ToolPrincipal) =>
+    const makeServer = (
+      principal: ToolPrincipal,
+      _guard?: unknown,
+      options?: { surfaceProfile?: "gemini" },
+    ) =>
       createMcpServer(registry, {
         name: "folderforge-project-worker", version: readFolderForgeVersion(),
         principal: withExecutionContext(principal, message.projectRoot),
         roots: [message.projectRoot], container: localContainer,
+        ...(options?.surfaceProfile ? { surfaceProfile: options.surfaceProfile } : {}),
       });
     const allowedToolNames = new Set(registry.listAgentActive().map((tool) => tool.name));
     server = await startHttpTransport(makeServer, {
@@ -79,11 +84,12 @@ process.on("message", (data: unknown) => {
       host: "127.0.0.1", port: 0, path: "/mcp",
       protocolMode: "dual", authMode: "token", token: message.token,
       requireAuth: true, corsOrigins: [],
-      modernServerFactory: (principal) =>
+      modernServerFactory: (principal, _guard, options) =>
         createModernMcpServer(registry, {
           name: "folderforge-project-worker", version: readFolderForgeVersion(),
           principal: withExecutionContext(principal, message.projectRoot),
           container: localContainer, allowedToolNames,
+          ...(options?.surfaceProfile ? { surfaceProfile: options.surfaceProfile } : {}),
         }),
     });
     const address = server.address();

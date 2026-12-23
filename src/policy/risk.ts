@@ -413,4 +413,17 @@ export const TOOL_RISK: Record<string, RiskLevel> = {
   game_balance_sim: 'LOW',
   narrative_audit: 'LOW',
   tunnel_providers: 'LOW',
+
+  // Wave 6 Sensory Vision, Fast Web, Pro Office, Embodiment Audio, OS Reflexes & Semantic Memory tools
+  vision_ocr: 'LOW',
+  web_search: 'LOW',
+  web_fetch_clean: 'LOW',
+  pdf_read_deep: 'LOW',
+  office_workbook_pro: 'MEDIUM',
+  tts_speak: 'LOW',
+  audio_listen: 'MEDIUM',
+  stt_transcribe: 'LOW',
+  os_notify: 'LOW',
+  autonomy_schedule: 'MEDIUM',
+  memory_semantic_search: 'LOW',
 };

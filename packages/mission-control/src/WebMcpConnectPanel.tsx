@@ -30,6 +30,7 @@ import {
 import { api } from './api';
 import { CloudflareQuickConnect } from './CloudflareQuickConnect';
 import { CustomDomainDnsNoticeCard } from './cloudflare-ui-helpers';
+import { OneClickMcpLauncher } from './OneClickMcpLauncher';
 import { Banner, Button, Code, ErrorNote, cx, useToast } from './ui';
 
 export interface TunnelReachabilitySnapshot {
@@ -63,6 +64,7 @@ export interface WebMcpConnectInfo {
   tunnelReachabilityWarning?: string;
   reachability?: TunnelReachabilitySnapshot;
   mcpEndpoint: string;
+  geminiMcpEndpoint?: string;
   builtinOAuth?: {
     clientId: string;
     clientSecret: string;
@@ -76,6 +78,7 @@ export interface WebMcpConnectInfo {
     basicAuthSupported: boolean;
   };
   secretPathMcpUrl?: string;
+  geminiSecretPathMcpUrl?: string;
   rawPublicNoAuthUrl?: string;
 }
 
@@ -1374,6 +1377,20 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
         </div>
       ) : null}
 
+      {/* Wave 6: 1-Click Auto-Connect Command Deck (Desktop IDEs/CLIs + Web AI Auto-Fill Bridge) */}
+      <OneClickMcpLauncher
+        fleetId={trimmedFleetId}
+        publicUrl={effectivePublicUrl}
+        mcpEndpoint={info.mcpEndpoint}
+        secretPathMcpUrl={info.secretPathMcpUrl}
+        geminiSecretPathMcpUrl={info.geminiSecretPathMcpUrl}
+        approvalPin={builtinOAuth?.approvalPin}
+        isPublicTunnel={info.isPublicTunnel}
+        onRequestStartTunnel={props.onRequestStartTunnel}
+        onCopyField={handleCopy}
+        copiedKey={copiedKey}
+      />
+
       {/* 3 Clean Segmented Tabs — Zero Label Truncation at 768px–820px */}
       <div
         role="tablist"
@@ -1449,8 +1466,9 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
               <div className="grid gap-1.5">
                 <p className="m-0 text-xs leading-relaxed text-fg">
                   Mở hộp thoại <strong>Thêm máy chủ MCP</strong> trên Gemini →
-                  chọn <strong>OAuth 2.0</strong> → bấm <strong>Copy</strong>{' '}
-                  từng dòng 01 → 07 bên dưới dán sang tương ứng:
+                  chọn <strong>OAuth 2.0</strong> → dùng tiện ích{' '}
+                  <strong>1-Click Web Bridge</strong> phía trên để tự điền, hoặc
+                  bấm <strong>Copy</strong> từng dòng 01 → 07 bên dưới:
                 </p>
                 <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-secondary">
                   <span className="rounded-[4px] border border-border-soft bg-panel px-1.5 py-0.5 text-accent">
@@ -1465,7 +1483,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
                       : 'CLIENT BODY AUTH'}
                   </span>
                   <span className="rounded-[4px] border border-border-soft bg-panel px-1.5 py-0.5">
-                    ZERO EXTERNAL IDP
+                    GEMINI &lt;=85 GATEWAY ✓
                   </span>
                 </div>
               </div>
@@ -1474,10 +1492,20 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
             <div className="grid min-w-0 gap-2">
               <CopyFieldRow
                 stepNumber="01"
-                viLabel="URL máy chủ MCP"
-                enLabel="Server URL"
+                viLabel="URL máy chủ MCP (Chuẩn / Claude / ChatGPT)"
+                enLabel="Server URL (Full Catalog)"
                 value={info.mcpEndpoint}
                 copyId="oauth-01-mcp-url"
+                copiedKey={copiedKey}
+                onCopy={handleCopy}
+              />
+
+              <CopyFieldRow
+                stepNumber="01G"
+                viLabel="URL tối ưu cho Gemini Web (<=85 tools + Gateway)"
+                enLabel="Gemini Server URL (/mcp/gemini)"
+                value={info.geminiMcpEndpoint ?? `${info.baseUrl}/mcp/gemini`}
+                copyId="oauth-01g-gemini-url"
                 copiedKey={copiedKey}
                 onCopy={handleCopy}
               />
@@ -1742,6 +1770,53 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
                   </span>
                 </Button>
               </div>
+
+              {info.geminiSecretPathMcpUrl ? (
+                <div className="grid gap-2 rounded-[4px] border border-border-soft bg-panel p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] font-semibold tracking-wider text-accent">
+                      GOOGLE GEMINI WEB · /mcp/gemini (&lt;=100 TOOLS) · SECRET-PATH
+                    </span>
+                  </div>
+                  <p className="m-0 text-xs leading-relaxed text-secondary">
+                    Dành riêng cho <strong>Google Gemini Web</strong> khi chọn xác thực{' '}
+                    <strong>Không</strong> (giới hạn &lt;=100 công cụ trực tiếp + tự khám phá trọn bộ 390 công cụ qua <Code>mcp_tool_search</Code>):
+                  </p>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <div
+                      title={info.geminiSecretPathMcpUrl}
+                      className="min-w-0 flex-1 truncate rounded-[4px] border border-border-soft bg-bg px-3 py-2 font-mono text-xs text-accent select-all"
+                    >
+                      {info.geminiSecretPathMcpUrl}
+                    </div>
+                    <Button
+                      type="button"
+                      variant={
+                        copiedKey === 'noauth-gemini-secret-url' ? 'primary' : 'subtle'
+                      }
+                      size="sm"
+                      onClick={() =>
+                        handleCopy(
+                          'noauth-gemini-secret-url',
+                          info.geminiSecretPathMcpUrl ?? '',
+                          'Gemini Secret-Path URL (<=100 tools)',
+                        )
+                      }
+                    >
+                      {copiedKey === 'noauth-gemini-secret-url' ? (
+                        <Check size={13} className="text-accent" aria-hidden />
+                      ) : (
+                        <Copy size={13} aria-hidden />
+                      )}
+                      <span>
+                        {copiedKey === 'noauth-gemini-secret-url'
+                          ? 'Đã chép link Gemini'
+                          : 'Copy URL Gemini'}
+                      </span>
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : null}
 

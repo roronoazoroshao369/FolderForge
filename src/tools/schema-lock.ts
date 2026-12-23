@@ -505,6 +505,19 @@ export const FROZEN_TOOLS: readonly FrozenTool[] = [
   { name: 'game_balance_sim', mutates: false, risk: 'LOW' },
   { name: 'narrative_audit', mutates: true, risk: 'LOW' },
 
+  // --- Wave 6: Sensory Vision, Fast Web, Pro Office, Embodiment Audio, OS Reflexes & Semantic Memory ---
+  { name: 'vision_ocr', mutates: false, risk: 'LOW' },
+  { name: 'web_search', mutates: false, risk: 'LOW' },
+  { name: 'web_fetch_clean', mutates: false, risk: 'LOW' },
+  { name: 'pdf_read_deep', mutates: false, risk: 'LOW' },
+  { name: 'office_workbook_pro', mutates: true, risk: 'MEDIUM' },
+  { name: 'tts_speak', mutates: true, risk: 'LOW' },
+  { name: 'audio_listen', mutates: true, risk: 'MEDIUM' },
+  { name: 'stt_transcribe', mutates: false, risk: 'LOW' },
+  { name: 'os_notify', mutates: true, risk: 'LOW' },
+  { name: 'autonomy_schedule', mutates: true, risk: 'MEDIUM' },
+  { name: 'memory_semantic_search', mutates: false, risk: 'LOW' },
+
 ] as const;
 
 /** Set of frozen tool names for O(1) membership checks. */

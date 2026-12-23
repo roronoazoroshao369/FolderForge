@@ -308,13 +308,14 @@ async function defaultStartServer(
   });
   if (active) registry.setActive(active);
   const server = await startHttpTransport(
-    (principal) =>
+    (principal, _guard, options) =>
       createMcpServer(registry, {
         name: config.server.name,
         version,
         roots: config.workspace.allowedDirectories,
         principal,
         container,
+        ...(options?.surfaceProfile ? { surfaceProfile: options.surfaceProfile } : {}),
       }),
     {
       host: '127.0.0.1',

@@ -36,11 +36,18 @@ import { blenderTools } from './blender-tools.js';
 import { mediaOfficeTools } from './media-office-tools.js';
 import { creativeGame2dTools } from './creative-game-2d-tools.js';
 import { gameAudioAndDesignTools } from './game-audio-and-design-tools.js';
+import { sensoryVisionWebOfficeTools } from './sensory-vision-web-office-tools.js';
+import {
+  disposeAllAutonomySchedules,
+  embodimentAudioAutonomyTools,
+} from './embodiment-audio-autonomy-tools.js';
 import {
   ADAPTIVE_PRESET,
   ADAPTIVE_SURFACE_TOOLS,
   buildGatewayTools,
 } from './adaptive-surface.js';
+
+export { disposeAllAutonomySchedules };
 
 /**
  * Build the full tool registry with every group registered.
@@ -67,6 +74,8 @@ export function buildRegistry(container: Container): ToolRegistry {
     ...blenderTools(),
     ...mediaOfficeTools(),
     ...gameAudioAndDesignTools(),
+    ...sensoryVisionWebOfficeTools(),
+    ...embodimentAudioAutonomyTools(),
     ...desktopTools(),
     ...browserTools(),
     ...dbTools(),
@@ -182,7 +191,12 @@ export const GROUP_PRESETS: Record<string, string[]> = {
     'workspace', 'workflow', 'agent', 'file', 'search', 'terminal', 'process', 'git', 'build',
     'memory', 'security', 'code', 'browser', 'db', 'pkg', 'format', 'coverage', 'plugin',
     'artifact', 'distributed', 'marketplace', 'game', 'provision',
-    'tunnel', 'creative', 'media', 'desktop',
+    'tunnel', 'creative', 'media', 'sensory', 'desktop',
+  ],
+  // Full-body AI embodiment focus (Senses, Hands, Office, Web, Audio, Reflexes & Memory).
+  'full-body': [
+    'workspace', 'workflow', 'agent', 'file', 'search', 'terminal', 'process', 'git', 'code',
+    'memory', 'browser', 'desktop', 'creative', 'media', 'sensory', 'tunnel',
   ],
   // Godot game-development focus.
   godot: [
@@ -201,9 +215,9 @@ export const GROUP_PRESETS: Record<string, string[]> = {
   'unity-pro': [
     'workspace', 'workflow', 'agent', 'file', 'search', 'code', 'terminal', 'build', 'git', 'process', 'creative', 'media',
   ],
-  // Game Audio Synthesis, FFmpeg Media & VFX/Asset pipeline.
+  // Game Audio Synthesis, TTS/STT, FFmpeg Media & VFX/Asset pipeline.
   'audio-vfx': [
-    'workspace', 'file', 'search', 'terminal', 'process', 'creative', 'media',
+    'workspace', 'file', 'search', 'terminal', 'process', 'creative', 'media', 'sensory',
   ],
 };
 

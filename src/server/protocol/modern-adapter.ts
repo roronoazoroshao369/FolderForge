@@ -5,7 +5,7 @@ import type { Container } from '../../runtime/container.js';
 import { canReadMcpResource, McpResourceCatalog } from '../mcp-resources.js';
 import { McpPromptCatalog } from '../mcp-prompts.js';
 import { managedTaskAuthority, managedWorkflowAuthoritySha256, type ManagedAuthorityGuard } from '../managed-authority.js';
-import { toCallToolResult } from '../mcp-server.js';
+import { curateGeminiSurfaceTools, toCallToolResult } from '../mcp-server.js';
 
 /**
  * The official 2026 SDK handles version discovery, schema validation, JSON-RPC
@@ -14,7 +14,15 @@ import { toCallToolResult } from '../mcp-server.js';
  */
 export function createModernMcpServer(
   registry: ToolRegistry,
-  info: { name: string; version: string; principal: ToolPrincipal; container?: Container; allowedToolNames?: ReadonlySet<string>; managedAuthority?: ManagedAuthorityGuard },
+  info: {
+    name: string;
+    version: string;
+    principal: ToolPrincipal;
+    container?: Container;
+    allowedToolNames?: ReadonlySet<string>;
+    managedAuthority?: ManagedAuthorityGuard;
+    surfaceProfile?: 'gemini';
+  },
 ): Server {
   const { principal } = info;
   const guard = info.managedAuthority;
@@ -45,7 +53,14 @@ export function createModernMcpServer(
 
   server.setRequestHandler('tools/list', async () => {
     if (assertAuthority) await assertAuthority();
-    return { tools: visibleTools().map(tool => ({
+    const baseTools = visibleTools();
+    const listedTools =
+      info.surfaceProfile === 'gemini'
+        ? curateGeminiSurfaceTools(registry, baseTools, { includeGatewayPair: false }).filter(
+            tool => !tool.mutates && tool.name !== 'workspace_route' && hasScope(false),
+          )
+        : baseTools;
+    return { tools: listedTools.map(tool => ({
       name: tool.name,
       description: tool.description,
       inputSchema: { type: 'object' as const, ...tool.inputSchema },

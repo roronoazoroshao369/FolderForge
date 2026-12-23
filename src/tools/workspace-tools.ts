@@ -23,6 +23,13 @@ const BILINGUAL_QUERY_SYNONYMS: ReadonlyArray< readonly [RegExp, string] > = [
   [/\b(hội thoại|cốt truyện|nhánh truyện|kiểm tra thoại|dialogue|narrative|ink|yarn|localization)\b/iu, 'narrative audit dialogue ink yarn dead end localization'],
   [/\b(tên miền|cổng công khai|mở port|cloudflare|tunnel|public\s*url)\b/iu, 'tunnel start status list cloudflare'],
   [/\b(godot|scene|gdscript|node2d|node3d)\b/iu, 'game godot scene node script project'],
+  [/\b(nhận diện chữ|đọc chữ màn hình|tọa độ nút|ocr|bounding\s*box|ui\s*grounding)\b/iu, 'vision ocr screenshot text bounding box click'],
+  [/\b(tìm kiếm web|tra google|đọc trang web|tải bài viết|web\s*search|fetch\s*markdown|internet)\b/iu, 'web search fetch clean markdown url'],
+  [/\b(đọc pdf|tài liệu pdf|excel|bảng tính|xlsx|word|docx|văn phòng|office)\b/iu, 'pdf read deep office workbook pro xlsx docx convert'],
+  [/\b(giọng nói|đọc thành tiếng|phát loa|tts|text\s*to\s*speech|speak|voice)\b/iu, 'tts speak voice audio wav'],
+  [/\b(thu âm|ghi âm|nghe micro|chuyển giọng nói thành chữ|nhận diện giọng nói|stt|whisper|transcribe|microphone)\b/iu, 'audio listen record stt transcribe whisper speech'],
+  [/\b(thông báo|báo hiệu|hẹn giờ|chạy định kỳ|canh thư mục|cron|schedule|watcher|notify|toast)\b/iu, 'os notify autonomy schedule timer watch'],
+  [/\b(trí nhớ dài hạn|tìm kiếm ký ức|ghi nhớ xuyên dự án|semantic\s*memory|brain|fts5|recall)\b/iu, 'memory semantic search remember brain recall'],
 ];
 
 function expandBilingualToolQuery(rawQuery: string): string {
