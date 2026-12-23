@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAction, useApi } from '../hooks';
+import { useI18n } from '../i18n';
 import {
   Button,
   Card,
@@ -58,19 +59,19 @@ function freshness(poll: { loading: boolean; error: string | null }, observed: b
   return poll.error === null ? 'current' : 'stale';
 }
 
-function countValue(count: number, state: Freshness) {
+function countValue(count: number, state: Freshness, tx: (vi: string, en: string) => string) {
   if (state === 'current') return count;
   if (state === 'stale') {
     return (
       <>
         {count}{' '}
-        <span className="text-xs font-normal text-muted">Last known</span>
+        <span className="text-xs font-normal text-muted">{tx('Gần nhất', 'Last known')}</span>
       </>
     );
   }
   return (
     <span className="text-sm font-normal text-muted">
-      {state === 'loading' ? 'Loading…' : 'Unavailable'}
+      {state === 'loading' ? tx('Đang tải…', 'Loading…') : tx('Không khả dụng', 'Unavailable')}
     </span>
   );
 }
@@ -90,7 +91,7 @@ function ConnectedSessionRow({ session }: { session: ActiveMcpClientSessionView 
   return (
     <div
       className={cx(
-        'grid gap-2 rounded-[6px] border border-border bg-panel px-3 py-2.5 border-l-2 sm:flex sm:items-center sm:justify-between min-w-0',
+        'grid gap-2 rounded-[6px] border border-border/80 bg-panel px-3.5 py-2.5 border-l-2 sm:flex sm:items-center sm:justify-between min-w-0',
         active ? 'border-l-accent' : 'border-l-blue',
       )}
     >
@@ -100,11 +101,11 @@ function ConnectedSessionRow({ session }: { session: ActiveMcpClientSessionView 
             {session.clientName ?? 'mcp-agent'}
           </span>
           {session.clientVersion ? (
-            <span className="rounded-[2px] border border-border-soft bg-subtle px-1.5 py-0.5 font-mono text-[10px] text-secondary">
+            <span className="rounded-[3px] bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-secondary">
               v{session.clientVersion}
             </span>
           ) : null}
-          <span className="rounded-[2px] border border-info-border bg-info-surface px-1.5 py-0.5 font-mono text-[10px] text-blue">
+          <span className="rounded-[3px] bg-info-surface px-1.5 py-0.5 font-mono text-[11px] text-blue">
             {session.authMode}
           </span>
           <Code className="text-[11px]">{session.instanceId}</Code>
@@ -119,16 +120,16 @@ function ConnectedSessionRow({ session }: { session: ActiveMcpClientSessionView 
       <div className="flex flex-wrap items-center gap-2 shrink-0 font-mono text-[11px] tabular-nums">
         <span
           className={cx(
-            'inline-flex items-center gap-1.5 rounded-[2px] border px-2 py-0.5',
+            'inline-flex items-center gap-1.5 rounded-[4px] px-2 py-0.5',
             active
-              ? 'border-accent-border bg-accent-surface text-accent'
-              : 'border-border bg-well text-secondary',
+              ? 'bg-accent-surface text-accent font-medium'
+              : 'bg-well text-secondary',
           )}
         >
           <Activity size={11} aria-hidden="true" />
           {session.activeRequests} in-flight
         </span>
-        <span className="inline-flex items-center rounded-[2px] border border-border bg-well px-2 py-0.5 text-fg">
+        <span className="inline-flex items-center rounded-[4px] bg-well px-2 py-0.5 text-fg">
           {session.totalRequests} served
         </span>
       </div>
@@ -137,6 +138,7 @@ function ConnectedSessionRow({ session }: { session: ActiveMcpClientSessionView 
 }
 
 export function OverviewScreen() {
+  const { tx } = useI18n();
   const mission = useApi<MissionControlSnapshot>('/mission-control');
   const discard = useAction();
   const toast = useToast();
@@ -189,8 +191,11 @@ export function OverviewScreen() {
   return (
     <div className="grid gap-6 min-w-0">
       <PageHeader
-        title="Overview"
-        subtitle="Live control-plane telemetry, parallel MCP session matrix, and governed host workspaces."
+        title={tx('Tổng quan Hệ thống', 'Overview')}
+        subtitle={tx(
+          'Trạng thái trực tiếp của trạm điều khiển, các phiên AI đang kết nối song song và thư mục máy chủ.',
+          'Live control-plane telemetry, parallel MCP session matrix, and governed host workspaces.',
+        )}
       />
 
       {hasFleet && instances.length === 0 ? (
@@ -198,46 +203,51 @@ export function OverviewScreen() {
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="min-w-0 max-w-2xl">
               <h2 className="m-0 font-display text-base font-semibold text-fg">
-                Make this computer available to AI
+                {tx('Cho phép AI làm việc trên máy tính này', 'Make this computer available to AI')}
               </h2>
-              <p className="mt-2 mb-0 text-sm text-secondary">
+              <p className="mt-2 mb-0 text-sm text-secondary leading-relaxed">
                 {fleetState === 'stale' &&
-                  'The last known Fleet inventory was empty. Check Fleet for the current status. '}
-                Start with a suggested workspace, without browsing folders or installing a VS Code
-                extension. Host-level AI access still requires a signed owner session.
+                  tx(
+                    'Danh sách Fleet ghi nhận gần nhất đang trống. Mở mục Fleet để kiểm tra trạng thái hiện tại. ',
+                    'The last known Fleet inventory was empty. Check Fleet for the current status. ',
+                  )}
+                {tx(
+                  'Bắt đầu ngay với thư mục gốc mặc định mà không cần chọn đường dẫn phức tạp hay cài tiện ích VS Code.',
+                  'Start with a suggested workspace, without browsing folders or installing a VS Code extension. Host-level AI access still requires a signed owner session.',
+                )}
               </p>
             </div>
             <Link
               to="/fleet"
-              className="inline-flex min-h-10 items-center gap-2 rounded-[4px] border border-accent-border bg-accent-deep px-4 py-2 text-sm font-semibold text-accent hover:bg-raised transition-colors"
+              className="inline-flex min-h-10 items-center gap-2 rounded-[6px] border border-accent-border bg-accent-deep px-4 py-2 text-sm font-semibold text-accent hover:bg-raised transition-colors no-underline"
             >
-              Set up AI access
+              {tx('Thiết lập quyền AI', 'Set up AI access')}
             </Link>
           </div>
         </Card>
       ) : null}
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
         <Stat
-          label="instances running"
-          value={countValue(running, fleetState)}
+          label={tx('máy trạm đang chạy', 'instances running')}
+          value={countValue(running, fleetState, tx)}
           icon={<Boxes size={17} aria-hidden="true" />}
           tone={fleetState === 'current' && running > 0 ? 'good' : 'default'}
         />
         <Stat
-          label="folders provisioned"
-          value={countValue(instances.length, fleetState)}
+          label={tx('thư mục đã khởi tạo', 'folders provisioned')}
+          value={countValue(instances.length, fleetState, tx)}
           icon={<FolderGit2 size={17} aria-hidden="true" />}
         />
         <Stat
-          label="public tunnels"
-          value={countValue(liveTunnels, tunnelState)}
+          label={tx('cổng tunnel công khai', 'public tunnels')}
+          value={countValue(liveTunnels, tunnelState, tx)}
           icon={<Share2 size={17} aria-hidden="true" />}
           tone={tunnelState === 'current' && liveTunnels > 0 ? 'warn' : 'default'}
         />
         <Stat
-          label="pending approvals"
-          value={countValue(pending, approvalState)}
+          label={tx('yêu cầu chờ duyệt', 'pending approvals')}
+          value={countValue(pending, approvalState, tx)}
           icon={<ListChecks size={17} aria-hidden="true" />}
           tone={approvalState === 'current' && pending > 0 ? 'warn' : 'default'}
         />
@@ -248,14 +258,20 @@ export function OverviewScreen() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="text-[13px] text-warn tabular-nums">
               {approvalState === 'stale'
-                ? `The last known snapshot showed ${pending} pending approval request${pending > 1 ? 's' : ''}. Open Approvals to check.`
-                : `${pending} approval request${pending > 1 ? 's' : ''} waiting for your decision.`}
+                ? tx(
+                    `Ghi nhận gần nhất có ${pending} yêu cầu đang chờ phê duyệt. Mở mục Phê duyệt để kiểm tra.`,
+                    `The last known snapshot showed ${pending} pending approval request${pending > 1 ? 's' : ''}. Open Approvals to check.`,
+                  )
+                : tx(
+                    `Có ${pending} yêu cầu đang chờ bạn phê duyệt.`,
+                    `${pending} approval request${pending > 1 ? 's' : ''} waiting for your decision.`,
+                  )}
             </div>
             <Link
               to="/approvals"
-              className="inline-flex items-center rounded-[4px] border border-warn-border bg-well px-3 py-1.5 text-xs font-medium text-warn hover:bg-raised transition-colors"
+              className="inline-flex items-center rounded-[4px] border border-warn-border bg-well px-3 py-1.5 text-xs font-medium text-warn hover:bg-raised transition-colors no-underline"
             >
-              Review approvals
+              {tx('Xem phê duyệt', 'Review approvals')}
             </Link>
           </div>
         </Card>
@@ -263,120 +279,133 @@ export function OverviewScreen() {
 
       {mcpRuntime ? (
         <Card
-          title="Neural Concurrency & Sensory Plane"
+          title={tx('Đa nhiệm Thần kinh & Mặt phẳng Giác quan', 'Neural Concurrency & Sensory Plane')}
           className="border-l-2 border-l-accent"
           hint={
-            <span className="inline-flex items-center gap-1.5 rounded-[2px] border border-accent-border bg-accent-surface px-2 py-0.5 font-mono text-[10px] text-accent">
+            <span className="inline-flex items-center gap-1.5 rounded-[4px] bg-accent-surface px-2 py-0.5 font-mono text-[11px] text-accent">
               <Cpu size={11} aria-hidden="true" />
               {status.data?.server?.transport ?? 'streamable-http'}
             </span>
           }
         >
           <div className="grid gap-4 min-w-0">
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              <div className="rounded-[6px] border border-accent-border bg-accent-surface p-3 border-l-2 border-l-accent min-w-0">
-                <div className="font-mono text-[10px] uppercase tracking-wider text-secondary">
-                  Session cap
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="rounded-[6px] bg-accent-surface p-3.5 border-l-2 border-l-accent min-w-0">
+                <div className="font-mono text-[11px] uppercase tracking-wider text-secondary">
+                  {tx('Giới hạn phiên AI', 'Session cap')}
                 </div>
                 <div className="mt-1 font-mono text-base font-bold text-accent">
                   {mcpRuntime.unlimitedSessions ? 'UNLIMITED' : 'BOUNDED'}
                 </div>
-                <div className="mt-0.5 text-[11px] text-secondary truncate">
-                  {mcpRuntime.unlimitedSessions ? '∞ parallel AI brains' : 'governed session cap'}
+                <div className="mt-0.5 text-xs text-secondary truncate">
+                  {mcpRuntime.unlimitedSessions
+                    ? tx('∞ bộ não AI chạy song song', '∞ parallel AI brains')
+                    : tx('giới hạn theo chính sách', 'governed session cap')}
                 </div>
               </div>
 
-              <div className="rounded-[6px] border border-border bg-well p-3 border-l-2 border-l-blue min-w-0">
-                <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-                  Tool surface
+              <div className="rounded-[6px] bg-well p-3.5 border-l-2 border-l-blue min-w-0">
+                <div className="font-mono text-[11px] uppercase tracking-wider text-muted">
+                  {tx('Bề mặt công cụ', 'Tool surface')}
                 </div>
                 <div className="mt-1 font-mono text-base font-bold text-fg tabular-nums truncate">
                   {toolSurfaceLabel}
                 </div>
-                <div className="mt-0.5 text-[11px] text-muted truncate">
-                  {mcpRuntime.unlimitedTools ? 'unrestricted host organs' : 'preset-scoped surface'}
+                <div className="mt-0.5 text-xs text-muted truncate">
+                  {mcpRuntime.unlimitedTools
+                    ? tx('mở toàn bộ giác quan máy chủ', 'unrestricted host organs')
+                    : tx('lọc theo cấu hình preset', 'preset-scoped surface')}
                 </div>
               </div>
 
-              <div className="rounded-[6px] border border-border bg-well p-3 min-w-0">
-                <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-                  Active MCP sessions
+              <div className="rounded-[6px] bg-well p-3.5 min-w-0">
+                <div className="font-mono text-[11px] uppercase tracking-wider text-muted">
+                  {tx('Phiên MCP đang mở', 'Active MCP sessions')}
                 </div>
                 <div className="mt-1 font-mono text-base font-bold text-fg tabular-nums">
                   {mcpRuntime.activeSessions}
                 </div>
-                <div className="mt-0.5 font-mono text-[11px] text-muted tabular-nums truncate">
-                  {mcpRuntime.activeTransports} live transport{mcpRuntime.activeTransports === 1 ? '' : 's'}
+                <div className="mt-0.5 font-mono text-xs text-muted tabular-nums truncate">
+                  {mcpRuntime.activeTransports}{' '}
+                  {tx(
+                    'kênh kết nối trực tiếp',
+                    `live transport${mcpRuntime.activeTransports === 1 ? '' : 's'}`,
+                  )}
                 </div>
               </div>
 
-              <div className="rounded-[6px] border border-border bg-well p-3 min-w-0">
-                <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-                  In-flight parallel calls
+              <div className="rounded-[6px] bg-well p-3.5 min-w-0">
+                <div className="font-mono text-[11px] uppercase tracking-wider text-muted">
+                  {tx('Lệnh đang xử lý song song', 'In-flight parallel calls')}
                 </div>
                 <div className="mt-1 font-mono text-base font-bold text-accent tabular-nums">
                   {mcpRuntime.inFlightRequests}
                 </div>
-                <div className="mt-0.5 text-[11px] text-muted truncate">concurrent executions</div>
+                <div className="mt-0.5 text-xs text-muted truncate">
+                  {tx('thực thi đồng thời', 'concurrent executions')}
+                </div>
               </div>
 
-              <div className="rounded-[6px] border border-border bg-well p-3 min-w-0">
-                <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-                  Total requests served
+              <div className="rounded-[6px] bg-well p-3.5 min-w-0">
+                <div className="font-mono text-[11px] uppercase tracking-wider text-muted">
+                  {tx('Tổng yêu cầu đã phục vụ', 'Total requests served')}
                 </div>
                 <div className="mt-1 font-mono text-base font-bold text-fg tabular-nums">
                   {mcpRuntime.totalRequestsServed}
                 </div>
-                <div className="mt-0.5 font-mono text-[11px] text-muted tabular-nums truncate">
-                  {mcpRuntime.totalSessionsCreated} created total
+                <div className="mt-0.5 font-mono text-xs text-muted tabular-nums truncate">
+                  {mcpRuntime.totalSessionsCreated} {tx('phiên đã tạo', 'created total')}
                 </div>
               </div>
 
-              <div className="rounded-[6px] border border-border bg-well p-3 min-w-0">
-                <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-                  Max payload
+              <div className="rounded-[6px] bg-well p-3.5 min-w-0">
+                <div className="font-mono text-[11px] uppercase tracking-wider text-muted">
+                  {tx('Dung lượng gói tối đa', 'Max payload')}
                 </div>
                 <div className="mt-1 font-mono text-base font-bold text-blue tabular-nums">
                   {maxPayloadMb} MB
                 </div>
-                <div className="mt-0.5 text-[11px] text-muted truncate">JSON-RPC body ceiling</div>
+                <div className="mt-0.5 text-xs text-muted truncate">
+                  {tx('trần dữ liệu JSON-RPC', 'JSON-RPC body ceiling')}
+                </div>
               </div>
             </div>
 
-            <div className="rounded-[6px] border border-border bg-well p-3.5 grid gap-3 min-w-0">
+            <div className="rounded-[6px] bg-well/80 p-3.5 grid gap-3 min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-secondary">
-                    Live Connected AI Agent Sessions
+                    {tx('Các phiên AI đang kết nối trực tiếp', 'Live Connected AI Agent Sessions')}
                   </span>
-                  <span className="rounded-[2px] border border-border bg-subtle px-1.5 py-0.5 font-mono text-[10px] text-fg tabular-nums">
+                  <span className="rounded-[4px] bg-subtle px-2 py-0.5 font-mono text-[11px] text-fg tabular-nums">
                     {mcpRuntime.sessions.length}
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Link
                     to="/settings"
-                    className="inline-flex items-center gap-1.5 rounded-[4px] border border-accent-border bg-accent-deep px-2.5 py-1 text-xs font-medium text-accent hover:bg-raised transition-colors"
+                    className="inline-flex items-center gap-1.5 rounded-[4px] border border-accent-border bg-accent-deep px-2.5 py-1 text-xs font-medium text-accent hover:bg-raised transition-colors no-underline"
                   >
                     <Plug size={12} aria-hidden="true" />
-                    Connect AI Agent
+                    {tx('Kết nối AI 1-Chạm', 'Connect AI Agent')}
                   </Link>
                   <Link
                     to="/tools"
-                    className="inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-raised px-2.5 py-1 text-xs font-medium text-fg hover:border-border-strong transition-colors"
+                    className="inline-flex items-center gap-1.5 rounded-[4px] border border-border/80 bg-raised px-2.5 py-1 text-xs font-medium text-fg hover:border-border-strong transition-colors no-underline"
                   >
                     <Wrench size={12} aria-hidden="true" />
-                    Inspect Senses
+                    {tx('Xem giác quan & công cụ', 'Inspect Senses')}
                   </Link>
                 </div>
               </div>
 
               {mcpRuntime.sessions.length === 0 ? (
-                <div className="rounded-[6px] border border-border-soft bg-panel p-3 border-l-2 border-l-blue">
+                <div className="rounded-[6px] bg-panel p-3.5 border-l-2 border-l-blue">
                   <p className="m-0 text-xs text-secondary leading-relaxed">
-                    Ready for simultaneous connections from ChatGPT, Claude, Cursor, Codex, and
-                    custom MCP agents. Connect as many parallel sessions as your workflow requires
-                    with zero session queuing.
+                    {tx(
+                      'Sẵn sàng đón nhận kết nối đồng thời từ Gemini, Claude, ChatGPT, Cursor, Codex và các tác tử MCP tuỳ chỉnh mà không cần xếp hàng chờ.',
+                      'Ready for simultaneous connections from ChatGPT, Claude, Cursor, Codex, and custom MCP agents. Connect as many parallel sessions as your workflow requires with zero session queuing.',
+                    )}
                   </p>
                 </div>
               ) : (
@@ -392,26 +421,28 @@ export function OverviewScreen() {
       ) : null}
 
       <Card
-        title="Managed task isolations"
-        hint="local worktrees · not GitHub remote branches"
+        title={tx('Không gian cô lập tác vụ (Worktrees)', 'Managed task isolations')}
+        hint={tx('nhánh cục bộ trên máy · không đẩy lên GitHub', 'local worktrees · not GitHub remote branches')}
         className="border-l-2 border-l-blue"
       >
         <ErrorNote message={discard.error} />
         {mission.loading ? (
           <p className="m-0 text-sm text-muted" role="status">
-            Loading task isolations…
+            {tx('Đang tải danh sách vùng cô lập…', 'Loading task isolations…')}
           </p>
         ) : !Array.isArray(isolations) || (mission.error !== null && isolations.length === 0) ? (
           <p className="m-0 text-sm text-muted" role="status">
-            Task isolation status unavailable.
+            {tx('Không thể kiểm tra trạng thái vùng cô lập.', 'Task isolation status unavailable.')}
           </p>
         ) : isolations.length === 0 ? (
-          <p className="m-0 text-sm text-muted">No managed task isolations.</p>
+          <p className="m-0 text-sm text-muted">
+            {tx('Chưa có vùng cô lập tác vụ nào đang mở.', 'No managed task isolations.')}
+          </p>
         ) : (
           <div className="grid gap-3">
             {mission.error !== null && (
               <p className="m-0 text-xs text-warn" role="status">
-                Refresh failed. Showing last known worktrees.
+                {tx('Làm mới thất bại. Đang hiển thị danh sách ghi nhận gần nhất.', 'Refresh failed. Showing last known worktrees.')}
               </p>
             )}
             {isolations.map((isolation) => {
@@ -419,18 +450,18 @@ export function OverviewScreen() {
               const eligible =
                 healthy && (isolation.state === 'active' || isolation.state === 'rolled_back');
               const healthLabel: Record<string, string> = {
-                present_consistent: 'Available',
-                missing_worktree: 'Worktree missing',
-                identity_mismatch: 'Identity mismatch',
-                unverifiable: 'Unable to verify',
-                terminal_record: 'Not available',
+                present_consistent: tx('Sẵn sàng', 'Available'),
+                missing_worktree: tx('Thiếu thư mục worktree', 'Worktree missing'),
+                identity_mismatch: tx('Lệch định danh', 'Identity mismatch'),
+                unverifiable: tx('Không thể xác minh', 'Unable to verify'),
+                terminal_record: tx('Không khả dụng', 'Not available'),
               };
               const confirming = confirmDiscardId === isolation.id;
               return (
                 <div
                   key={isolation.id}
                   className={cx(
-                    'grid gap-2 rounded-[6px] border border-border bg-well p-3 border-l-2 sm:flex sm:items-center sm:justify-between min-w-0',
+                    'grid gap-2 rounded-[6px] border border-border/80 bg-well p-3.5 border-l-2 sm:flex sm:items-center sm:justify-between min-w-0',
                     healthy ? 'border-l-accent' : 'border-l-warn',
                   )}
                 >
@@ -450,14 +481,19 @@ export function OverviewScreen() {
                       )}
                       role="status"
                     >
-                      {mission.error === null ? 'Health' : 'Last known health'}:{' '}
-                      {healthLabel[isolation.observedHealth ?? ''] ?? 'Health unavailable'}
+                      {mission.error === null
+                        ? tx('Tình trạng', 'Health')
+                        : tx('Tình trạng gần nhất', 'Last known health')}
+                      :{' '}
+                      {healthLabel[isolation.observedHealth ?? ''] ??
+                        tx('Chưa rõ tình trạng', 'Health unavailable')}
                     </p>
                     {confirming ? (
                       <p className="m-0 text-xs text-danger">
-                        Discard permanently removes this local worktree and local task branch,
-                        including uncommitted changes. Back up any needed files first. Remote GitHub
-                        branches are unaffected.
+                        {tx(
+                          'Xoá bỏ sẽ gỡ vĩnh viễn thư mục worktree và nhánh tác vụ cục bộ này (bao gồm thay đổi chưa lưu). Các nhánh trên kho chính không bị ảnh hưởng.',
+                          'Discard permanently removes this local worktree and local task branch, including uncommitted changes. Back up any needed files first. Remote GitHub branches are unaffected.',
+                        )}
                       </p>
                     ) : null}
                   </div>
@@ -477,11 +513,11 @@ export function OverviewScreen() {
                                   if (!ok) return;
                                   setConfirmDiscardId(null);
                                   mission.reload();
-                                  toast('success', 'Local isolation discarded');
+                                  toast('success', tx('Đã dọn vùng cô lập cục bộ', 'Local isolation discarded'));
                                 })
                             }
                           >
-                            Confirm discard
+                            {tx('Xác nhận xoá', 'Confirm discard')}
                           </Button>
                           <Button
                             size="sm"
@@ -489,7 +525,7 @@ export function OverviewScreen() {
                             disabled={discard.busy}
                             onClick={() => setConfirmDiscardId(null)}
                           >
-                            Cancel
+                            {tx('Huỷ', 'Cancel')}
                           </Button>
                         </>
                       ) : (
@@ -499,7 +535,7 @@ export function OverviewScreen() {
                           disabled={discard.busy}
                           onClick={() => setConfirmDiscardId(isolation.id)}
                         >
-                          Discard…
+                          {tx('Dọn dẹp…', 'Discard…')}
                         </Button>
                       )}
                     </div>
@@ -513,46 +549,49 @@ export function OverviewScreen() {
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 min-w-0">
         <Card
-          title="Control plane"
+          title={tx('Trạm điều khiển trung tâm', 'Control plane')}
           hint={
             {
-              current: 'live',
-              loading: 'loading',
-              stale: 'last known',
-              unavailable: 'unavailable',
+              current: tx('trực tuyến', 'live'),
+              loading: tx('đang tải', 'loading'),
+              stale: tx('gần nhất', 'last known'),
+              unavailable: tx('ngoại tuyến', 'unavailable'),
             }[statusState]
           }
           className="border-l-2 border-l-blue"
         >
           <div className="grid grid-cols-1 min-w-0">
-            <div className="flex items-center justify-between gap-4 py-2 border-b border-border-soft text-[13px]">
-              <span className="text-muted shrink-0">Policy mode</span>
+            <div className="flex items-center justify-between gap-4 py-2.5 border-b border-border-soft text-[13px]">
+              <span className="text-muted shrink-0">{tx('Chế độ chính sách', 'Policy mode')}</span>
               <Code>{status.data?.policy?.mode ?? '—'}</Code>
             </div>
-            <div className="flex items-center justify-between gap-4 py-2 border-b border-border-soft text-[13px] min-w-0">
-              <span className="text-muted shrink-0">Workspace</span>
+            <div className="flex items-center justify-between gap-4 py-2.5 border-b border-border-soft text-[13px] min-w-0">
+              <span className="text-muted shrink-0">{tx('Thư mục gốc', 'Workspace')}</span>
               <Code className="truncate">{status.data?.workspace?.projectRoot ?? '—'}</Code>
             </div>
-            <div className="flex items-center justify-between gap-4 py-2 text-[13px]">
-              <span className="text-muted shrink-0">Version</span>
+            <div className="flex items-center justify-between gap-4 py-2.5 text-[13px]">
+              <span className="text-muted shrink-0">{tx('Phiên bản', 'Version')}</span>
               <Code className="tabular-nums">{status.data?.server?.version ?? '—'}</Code>
             </div>
           </div>
           {statusState === 'stale' && (
             <p className="mt-2 mb-0 text-xs text-muted" role="status">
-              Refresh failed. Showing the last known control-plane status.
+              {tx(
+                'Làm mới thất bại. Đang hiển thị trạng thái ghi nhận gần nhất.',
+                'Refresh failed. Showing the last known control-plane status.',
+              )}
             </p>
           )}
         </Card>
 
         <Card
-          title="Fleet quick view"
-          hint="per-folder MCP servers"
+          title={tx('Xem nhanh Máy trạm Fleet', 'Fleet quick view')}
+          hint={tx('máy chủ MCP theo từng thư mục', 'per-folder MCP servers')}
           className="border-l-2 border-l-accent"
         >
           {fleet.error !== null && instances.length > 0 ? (
             <p className="mt-0 mb-2 text-xs text-warn" role="status">
-              Refresh failed. Showing last known instances.
+              {tx('Làm mới thất bại. Đang hiển thị danh sách gần nhất.', 'Refresh failed. Showing last known instances.')}
             </p>
           ) : null}
           {fleet.loading ? (
@@ -560,13 +599,20 @@ export function OverviewScreen() {
           ) : !Array.isArray(fleet.data?.instances) ||
             (fleet.error !== null && instances.length === 0) ? (
             <p className="m-0 text-sm text-muted" role="status">
-              Fleet status unavailable.
+              {tx('Không thể tải trạng thái Fleet.', 'Fleet status unavailable.')}
             </p>
           ) : (
             <DataTable
-              head={['Instance', 'MCP port', 'Fleet state']}
+              head={[
+                tx('Máy trạm', 'Instance'),
+                tx('Cổng MCP', 'MCP port'),
+                tx('Trạng thái', 'Fleet state'),
+              ]}
               rows={instances.map((i) => [
-                <Code key="id">{i.id}</Code>,
+                <div key="id" className="flex items-center gap-2 min-w-0">
+                  {i.name ? <span className="font-medium text-fg truncate">{i.name}</span> : null}
+                  <Code>{i.id}</Code>
+                </div>,
                 <Code key="p" className="tabular-nums">
                   {i.port}
                 </Code>,
@@ -575,8 +621,11 @@ export function OverviewScreen() {
               empty={
                 <EmptyState
                   icon={<Boxes size={22} aria-hidden="true" />}
-                  title="No instances yet"
-                  hint="Provision a folder from the Fleet screen to give it its own governed MCP server."
+                  title={tx('Chưa có máy trạm nào', 'No instances yet')}
+                  hint={tx(
+                    'Khởi tạo một thư mục bên mục Fleet để cấp riêng máy chủ MCP độc lập.',
+                    'Provision a folder from the Fleet screen to give it its own governed MCP server.',
+                  )}
                 />
               }
             />
@@ -585,23 +634,33 @@ export function OverviewScreen() {
       </div>
 
       {observedIds && bindings === 0 && mission.error === null ? null : (
-        <Card title="Workspace Capsules" className="border-l-2 border-l-warn">
+        <Card
+          title={tx('Phiên uỷ quyền Capsule', 'Workspace Capsules')}
+          className="border-l-2 border-l-warn"
+        >
           <dl className="m-0 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
-            <div className="rounded-[6px] border border-border bg-well p-3">
-              <dt className="text-xs text-muted">Active capsule bindings</dt>
+            <div className="rounded-[6px] bg-well p-3.5">
+              <dt className="text-xs text-muted">
+                {tx('Liên kết Capsule đang hoạt động', 'Active capsule bindings')}
+              </dt>
               <dd className="m-0 mt-1 font-mono text-base font-semibold text-fg tabular-nums">
-                {countValue(bindings ?? 0, freshness(mission, observedBindings))}
+                {countValue(bindings ?? 0, freshness(mission, observedBindings), tx)}
               </dd>
             </div>
-            <div className="rounded-[6px] border border-border bg-well p-3">
-              <dt className="text-xs text-muted">Distinct principal IDs</dt>
+            <div className="rounded-[6px] bg-well p-3.5">
+              <dt className="text-xs text-muted">
+                {tx('Định danh tác tử phân biệt', 'Distinct principal IDs')}
+              </dt>
               <dd className="m-0 mt-1 font-mono text-base font-semibold text-fg tabular-nums">
-                {countValue(principalIds ?? 0, freshness(mission, observedIds))}
+                {countValue(principalIds ?? 0, freshness(mission, observedIds), tx)}
               </dd>
             </div>
           </dl>
           <p className="mt-2.5 mb-0 text-xs text-muted">
-            These counts do not verify independent users or isolated run slots.
+            {tx(
+              'Số liệu này phản ánh số phiên kết nối được uỷ quyền, không đồng nghĩa với các luồng cô lập độc lập.',
+              'These counts do not verify independent users or isolated run slots.',
+            )}
           </p>
         </Card>
       )}

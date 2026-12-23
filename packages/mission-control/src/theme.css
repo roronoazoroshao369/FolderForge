@@ -3,7 +3,7 @@
 
 /* ============================================================================
    FolderForge Mission Control — Boutique Design System ("Tactical Obsidian Forge")
-   100% CSS Custom Properties · Strict 60/30/10 Ratio · Distinctive 3-Font Pairing
+   Wave 7 Airy Tactical Polish · 100% CSS Custom Properties · Strict 60/30/10 Ratio
    ============================================================================ */
 
 :root {
@@ -22,7 +22,7 @@
 
   --border-hairline: #232f40;
   --border-strong: #364860;
-  --border-soft-token: rgba(35, 47, 64, 0.56);
+  --border-soft-token: rgba(35, 47, 64, 0.52);
 
   /* Typography contrast calibrated >= 4.8:1 (WCAG AA) across canvas & panel */
   --text-primary: #eef3f9;
@@ -32,7 +32,7 @@
   /* --- 10% PRECISION SIGNAL & SEMANTIC ACCENTS (Zero Purple-Blue Gradients) --- */
   --signal-emerald: #3be29a;
   --signal-emerald-strong: #113828;
-  --signal-emerald-surface: rgba(59, 226, 154, 0.12);
+  --signal-emerald-surface: rgba(59, 226, 154, 0.11);
   --signal-emerald-border: #267a56;
   --signal-emerald-ring: rgba(59, 226, 154, 0.42);
   --signal-emerald-ring-zero: rgba(59, 226, 154, 0);
@@ -53,11 +53,13 @@
   /* --- GEOMETRY, GLASS & SPACING SCALE --- */
   --radius-sharp: 2px;
   --radius-control: 4px;
-  --radius-panel: 6px;
+  --radius-panel: 8px;
   --glass-blur: 14px;
   --space-unit: 4px;
-  --space-panel: 16px;
+  --space-panel: 20px;
   --space-section: 24px;
+  --shadow-card-token: 0 1px 2px rgba(0, 0, 0, 0.28), 0 6px 20px rgba(0, 0, 0, 0.22);
+  --shadow-card: var(--shadow-card-token);
   --shadow-console: 0 1px 2px rgba(0, 0, 0, 0.42), 0 12px 32px rgba(0, 0, 0, 0.48);
 }
 
@@ -104,6 +106,7 @@
   --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
 
   --radius-card: var(--radius-panel);
+  --shadow-card: var(--shadow-card-token);
   --shadow-pop: var(--shadow-console);
 
   /* GPU-only motion tokens (transform & opacity — zero layout-property animation) */

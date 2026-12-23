@@ -1286,10 +1286,16 @@ export function CloudflareQuickConnect(props: CloudflareQuickConnectProps): JSX.
                       busy={busyAction === 'launch-named' || Boolean(props.externalBusy)}
                       disabled={!namedResolution.hostname || !hasLaunchTarget || isAnyBusy}
                       onClick={() => void handleLaunchNamedTunnel()}
-                      className="shrink-0"
+                      title={
+                        namedResolution.hostname
+                          ? `Bật HTTPS Cố Định (https://${namedResolution.hostname}) ngay`
+                          : 'Bật HTTPS Cố Định ngay'
+                      }
+                      className="shrink-0 justify-center"
                     >
-                      <Rocket size={14} aria-hidden="true" />
-                      <span>
+                      <Rocket size={14} aria-hidden="true" className="shrink-0" />
+                      <span className="sm:hidden">Bật HTTPS Cố Định ngay</span>
+                      <span className="hidden sm:inline">
                         {namedResolution.hostname
                           ? `Bật HTTPS Cố Định (https://${namedResolution.hostname}) ngay`
                           : 'Bật HTTPS Cố Định ngay'}

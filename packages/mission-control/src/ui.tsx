@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
 import { CheckCircle2, Loader2, Search, X, XCircle } from 'lucide-react';
+import { useI18n } from './i18n';
 
 /* ---------- utilities ---------- */
 
@@ -10,7 +11,7 @@ export function cx(...parts: Array<string | false | null | undefined>): string {
 
 export function Code(props: { children: ReactNode; className?: string }) {
   return (
-    <code className={cx('font-mono text-xs text-blue break-all', props.className)}>
+    <code className={cx('font-mono text-xs text-blue break-words', props.className)}>
       {props.children}
     </code>
   );
@@ -39,6 +40,7 @@ export function Button(props: {
       onClick={props.onClick}
       className={cx(
         'inline-flex items-center justify-center gap-1.5 rounded-[4px] border font-medium transition-colors duration-150 cursor-pointer',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35',
         'disabled:opacity-50 disabled:cursor-not-allowed',
         size === 'sm' ? 'px-2.5 py-1.5 text-xs' : 'px-3.5 py-2 text-[13px]',
         variant === 'primary' && 'border-accent-border bg-accent-surface text-accent hover:bg-accent-deep',
@@ -59,8 +61,8 @@ export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
     <input
       {...props}
       className={cx(
-        'w-full rounded-[4px] border border-border bg-well px-3 py-2 text-[13px] text-fg',
-        'placeholder:text-muted focus:border-accent-border focus:outline-none transition-colors',
+        'w-full rounded-[4px] border border-border bg-well px-3 py-2 text-[13px] text-fg placeholder:text-muted transition-colors',
+        'focus:border-accent-border focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30',
         props.className,
       )}
     />
@@ -72,8 +74,8 @@ export function Textarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
     <textarea
       {...props}
       className={cx(
-        'w-full resize-y rounded-[4px] border border-border bg-well px-3 py-2 text-[13px] text-fg',
-        'placeholder:text-muted focus:border-accent-border focus:outline-none transition-colors',
+        'w-full resize-y rounded-[4px] border border-border bg-well px-3 py-2 text-[13px] text-fg placeholder:text-muted transition-colors',
+        'focus:border-accent-border focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30',
         props.className,
       )}
     />
@@ -85,8 +87,8 @@ export function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
     <select
       {...props}
       className={cx(
-        'w-full min-w-0 rounded-[4px] border border-border bg-well px-2.5 py-2 text-[13px] text-fg',
-        'focus:border-accent-border focus:outline-none transition-colors',
+        'w-full min-w-0 rounded-[4px] border border-border bg-well px-2.5 py-2 text-[13px] text-fg transition-colors',
+        'focus:border-accent-border focus-visible:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30',
         props.className,
       )}
     />
@@ -129,13 +131,13 @@ export function Card(props: {
   return (
     <section
       className={cx(
-        'rounded-[6px] border border-border border-t-2 border-t-border-strong bg-panel overflow-hidden',
+        'rounded-[8px] border border-border/80 bg-panel shadow-card overflow-hidden',
         props.className,
       )}
     >
       {props.title ? (
-        <header className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-border bg-subtle">
-          <h2 className="m-0 font-display text-[11px] font-semibold uppercase tracking-[0.12em] text-secondary">
+        <header className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-b border-border-soft bg-subtle/60">
+          <h2 className="m-0 font-display text-xs font-semibold uppercase tracking-[0.09em] text-secondary">
             {props.title}
           </h2>
           <div className="flex flex-wrap items-center gap-2">
@@ -144,7 +146,7 @@ export function Card(props: {
           </div>
         </header>
       ) : null}
-      <div className="p-4">{props.children}</div>
+      <div className="p-5">{props.children}</div>
     </section>
   );
 }
@@ -159,7 +161,7 @@ export function Stat(props: {
   return (
     <div
       className={cx(
-        'rounded-[6px] border border-border border-l-2 bg-well p-4 flex items-center gap-3.5 min-w-0',
+        'rounded-[8px] border border-border/80 border-l-2 bg-well/90 p-4 flex items-center gap-3.5 min-w-0',
         tone === 'good' && 'border-l-accent',
         tone === 'warn' && 'border-l-warn',
         tone === 'bad' && 'border-l-danger',
@@ -192,22 +194,51 @@ const STATE_STYLES: Record<string, { dot: string; pill: string; pulse?: boolean 
   enabled: { dot: 'bg-accent', pill: 'border-accent-border bg-accent-surface text-accent' },
   current: { dot: 'bg-accent', pill: 'border-accent-border bg-accent-surface text-accent' },
   healthy: { dot: 'bg-accent', pill: 'border-accent-border bg-accent-surface text-accent' },
+  approved: { dot: 'bg-accent', pill: 'border-accent-border bg-accent-surface text-accent' },
   failed: { dot: 'bg-danger', pill: 'border-danger-border bg-danger-surface text-danger' },
+  denied: { dot: 'bg-danger', pill: 'border-danger-border bg-danger-surface text-danger' },
   starting: { dot: 'bg-warn', pill: 'border-warn-border bg-warn-surface text-warn', pulse: true },
   stopping: { dot: 'bg-warn', pill: 'border-warn-border bg-warn-surface text-warn', pulse: true },
   pending: { dot: 'bg-warn', pill: 'border-warn-border bg-warn-surface text-warn', pulse: true },
+  'last known current': { dot: 'bg-warn', pill: 'border-warn-border bg-warn-surface text-warn' },
   stopped: { dot: 'bg-muted', pill: 'border-border bg-raised text-muted' },
   disabled: { dot: 'bg-muted', pill: 'border-border bg-raised text-muted' },
   registered: { dot: 'bg-muted', pill: 'border-border bg-raised text-muted' },
+  'last known registered': { dot: 'bg-muted', pill: 'border-border bg-raised text-muted' },
+};
+
+const STATE_VI_LABELS: Record<string, string> = {
+  running: 'đang chạy',
+  stopped: 'đã dừng',
+  starting: 'đang bật',
+  stopping: 'đang dừng',
+  failed: 'lỗi',
+  enabled: 'đã bật',
+  disabled: 'đã tắt',
+  pending: 'chờ duyệt',
+  healthy: 'ổn định',
+  current: 'hiện tại',
+  registered: 'đã đăng ký',
+  'last known current': 'ghi nhận cuối: hiện tại',
+  'last known registered': 'ghi nhận cuối: đã đăng ký',
+  approved: 'đã duyệt',
+  denied: 'đã từ chối',
+  available: 'sẵn sàng',
+  ready: 'sẵn sàng',
+  degraded: 'suy giảm',
+  missing: 'chưa cài',
+  unknown: 'không rõ',
 };
 
 export function StatePill(props: { value: string }) {
+  const { locale } = useI18n();
   const v = props.value || 'unknown';
   const style = STATE_STYLES[v] ?? { dot: 'bg-blue', pill: 'border-info-border bg-info-surface text-blue' };
+  const label = locale === 'vi' ? (STATE_VI_LABELS[v] ?? v) : v;
   return (
-    <span className={cx('inline-flex items-center gap-1.5 rounded-[2px] border px-2 py-0.5 font-mono text-[11px]', style.pill)}>
+    <span className={cx('inline-flex items-center gap-1.5 rounded-[3px] border px-2 py-0.5 font-mono text-[11px]', style.pill)}>
       <span className={cx('w-1.5 h-1.5 rounded-[2px]', style.dot, style.pulse && 'animate-pulse-dot')} aria-hidden />
-      {v}
+      {label}
     </span>
   );
 }
@@ -217,7 +248,7 @@ export function RiskBadge(props: { risk: string }) {
   return (
     <span
       className={cx(
-        'inline-flex rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] tracking-wider',
+        'inline-flex rounded-[3px] border px-1.5 py-0.5 font-mono text-[11px] tracking-wider',
         r === 'LOW' && 'border-border bg-raised text-muted',
         r === 'MEDIUM' && 'border-warn-border bg-warn-surface text-warn',
         r === 'HIGH' && 'border-danger-border bg-danger-surface text-danger',
@@ -234,14 +265,14 @@ export function RiskBadge(props: { risk: string }) {
 export function DataTable(props: { head: string[]; rows: ReactNode[][]; empty: ReactNode }) {
   if (props.rows.length === 0) return <>{props.empty}</>;
   return (
-    <div className="overflow-x-auto rounded-[4px] border border-border">
+    <div className="overflow-x-auto rounded-[6px] border border-border/80">
       <table className="w-full border-collapse text-[13px] [&>tbody>tr:last-child>td]:border-b-0">
         <thead>
           <tr>
             {props.head.map((h) => (
               <th
                 key={h}
-                className="text-left px-3 py-2 font-mono text-[10px] uppercase tracking-[0.09em] text-secondary font-semibold border-b border-border bg-subtle"
+                className="text-left px-3.5 py-2.5 font-mono text-[11px] uppercase tracking-[0.08em] text-secondary font-semibold border-b border-border bg-subtle/70"
               >
                 {h}
               </th>
@@ -250,9 +281,9 @@ export function DataTable(props: { head: string[]; rows: ReactNode[][]; empty: R
         </thead>
         <tbody>
           {props.rows.map((cells, i) => (
-            <tr key={i} className="hover:bg-raised transition-colors">
+            <tr key={i} className="hover:bg-raised/70 transition-colors">
               {cells.map((cell, j) => (
-                <td key={j} className="px-3 py-2.5 border-b border-border-soft align-middle">
+                <td key={j} className="px-3.5 py-2.5 border-b border-border-soft align-middle">
                   {cell}
                 </td>
               ))}
@@ -266,10 +297,10 @@ export function DataTable(props: { head: string[]; rows: ReactNode[][]; empty: R
 
 export function EmptyState(props: { icon?: ReactNode; title: string; hint?: string }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-2 py-10 px-4 text-center rounded-[4px] border border-dashed border-border bg-well">
+    <div className="flex flex-col items-center justify-center gap-2 py-10 px-4 text-center rounded-[6px] border border-dashed border-border bg-well/70">
       {props.icon ? <div className="text-muted mb-1">{props.icon}</div> : null}
       <div className="font-display text-sm font-medium text-fg">{props.title}</div>
-      {props.hint ? <div className="text-xs text-muted max-w-sm">{props.hint}</div> : null}
+      {props.hint ? <div className="text-xs text-muted max-w-sm leading-relaxed">{props.hint}</div> : null}
     </div>
   );
 }
@@ -289,7 +320,7 @@ export function ErrorNote(props: { message: string | null }) {
   return (
     <div
       role="alert"
-      className="mt-3 rounded-[4px] border border-l-2 border-danger-border border-l-danger bg-danger-surface px-3 py-2.5 text-[13px] text-danger-soft animate-fade-in"
+      className="mt-3 rounded-[6px] border border-l-2 border-danger-border border-l-danger bg-danger-surface px-3.5 py-2.5 text-[13px] text-danger-soft animate-fade-in"
     >
       {props.message}
     </div>
@@ -300,7 +331,7 @@ export function Banner(props: { tone: 'warn' | 'info' | 'danger'; children: Reac
   return (
     <div
       className={cx(
-        'rounded-[4px] border border-l-2 px-3 py-2.5 text-[13px]',
+        'rounded-[6px] border border-l-2 px-3.5 py-2.5 text-[13px]',
         props.tone === 'warn' && 'border-warn-border border-l-warn text-warn bg-warn-surface',
         props.tone === 'info' && 'border-info-border border-l-blue text-blue bg-info-surface',
         props.tone === 'danger' && 'border-danger-border border-l-danger text-danger-soft bg-danger-surface',
@@ -343,11 +374,11 @@ export function Modal(props: {
         aria-modal="true"
         aria-label={props.title}
         className={cx(
-          'relative z-10 flex max-h-[calc(100dvh-1.25rem)] w-full min-h-0 flex-col overflow-hidden rounded-[8px] border border-border-strong border-t-2 border-t-accent bg-panel shadow-pop animate-slide-up sm:max-h-[calc(100dvh-2.5rem)]',
+          'relative z-10 flex max-h-[calc(100dvh-1.25rem)] w-full min-h-0 flex-col overflow-hidden rounded-[10px] border border-border-strong border-t-2 border-t-accent bg-panel shadow-pop animate-slide-up sm:max-h-[calc(100dvh-2.5rem)]',
           sizeClass,
         )}
       >
-        <div className="flex shrink-0 items-center justify-between gap-4 border-b border-border bg-panel-2 px-4 py-3 sm:px-5 sm:py-3.5">
+        <div className="flex shrink-0 items-center justify-between gap-4 border-b border-border-soft bg-subtle/60 px-5 py-3.5">
           <h2 className="m-0 truncate font-display text-[15px] font-semibold tracking-tight text-fg">
             {props.title}
           </h2>
@@ -355,14 +386,14 @@ export function Modal(props: {
             type="button"
             onClick={props.onClose}
             aria-label="Close dialog"
-            className="shrink-0 rounded-[4px] p-1.5 text-muted transition-colors hover:bg-raised hover:text-fg cursor-pointer"
+            className="shrink-0 rounded-[4px] p-1.5 text-muted transition-colors hover:bg-raised hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35 cursor-pointer"
           >
             <X size={16} />
           </button>
         </div>
         <div
           data-modal-scroll-content
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5 sm:py-4"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6 sm:py-5"
         >
           {props.children}
         </div>
@@ -371,7 +402,7 @@ export function Modal(props: {
   );
 }
 
-/* ---------- toasts ---------- */
+/* ---------- toasts (anti-overlap engine: bottom-right, deduplicating, max 2) ---------- */
 
 type ToastKind = 'success' | 'error';
 interface ToastItem {
@@ -388,21 +419,93 @@ export function useToast(): (kind: ToastKind, message: string) => void {
 
 export function ToastProvider(props: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
+  const itemsRef = useRef<ToastItem[]>([]);
   const nextId = useRef(1);
-  const push = useCallback((kind: ToastKind, message: string) => {
-    const id = nextId.current++;
-    setItems((list) => [...list, { id, kind, message }]);
-    setTimeout(() => setItems((list) => list.filter((t) => t.id !== id)), 4500);
+  const timers = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
+
+  const dismiss = useCallback((id: number) => {
+    const existing = timers.current.get(id);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      timers.current.delete(id);
+    }
+    const next = itemsRef.current.filter((t) => t.id !== id);
+    itemsRef.current = next;
+    setItems(next);
   }, []);
+
+  const scheduleDismiss = useCallback(
+    (id: number) => {
+      const existing = timers.current.get(id);
+      if (existing !== undefined) {
+        clearTimeout(existing);
+      }
+      const handle = setTimeout(() => {
+        dismiss(id);
+      }, 3800);
+      timers.current.set(id, handle);
+    },
+    [dismiss],
+  );
+
+  useEffect(() => {
+    const activeTimers = timers.current;
+    return () => {
+      for (const handle of activeTimers.values()) {
+        clearTimeout(handle);
+      }
+      activeTimers.clear();
+    };
+  }, []);
+
+  const push = useCallback(
+    (kind: ToastKind, message: string) => {
+      const current = itemsRef.current;
+      const last = current[current.length - 1];
+      if (last && last.kind === kind && last.message === message) {
+        scheduleDismiss(last.id);
+        return;
+      }
+      const dupIdx = current.findIndex((t) => t.kind === kind && t.message === message);
+      if (dupIdx !== -1) {
+        const matched = current[dupIdx]!;
+        const reordered = [...current.slice(0, dupIdx), ...current.slice(dupIdx + 1), matched].slice(-2);
+        itemsRef.current = reordered;
+        setItems(reordered);
+        scheduleDismiss(matched.id);
+        return;
+      }
+      const id = nextId.current++;
+      const appended = [...current, { id, kind, message }];
+      if (appended.length > 2) {
+        for (const evicted of appended.slice(0, appended.length - 2)) {
+          const handle = timers.current.get(evicted.id);
+          if (handle !== undefined) {
+            clearTimeout(handle);
+            timers.current.delete(evicted.id);
+          }
+        }
+      }
+      const nextList = appended.slice(-2);
+      itemsRef.current = nextList;
+      setItems(nextList);
+      scheduleDismiss(id);
+    },
+    [scheduleDismiss],
+  );
+
   return (
     <ToastContext.Provider value={push}>
       {props.children}
-      <div className="fixed top-4 right-4 z-50 grid gap-2 w-80 max-w-[calc(100vw-2rem)]" aria-live="polite">
+      <div
+        className="fixed bottom-3 inset-x-3 sm:inset-x-auto sm:bottom-5 sm:right-5 z-50 flex flex-col gap-2 sm:w-88 sm:max-w-[calc(100vw-2.5rem)] pointer-events-none"
+        aria-live="polite"
+      >
         {items.map((t) => (
           <div
             key={t.id}
             className={cx(
-              'flex items-start gap-2 rounded-[4px] border border-l-2 px-3.5 py-2.5 shadow-pop animate-slide-up text-[13px] bg-panel',
+              'pointer-events-auto flex items-start gap-2.5 rounded-[8px] border border-l-2 px-3.5 py-2.5 shadow-pop animate-slide-up text-[13px] bg-panel/95 backdrop-blur-sm',
               t.kind === 'success'
                 ? 'border-accent-border border-l-accent text-accent'
                 : 'border-danger-border border-l-danger text-danger-soft',
@@ -413,7 +516,15 @@ export function ToastProvider(props: { children: ReactNode }) {
             ) : (
               <XCircle size={15} className="mt-0.5 shrink-0" aria-hidden />
             )}
-            <span className="min-w-0 break-words">{t.message}</span>
+            <span className="min-w-0 flex-1 break-words">{t.message}</span>
+            <button
+              type="button"
+              onClick={() => dismiss(t.id)}
+              aria-label="Dismiss notification"
+              className="shrink-0 rounded-[4px] p-1 text-muted hover:bg-raised hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35 transition-colors cursor-pointer"
+            >
+              <X size={14} />
+            </button>
           </div>
         ))}
       </div>
@@ -425,10 +536,10 @@ export function ToastProvider(props: { children: ReactNode }) {
 
 export function PageHeader(props: { title: string; subtitle?: string; actions?: ReactNode }) {
   return (
-    <div className="flex flex-wrap items-end justify-between gap-3 pb-3 border-b border-border">
+    <div className="flex flex-wrap items-end justify-between gap-3 pb-3.5 border-b border-border-soft">
       <div className="min-w-0">
         <h1 className="m-0 font-display text-2xl font-bold tracking-tight text-fg">{props.title}</h1>
-        {props.subtitle ? <p className="m-0 mt-1 text-[13px] text-secondary">{props.subtitle}</p> : null}
+        {props.subtitle ? <p className="m-0 mt-1 text-[13px] text-secondary leading-relaxed">{props.subtitle}</p> : null}
       </div>
       {props.actions ? <div className="flex flex-wrap items-center gap-2">{props.actions}</div> : null}
     </div>

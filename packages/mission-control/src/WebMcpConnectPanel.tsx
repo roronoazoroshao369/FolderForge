@@ -15,7 +15,6 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
-  Globe,
   KeyRound,
   LockOpen,
   Play,
@@ -26,6 +25,7 @@ import {
   Terminal,
   Wifi,
   WifiOff,
+  Zap,
 } from 'lucide-react';
 import { api } from './api';
 import { CloudflareQuickConnect } from './CloudflareQuickConnect';
@@ -89,7 +89,7 @@ export interface WebMcpConnectPanelProps {
   onRequestStartTunnel?: () => void;
   onFleetMutated?: () => void;
   initialInfo?: WebMcpConnectInfo;
-  defaultTab?: 'oauth' | 'noauth' | 'desktop';
+  defaultTab?: 'oneclick' | 'oauth' | 'noauth' | 'desktop';
 }
 
 export interface PublicNoAuthConsentCardProps {
@@ -98,7 +98,7 @@ export interface PublicNoAuthConsentCardProps {
   trustedHostEnabled: boolean;
 }
 
-type ConnectTabId = 'oauth' | 'noauth' | 'desktop';
+type ConnectTabId = 'oneclick' | 'oauth' | 'noauth' | 'desktop';
 
 interface AutoTunnelResponse {
   publicUrl?: string;
@@ -212,22 +212,13 @@ function buildWebConnectUrl(
 }
 
 function resolveDefaultTab(
-  info: WebMcpConnectInfo | null | undefined,
+  _info: WebMcpConnectInfo | null | undefined,
   defaultTab: ConnectTabId | undefined,
 ): ConnectTabId {
   if (defaultTab) {
     return defaultTab;
   }
-  if (!info) {
-    return 'oauth';
-  }
-  if (info.builtinOAuth) {
-    return 'oauth';
-  }
-  if (info.secretPathMcpUrl || info.rawPublicNoAuthUrl) {
-    return 'noauth';
-  }
-  return 'desktop';
+  return 'oneclick';
 }
 
 function extractErrorMessage(err: unknown, fallback: string): string {
@@ -880,9 +871,15 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
     Icon: typeof ShieldCheck;
   }> = [
     {
+      id: 'oneclick',
+      label: 'Gắn 1-Chạm (App & Web AI)',
+      badge: 'AUTO',
+      Icon: Zap,
+    },
+    {
       id: 'oauth',
-      label: 'OAuth 2.0 (Gemini / Web AI)',
-      badge: '1-CLICK',
+      label: 'OAuth 2.0 (01→08)',
+      badge: 'GEMINI / CLAUDE',
       Icon: ShieldCheck,
     },
     {
@@ -893,13 +890,14 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
     },
     {
       id: 'desktop',
-      label: 'IDE / Desktop JSON',
+      label: 'IDE / JSON Thủ Công',
+      badge: 'JSON',
       Icon: Terminal,
     },
   ];
 
   return (
-    <section className="grid min-w-0 gap-4 font-sans text-fg">
+    <section className="grid min-w-0 gap-3.5 font-sans text-fg">
       {/* Alert #1 — Stopped Fleet Guard */}
       {isFleetNotRunning ? (
         <Banner tone="danger">
@@ -937,73 +935,42 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
         </Banner>
       ) : null}
 
-      {/* Header Telemetry & Quick Self-Check Controls */}
-      <header className="flex flex-col gap-2.5 border-b border-border-soft pb-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="m-0 font-display text-sm font-semibold tracking-tight text-fg sm:text-base">
-              {info.targetLabel}
-            </h3>
-            <span className="inline-flex items-center rounded-[4px] border border-border bg-well px-2 py-0.5 font-mono text-[11px] text-secondary">
-              :{info.port}
+      {/* Compact Single-Row Telemetry Header */}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-soft pb-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h3 className="m-0 font-display text-sm font-semibold tracking-tight text-fg sm:text-[15px]">
+            {info.targetLabel}
+          </h3>
+          <span className="inline-flex items-center rounded-[4px] bg-well px-2 py-0.5 font-mono text-[11px] text-secondary">
+            :{info.port}
+          </span>
+          <span className="inline-flex items-center rounded-[4px] bg-raised px-2 py-0.5 font-mono text-[11px] font-medium text-blue">
+            {formatAuthModeBadge(info.authMode)}
+          </span>
+          {info.fleetState ? (
+            <span
+              className={cx(
+                'inline-flex items-center rounded-[4px] px-2 py-0.5 font-mono text-[11px] font-semibold uppercase',
+                info.fleetState === 'running'
+                  ? 'bg-accent-surface text-accent'
+                  : 'bg-danger-surface text-danger-soft',
+              )}
+            >
+              FLEET: {info.fleetState}
             </span>
-            <span className="inline-flex items-center rounded-[4px] border border-border bg-raised px-2 py-0.5 font-mono text-[10px] font-semibold tracking-wide text-blue">
-              {formatAuthModeBadge(info.authMode)}
+          ) : null}
+          {info.allowPublicNoAuth ? (
+            <span className="inline-flex items-center rounded-[4px] bg-warn-surface px-2 py-0.5 font-mono text-[11px] text-warn">
+              PUBLIC NO-AUTH UNLOCKED
             </span>
-            {info.fleetState ? (
-              <span
-                className={cx(
-                  'inline-flex items-center rounded-[4px] border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase',
-                  info.fleetState === 'running'
-                    ? 'border-accent-border bg-accent-surface text-accent'
-                    : 'border-danger-border bg-danger-surface text-danger-soft',
-                )}
-              >
-                FLEET: {info.fleetState}
-              </span>
-            ) : null}
-            {info.isPublicTunnel ? (
-              <span className="inline-flex items-center gap-1 rounded-[4px] border border-accent-border bg-accent-surface px-2 py-0.5 font-mono text-[10px] font-semibold text-accent">
-                <Wifi size={11} aria-hidden />
-                <span>
-                  PUBLIC HTTPS
-                  {info.tunnelProvider
-                    ? ` · ${info.tunnelProvider.toUpperCase()}`
-                    : ''}
-                </span>
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 rounded-[4px] border border-warn-border bg-warn-surface px-2 py-0.5 font-mono text-[10px] font-semibold text-warn">
-                <Globe size={11} aria-hidden />
-                <span>LOOPBACK ONLY</span>
-              </span>
-            )}
-          </div>
-
-          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
-            <span>Origin:</span>
-            <Code className="max-w-full truncate text-[11px] text-secondary">
-              {info.baseUrl}
-            </Code>
-            {verifyingReachability ? (
-              <span className="inline-flex items-center gap-1 font-sans text-[11px] text-blue">
-                <RefreshCw size={11} className="animate-spin" aria-hidden />
-                <span>Đang kiểm tra kết nối Internet thật...</span>
-              </span>
-            ) : null}
-            {info.allowPublicNoAuth ? (
-              <span className="inline-flex items-center rounded-[4px] border border-warn-border bg-warn-surface px-1.5 py-0.5 font-mono text-[10px] text-warn">
-                PUBLIC NO-AUTH UNLOCKED
-              </span>
-            ) : null}
-          </div>
+          ) : null}
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5 self-end sm:self-center">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           {info.isPublicTunnel ? (
             <Button
               type="button"
-              variant="subtle"
+              variant="ghost"
               size="sm"
               busy={verifyingReachability}
               onClick={handleManualVerify}
@@ -1031,7 +998,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
       {error ? <ErrorNote message={error} /> : null}
       {actionError ? <ErrorNote message={actionError} /> : null}
 
-      {/* Alert #2 — Live Public Tunnel Reachability Card */}
+      {/* Unified Sleek Tunnel & Custom-Domain Status Bar (Zero 3-Card Stacking!) */}
       {!info.isPublicTunnel ? (
         <Banner tone="warn">
           <div className="grid gap-2.5">
@@ -1068,10 +1035,25 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
                 <Sparkles size={13} aria-hidden />
                 <span>Bật Smart Auto HTTPS Tunnel (1-Chạm)</span>
               </Button>
-              {props.onRequestStartTunnel ? (
+              {canExposePublicly ? (
                 <Button
                   type="button"
                   variant="subtle"
+                  size="sm"
+                  onClick={() => setShowCloudflareWizard((prev) => !prev)}
+                >
+                  <Cloud size={13} aria-hidden="true" />
+                  <span>
+                    {showCloudflareWizard
+                      ? 'Thu gọn cài đặt Cloudflare'
+                      : 'Gắn tên miền riêng cố định (Cloudflare 1-Chạm)'}
+                  </span>
+                </Button>
+              ) : null}
+              {props.onRequestStartTunnel ? (
+                <Button
+                  type="button"
+                  variant="ghost"
                   size="sm"
                   onClick={props.onRequestStartTunnel}
                 >
@@ -1085,7 +1067,7 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
         <div
           role="status"
           aria-live="polite"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-info-border bg-info-surface px-3.5 py-2.5"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-info-border bg-info-surface px-3.5 py-2"
         >
           <div className="flex min-w-0 items-center gap-2 text-xs text-fg">
             <RefreshCw
@@ -1094,99 +1076,114 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
               aria-hidden
             />
             <span className="font-medium">
-              Đang kiểm tra phân giải DNS &amp; phản hồi HTTPS thực tế từ máy
-              bạn...
+              Đang kiểm tra phân giải DNS &amp; phản hồi HTTPS thực tế...
             </span>
           </div>
           <Code className="max-w-full truncate text-[11px] text-secondary">
-            {info.baseUrl}
+            {info.mcpEndpoint}
           </Code>
         </div>
       ) : (!isEphemeralOrLoopback || info.tunnelKind === 'named') &&
         reachability &&
         (reachability.localDnsPending === true || !reachability.reachable) ? (
-        <CustomDomainDnsNoticeCard
-          baseUrl={info.baseUrl}
-          hostname={
-            reachability.hostname ||
-            (() => {
-              try {
-                return new URL(info.baseUrl).hostname;
-              } catch {
-                return info.baseUrl;
-              }
-            })()
-          }
-          port={info.port}
-          statusCode={reachability.statusCode}
-          latencyMs={reachability.latencyMs}
-          resolvedIp={reachability.resolvedIp}
-          localDnsPending={reachability.localDnsPending}
-          reachable={reachability.reachable}
-          reason={reachability.reason}
-          messageVi={reachability.messageVi}
-          flushingDns={flushingDns}
-          verifying={verifyingReachability}
-          switchingTunnel={switchingTunnel}
-          onFlushDnsAndVerify={() => void handleFlushDnsAndVerify()}
-          onVerifyOnly={handleManualVerify}
-          onFallbackAutoTunnel={() => void handleAutoStartOrSwitchTunnel()}
-          onOpenTunnelPicker={props.onRequestStartTunnel}
-        />
+        <div className="grid gap-2 min-w-0">
+          <CustomDomainDnsNoticeCard
+            baseUrl={info.baseUrl}
+            hostname={
+              reachability.hostname ||
+              (() => {
+                try {
+                  return new URL(info.baseUrl).hostname;
+                } catch {
+                  return info.baseUrl;
+                }
+              })()
+            }
+            port={info.port}
+            statusCode={reachability.statusCode}
+            latencyMs={reachability.latencyMs}
+            resolvedIp={reachability.resolvedIp}
+            localDnsPending={reachability.localDnsPending}
+            reachable={reachability.reachable}
+            reason={reachability.reason}
+            messageVi={reachability.messageVi}
+            flushingDns={flushingDns}
+            verifying={verifyingReachability}
+            switchingTunnel={switchingTunnel}
+            onFlushDnsAndVerify={() => void handleFlushDnsAndVerify()}
+            onVerifyOnly={handleManualVerify}
+            onFallbackAutoTunnel={() => void handleAutoStartOrSwitchTunnel()}
+            onOpenTunnelPicker={props.onRequestStartTunnel}
+          />
+          {canExposePublicly ? (
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setShowCloudflareWizard((prev) => !prev)}
+              >
+                <Cloud size={13} aria-hidden="true" />
+                <span>
+                  {showCloudflareWizard
+                    ? 'Thu gọn cài đặt Cloudflare'
+                    : 'Đổi tên miền Cloudflare cố định'}
+                </span>
+              </Button>
+            </div>
+          ) : null}
+        </div>
       ) : reachability?.reachable === true ? (
-        <div className="grid gap-2 rounded-[6px] border border-accent-border bg-accent-surface px-3.5 py-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex flex-wrap items-center gap-1.5 font-mono text-xs font-semibold text-accent">
+        <div className="flex flex-col gap-2 rounded-[8px] border border-accent-border/80 bg-accent-surface px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between min-w-0">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-accent">
               {`✓ TUNNEL HOẠT ĐỘNG TỐT · ${info.baseUrl.startsWith('https:') ? 'HTTPS' : 'HTTP'} ${reachability.statusCode ?? 200} (${reachability.latencyMs}ms)`}
             </span>
-            <span className="font-mono text-[11px] text-secondary">
-              {info.tunnelProvider
-                ? info.tunnelProvider.toUpperCase()
-                : 'PUBLIC TUNNEL'}
-              {reachability.resolvedIp
-                ? ` · DNS ${reachability.resolvedIp}`
-                : ''}
-            </span>
+            <Code
+              title={info.mcpEndpoint}
+              className="max-w-full truncate text-xs text-fg select-all"
+            >
+              {info.mcpEndpoint}
+            </Code>
           </div>
 
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div
-              title={info.baseUrl}
-              className="min-w-0 truncate font-mono text-xs text-fg select-all"
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <a
+              href={info.baseUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-[4px] border border-border/80 bg-panel px-2.5 py-1 font-sans text-xs font-medium text-fg no-underline transition-colors hover:border-border-strong hover:bg-raised"
             >
-              {info.baseUrl}
-            </div>
-
-            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-              <a
-                href={info.baseUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-[4px] border border-border bg-panel px-2.5 py-1 font-sans text-xs font-medium text-fg no-underline transition-colors hover:border-border-strong hover:bg-raised"
+              <span>Mở kiểm tra</span>
+              <ExternalLink size={12} aria-hidden />
+            </a>
+            {canExposePublicly ? (
+              <Button
+                type="button"
+                size="sm"
+                variant={showCloudflareWizard ? 'ghost' : isEphemeralOrLoopback ? 'primary' : 'subtle'}
+                onClick={() => setShowCloudflareWizard((prev) => !prev)}
               >
-                <span>Mở trang kiểm tra ↗</span>
-                <ExternalLink size={12} aria-hidden />
-              </a>
+                <Cloud size={13} aria-hidden="true" />
+                <span>
+                  {showCloudflareWizard
+                    ? 'Thu gọn cài đặt Cloudflare'
+                    : isEphemeralOrLoopback
+                      ? 'Gắn tên miền riêng cố định'
+                      : 'Đổi tên miền Cloudflare cố định'}
+                </span>
+              </Button>
+            ) : null}
+            {props.onRequestStartTunnel ? (
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                busy={verifyingReachability}
-                onClick={handleManualVerify}
+                onClick={props.onRequestStartTunnel}
               >
-                Kiểm tra lại
+                Đổi cổng khác
               </Button>
-              {props.onRequestStartTunnel ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={props.onRequestStartTunnel}
-                >
-                  Đổi cổng khác
-                </Button>
-              ) : null}
-            </div>
+            ) : null}
           </div>
         </div>
       ) : reachability && !reachability.reachable ? (
@@ -1205,18 +1202,6 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
                 <p className="m-0 mt-1 text-xs leading-relaxed text-fg">
                   {reachability.messageVi}
                 </p>
-                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-muted">
-                  <span>Host: {reachability.hostname}</span>
-                  {reachability.reason ? (
-                    <span>{`· Lỗi: ${reachability.reason}`}</span>
-                  ) : null}
-                  {typeof reachability.statusCode === 'number' ? (
-                    <span>{`· HTTP ${reachability.statusCode}`}</span>
-                  ) : null}
-                  {info.tunnelLastError ? (
-                    <span>{`· ${info.tunnelLastError}`}</span>
-                  ) : null}
-                </div>
               </div>
             </div>
 
@@ -1240,162 +1225,83 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
               >
                 Kiểm tra lại
               </Button>
-              {props.onRequestStartTunnel ? (
+              {canExposePublicly ? (
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={props.onRequestStartTunnel}
+                  onClick={() => setShowCloudflareWizard((prev) => !prev)}
                 >
-                  Chọn nhà cung cấp thủ công…
+                  <Cloud size={13} aria-hidden="true" />
+                  <span>Đổi tên miền Cloudflare cố định</span>
                 </Button>
               ) : null}
             </div>
           </div>
         </Banner>
       ) : (
-        <div className="flex flex-col gap-2 rounded-[6px] border border-border bg-well px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
-            <div className="font-sans text-xs font-semibold text-fg">
-              Public HTTPS Tunnel đang bật
-            </div>
-            <div
-              title={info.baseUrl}
-              className="mt-0.5 truncate font-mono text-xs text-secondary select-all"
+        <div className="flex flex-col gap-2 rounded-[8px] border border-border/80 bg-well px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="font-sans text-xs font-semibold text-fg">
+              Public HTTPS Tunnel đang bật:
+            </span>
+            <Code
+              title={info.mcpEndpoint}
+              className="truncate text-xs text-secondary select-all"
             >
-              {info.baseUrl}
-            </div>
+              {info.mcpEndpoint}
+            </Code>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-            <a
-              href={info.baseUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-[4px] border border-border bg-panel px-2.5 py-1 font-sans text-xs font-medium text-fg no-underline transition-colors hover:border-border-strong hover:bg-raised"
-            >
-              <span>Mở trang kiểm tra ↗</span>
-              <ExternalLink size={12} aria-hidden />
-            </a>
-            <Button
-              type="button"
-              variant="subtle"
-              size="sm"
-              busy={verifyingReachability}
-              onClick={handleManualVerify}
-            >
-              Kiểm tra link
-            </Button>
-            {props.onRequestStartTunnel ? (
+            {canExposePublicly ? (
               <Button
                 type="button"
-                variant="ghost"
                 size="sm"
-                onClick={props.onRequestStartTunnel}
+                variant="subtle"
+                onClick={() => setShowCloudflareWizard((prev) => !prev)}
               >
-                Đổi cổng khác
+                <Cloud size={13} aria-hidden="true" />
+                <span>
+                  {showCloudflareWizard
+                    ? 'Thu gọn cài đặt Cloudflare'
+                    : isEphemeralOrLoopback
+                      ? 'Gắn tên miền riêng cố định'
+                      : 'Đổi tên miền Cloudflare cố định'}
+                </span>
               </Button>
             ) : null}
           </div>
         </div>
       )}
 
-      {/* Fixed Custom Domain Upgrade / Quick-Switch Bar */}
-      {canExposePublicly ? (
-        <div
-          className={cx(
-            'grid gap-3 rounded-[6px] border px-3.5 py-2.5 min-w-0 transition-colors',
-            isEphemeralOrLoopback
-              ? 'border-border-strong bg-subtle'
-              : 'border-accent-border bg-well',
-          )}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
-            <div className="flex items-start gap-2 min-w-0">
-              <Cloud
-                size={15}
-                className={cx(
-                  'mt-0.5 shrink-0',
-                  isEphemeralOrLoopback ? 'text-blue' : 'text-accent',
-                )}
-                aria-hidden="true"
-              />
-              <div className="min-w-0">
-                <div className="font-display text-xs font-semibold text-fg">
-                  {isEphemeralOrLoopback
-                    ? 'Tên miền HTTPS cố định vĩnh viễn — Không phải nhập lại OAuth trên Gemini khi tắt máy'
-                    : 'Đang chạy tên miền HTTPS cố định riêng'}
-                </div>
-                <p className="m-0 mt-0.5 text-[11px] text-secondary leading-snug break-words">
-                  {isEphemeralOrLoopback
-                    ? info.isPublicTunnel
-                      ? 'Đường dẫn tạm thời đổi mỗi lần khởi động lại máy. Gắn domain Cloudflare riêng để cố định trọn bộ thông số 01→08 mãi mãi.'
-                      : 'Có sẵn tên miền trên Cloudflare? Gắn trực tiếp ngay tại đây để tự sinh thông số HTTPS 01→08 cố định.'
-                    : `Mọi thông số OAuth 01→08 và Secret URL bên dưới đều gắn cố định theo ${info.baseUrl}.`}
-                </p>
-              </div>
-            </div>
-
-            <Button
-              type="button"
-              size="sm"
-              variant={showCloudflareWizard ? 'ghost' : isEphemeralOrLoopback ? 'primary' : 'subtle'}
-              onClick={() => setShowCloudflareWizard((prev) => !prev)}
-              className="shrink-0"
-            >
-              <Cloud size={13} aria-hidden="true" />
-              <span>
-                {showCloudflareWizard
-                  ? 'Thu gọn cài đặt Cloudflare'
-                  : isEphemeralOrLoopback
-                    ? 'Gắn tên miền riêng cố định (Cloudflare 1-Chạm / Zero Trust eyJh…)'
-                    : 'Đổi tên miền Cloudflare cố định'}
-              </span>
-            </Button>
-          </div>
-
-          {showCloudflareWizard ? (
-            <div className="pt-2.5 border-t border-border-soft min-w-0 animate-fade-in">
-              <CloudflareQuickConnect
-                compact
-                fleetId={trimmedFleetId}
-                contextName={info.targetLabel}
-                targetPort={info.port}
-                onCfMutated={() => props.onFleetMutated?.()}
-                onTunnelStarted={(newPublicUrl) => {
-                  const cleanUrl = newPublicUrl.trim().replace(/\/+$/, '');
-                  setLocalPublicUrlOverride(cleanUrl);
-                  setShowCloudflareWizard(false);
-                  props.onFleetMutated?.();
-                  void fetchConnectInfo({
-                    forceVerify: true,
-                    publicUrlOverride: cleanUrl,
-                  });
-                }}
-              />
-            </div>
-          ) : null}
+      {/* Expandable Inline Cloudflare Custom Domain Wizard (Only shown on demand!) */}
+      {canExposePublicly && showCloudflareWizard ? (
+        <div className="rounded-[8px] border border-accent-border/80 bg-well/90 p-3.5 min-w-0 animate-fade-in">
+          <CloudflareQuickConnect
+            compact
+            fleetId={trimmedFleetId}
+            contextName={info.targetLabel}
+            targetPort={info.port}
+            onCfMutated={() => props.onFleetMutated?.()}
+            onTunnelStarted={(newPublicUrl) => {
+              const cleanUrl = newPublicUrl.trim().replace(/\/+$/, '');
+              setLocalPublicUrlOverride(cleanUrl);
+              setShowCloudflareWizard(false);
+              props.onFleetMutated?.();
+              void fetchConnectInfo({
+                forceVerify: true,
+                publicUrlOverride: cleanUrl,
+              });
+            }}
+          />
         </div>
       ) : null}
 
-      {/* Wave 6: 1-Click Auto-Connect Command Deck (Desktop IDEs/CLIs + Web AI Auto-Fill Bridge) */}
-      <OneClickMcpLauncher
-        fleetId={trimmedFleetId}
-        publicUrl={effectivePublicUrl}
-        mcpEndpoint={info.mcpEndpoint}
-        secretPathMcpUrl={info.secretPathMcpUrl}
-        geminiSecretPathMcpUrl={info.geminiSecretPathMcpUrl}
-        approvalPin={builtinOAuth?.approvalPin}
-        isPublicTunnel={info.isPublicTunnel}
-        onRequestStartTunnel={props.onRequestStartTunnel}
-        onCopyField={handleCopy}
-        copiedKey={copiedKey}
-      />
-
-      {/* 3 Clean Segmented Tabs — Zero Label Truncation at 768px–820px */}
+      {/* Top-Level 4-Mode Segmented Control — Zero Scroll Fatigue! */}
       <div
         role="tablist"
         aria-label="Phương thức kết nối Web AI & MCP"
-        className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+        className="grid grid-cols-2 gap-2 sm:grid-cols-4"
       >
         {tabs.map((tab) => {
           const selected = activeTab === tab.id;
@@ -1408,13 +1314,13 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
               aria-selected={selected}
               onClick={() => selectTab(tab.id)}
               className={cx(
-                'flex cursor-pointer items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-left transition-colors sm:flex-col sm:items-start sm:justify-between sm:gap-1.5 min-w-0',
+                'flex cursor-pointer flex-col items-start justify-between gap-1.5 rounded-[6px] border px-3 py-2 text-left transition-colors min-w-0',
                 selected
                   ? 'border-accent-border bg-accent-surface text-fg'
-                  : 'border-border bg-well text-secondary hover:border-border-strong hover:bg-raised hover:text-fg',
+                  : 'border-border/80 bg-well/80 text-secondary hover:border-border-strong hover:bg-raised hover:text-fg',
               )}
             >
-              <div className="flex items-center gap-2 sm:w-full sm:justify-between">
+              <div className="flex w-full items-center justify-between gap-1.5">
                 <Icon
                   size={14}
                   className={cx(
@@ -1426,10 +1332,10 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
                 {tab.badge ? (
                   <span
                     className={cx(
-                      'hidden rounded-[4px] border px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider sm:inline-flex',
+                      'rounded-[3px] px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wider truncate',
                       selected
-                        ? 'border-accent-border bg-accent-deep text-accent'
-                        : 'border-border-soft bg-panel text-muted',
+                        ? 'bg-accent-deep text-accent'
+                        : 'bg-panel text-muted',
                     )}
                   >
                     {tab.badge}
@@ -1440,23 +1346,28 @@ export function WebMcpConnectPanel(props: WebMcpConnectPanelProps): JSX.Element 
               <span className="font-sans text-xs font-semibold leading-snug">
                 {tab.label}
               </span>
-
-              {tab.badge ? (
-                <span
-                  className={cx(
-                    'inline-flex shrink-0 rounded-[4px] border px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider sm:hidden',
-                    selected
-                      ? 'border-accent-border bg-accent-deep text-accent'
-                      : 'border-border-soft bg-panel text-muted',
-                  )}
-                >
-                  {tab.badge}
-                </span>
-              ) : null}
             </button>
           );
         })}
       </div>
+
+      {/* TAB 0: 1-Click Auto-Connect Hub (Desktop IDEs/CLIs + Web AI Auto-Fill Bridge) */}
+      {activeTab === 'oneclick' ? (
+        <div role="tabpanel" className="min-w-0 animate-fade-in">
+          <OneClickMcpLauncher
+            fleetId={trimmedFleetId}
+            publicUrl={effectivePublicUrl}
+            mcpEndpoint={info.mcpEndpoint}
+            secretPathMcpUrl={info.secretPathMcpUrl}
+            geminiSecretPathMcpUrl={info.geminiSecretPathMcpUrl}
+            approvalPin={builtinOAuth?.approvalPin}
+            isPublicTunnel={info.isPublicTunnel}
+            onRequestStartTunnel={props.onRequestStartTunnel}
+            onCopyField={handleCopy}
+            copiedKey={copiedKey}
+          />
+        </div>
+      ) : null}
 
       {/* TAB 1: OAuth 2.0 (Gemini / Web AI) */}
       {activeTab === 'oauth' ? (

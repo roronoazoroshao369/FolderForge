@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { getToken } from './api';
 import { useApi } from './hooks';
+import { I18nProvider, LocaleSwitch, useI18n } from './i18n';
 import { ToastProvider, cx } from './ui';
 import type { StatusSnapshot } from './types';
 import { OverviewScreen } from './screens/Overview';
@@ -29,18 +30,19 @@ import { AuditScreen } from './screens/Audit';
 import { SettingsScreen } from './screens/Settings';
 
 const NAV = [
-  { to: '/', label: 'Overview', code: '01', icon: LayoutDashboard, end: true },
-  { to: '/fleet', label: 'Fleet', code: '02', icon: Boxes },
-  { to: '/tools', label: 'Tools & Senses', code: '03', icon: Wrench },
-  { to: '/tunnels', label: 'Tunnels', code: '04', icon: Share2 },
-  { to: '/workspaces', label: 'Workspaces', code: '05', icon: FolderGit2 },
-  { to: '/plugins', label: 'Plugins', code: '06', icon: Puzzle },
-  { to: '/approvals', label: 'Approvals', code: '07', icon: ListChecks },
-  { to: '/audit', label: 'Audit', code: '08', icon: ScrollText },
-  { to: '/settings', label: 'Settings & MCP', code: '09', icon: SettingsIcon },
+  { to: '/', vi: 'Tổng quan', en: 'Overview', code: '01', icon: LayoutDashboard, end: true },
+  { to: '/fleet', vi: 'Máy trạm Fleet', en: 'Fleet', code: '02', icon: Boxes },
+  { to: '/tools', vi: 'Công cụ & Giác quan', en: 'Tools & Senses', code: '03', icon: Wrench },
+  { to: '/tunnels', vi: 'Cổng Tunnels', en: 'Tunnels', code: '04', icon: Share2 },
+  { to: '/workspaces', vi: 'Thư mục làm việc', en: 'Workspaces', code: '05', icon: FolderGit2 },
+  { to: '/plugins', vi: 'Kho Plugins & MCP', en: 'Plugins', code: '06', icon: Puzzle },
+  { to: '/approvals', vi: 'Phê duyệt', en: 'Approvals', code: '07', icon: ListChecks },
+  { to: '/audit', vi: 'Nhật ký Audit', en: 'Audit', code: '08', icon: ScrollText },
+  { to: '/settings', vi: 'Cài đặt & MCP', en: 'Settings & MCP', code: '09', icon: SettingsIcon },
 ] as const;
 
 function Shell() {
+  const { tx } = useI18n();
   const location = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const status = useApi<StatusSnapshot>('/status', 8000);
@@ -56,73 +58,77 @@ function Shell() {
   const inFlightCalls = status.data?.mcpRuntime?.inFlightRequests ?? 0;
   const activeTools = status.data?.tools?.active;
   const hasToken = Boolean(getToken());
+  const activeLabel = tx(active.vi, active.en);
 
   return (
-    <div className="grid min-h-screen min-w-0 grid-cols-[minmax(0,1fr)] md:grid-cols-[248px_minmax(0,1fr)]">
+    <div className="grid min-h-screen min-w-0 grid-cols-[minmax(0,1fr)] md:grid-cols-[252px_minmax(0,1fr)]">
       <a
         href="#mc-main-workspace"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 rounded-[4px] border border-accent-border bg-panel px-3 py-1.5 font-mono text-xs text-accent"
       >
-        Skip to main workspace
+        {tx('Chuyển đến vùng làm việc chính', 'Skip to main workspace')}
       </a>
 
       {/* Desktop Precision Command Rail */}
-      <aside className="hidden md:flex md:sticky md:top-0 md:h-screen md:flex-col gap-5 p-4 border-r border-border bg-well">
-        <div className="flex items-center gap-3 px-1 pb-4 border-b border-border">
-          <span className="grid place-items-center w-9 h-9 rounded-[4px] border border-accent-border bg-accent-surface text-accent font-display text-sm font-bold tracking-tight shrink-0">
+      <aside className="hidden md:flex md:sticky md:top-0 md:h-screen md:flex-col gap-5 p-4 border-r border-border/80 bg-well">
+        <div className="flex items-center gap-3 px-1 pb-4 border-b border-border-soft">
+          <span className="grid place-items-center w-9 h-9 rounded-[6px] border border-accent-border bg-accent-surface text-accent font-display text-sm font-bold tracking-tight shrink-0">
             FF
           </span>
           <div className="min-w-0 leading-tight">
             <strong className="block font-display text-sm tracking-tight text-fg truncate">FolderForge</strong>
-            <span className="block font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
+            <span className="block font-mono text-[11px] uppercase tracking-[0.12em] text-muted">
               Mission Control
             </span>
           </div>
         </div>
 
         <nav aria-label="Primary navigation" className="flex flex-col gap-1">
-          {NAV.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={'end' in item && item.end}
-              className={({ isActive }) =>
-                cx(
-                  'flex items-center justify-between gap-2 rounded-[4px] border-l-2 px-3 py-2 text-[13px] transition-colors',
-                  isActive
-                    ? 'border-l-accent bg-accent-surface text-accent font-medium'
-                    : 'border-l-transparent text-secondary hover:text-fg hover:bg-raised',
-                )
-              }
-            >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <item.icon size={15} aria-hidden />
-                <span className="truncate">{item.label}</span>
-              </span>
-              <span className="font-mono text-[10px] text-muted">{item.code}</span>
-            </NavLink>
-          ))}
+          {NAV.map((item) => {
+            const label = tx(item.vi, item.en);
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={'end' in item && item.end}
+                className={({ isActive }) =>
+                  cx(
+                    'flex items-center justify-between gap-2 rounded-[6px] border-l-2 px-3 py-2 text-[13px] transition-colors',
+                    isActive
+                      ? 'border-l-accent bg-accent-surface text-accent font-medium'
+                      : 'border-l-transparent text-secondary hover:text-fg hover:bg-raised/80',
+                  )
+                }
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <item.icon size={15} aria-hidden />
+                  <span className="truncate">{label}</span>
+                </span>
+                <span className="font-mono text-[11px] text-muted">{item.code}</span>
+              </NavLink>
+            );
+          })}
         </nav>
 
-        <div className="mt-auto grid gap-2 rounded-[4px] border border-border bg-panel p-3">
-          <div className="flex items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-[0.1em] text-accent">
+        <div className="mt-auto grid gap-2 rounded-[8px] border border-border/70 bg-panel/70 p-3.5">
+          <div className="flex items-center justify-between gap-2 font-mono text-[11px] uppercase tracking-[0.08em] text-accent">
             <span className="inline-flex items-center gap-1.5">
               <Cpu size={12} aria-hidden /> Neural Bus
             </span>
             <span>∞ AI</span>
           </div>
-          <div className="grid grid-cols-2 gap-2 pt-1 border-t border-border-soft font-mono text-[11px]">
+          <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-border-soft font-mono text-[11px]">
             <div>
               <div className="text-fg font-semibold tabular-nums">{activeMcpSessions}</div>
-              <div className="text-[10px] text-muted">MCP brains</div>
+              <div className="text-[11px] text-muted">{tx('phiên MCP', 'MCP brains')}</div>
             </div>
             <div>
               <div className="text-fg font-semibold tabular-nums">{activeTools ?? '—'}</div>
-              <div className="text-[10px] text-muted">senses/tools</div>
+              <div className="text-[11px] text-muted">{tx('công cụ/giác quan', 'senses/tools')}</div>
             </div>
           </div>
-          <div className="font-mono text-[10px] text-muted pt-1 border-t border-border-soft">
-            governed by policy + audit
+          <div className="font-mono text-[11px] text-muted pt-1.5 border-t border-border-soft">
+            {tx('quản trị bởi policy + audit', 'governed by policy + audit')}
           </div>
         </div>
       </aside>
@@ -139,14 +145,14 @@ function Shell() {
             aria-label="Mobile navigation"
             className="relative z-10 flex h-full w-72 max-w-[84vw] flex-col gap-4 border-r border-border-strong bg-well p-4 shadow-pop animate-fade-in"
           >
-            <div className="flex items-center justify-between gap-2 pb-3 border-b border-border">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-border-soft">
               <div className="flex items-center gap-2.5">
-                <span className="grid place-items-center w-8 h-8 rounded-[4px] border border-accent-border bg-accent-surface text-accent font-display text-xs font-bold">
+                <span className="grid place-items-center w-8 h-8 rounded-[6px] border border-accent-border bg-accent-surface text-accent font-display text-xs font-bold">
                   FF
                 </span>
                 <div>
                   <strong className="block font-display text-sm text-fg">FolderForge</strong>
-                  <span className="block font-mono text-[10px] uppercase tracking-[0.12em] text-muted">
+                  <span className="block font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
                     Mission Control
                   </span>
                 </div>
@@ -155,40 +161,43 @@ function Shell() {
                 type="button"
                 onClick={() => setDrawerOpen(false)}
                 aria-label="Close navigation menu"
-                className="rounded-[4px] p-1.5 text-muted hover:bg-raised hover:text-fg transition-colors cursor-pointer"
+                className="rounded-[4px] p-1.5 text-muted hover:bg-raised hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35 transition-colors cursor-pointer"
               >
                 <X size={16} />
               </button>
             </div>
             <nav className="flex flex-col gap-1 overflow-y-auto">
-              {NAV.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={'end' in item && item.end}
-                  className={({ isActive }) =>
-                    cx(
-                      'flex items-center justify-between gap-2 rounded-[4px] border-l-2 px-3 py-2.5 text-[13px] transition-colors',
-                      isActive
-                        ? 'border-l-accent bg-accent-surface text-accent font-medium'
-                        : 'border-l-transparent text-secondary hover:text-fg hover:bg-raised',
-                    )
-                  }
-                >
-                  <span className="flex items-center gap-2.5">
-                    <item.icon size={15} aria-hidden />
-                    {item.label}
-                  </span>
-                  <span className="font-mono text-[10px] text-muted">{item.code}</span>
-                </NavLink>
-              ))}
+              {NAV.map((item) => {
+                const label = tx(item.vi, item.en);
+                return (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    end={'end' in item && item.end}
+                    className={({ isActive }) =>
+                      cx(
+                        'flex items-center justify-between gap-2 rounded-[6px] border-l-2 px-3 py-2.5 text-[13px] transition-colors',
+                        isActive
+                          ? 'border-l-accent bg-accent-surface text-accent font-medium'
+                          : 'border-l-transparent text-secondary hover:text-fg hover:bg-raised/80',
+                      )
+                    }
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <item.icon size={15} aria-hidden />
+                      {label}
+                    </span>
+                    <span className="font-mono text-[11px] text-muted">{item.code}</span>
+                  </NavLink>
+                );
+              })}
             </nav>
           </aside>
         </div>
       ) : null}
 
       <main id="mc-main-workspace" className="min-w-0 flex flex-col">
-        <header className="sticky top-0 z-20 flex items-center justify-between gap-3 px-4 sm:px-6 lg:px-8 py-3 border-b border-border bg-glass backdrop-blur-md">
+        <header className="sticky top-0 z-20 flex items-center justify-between gap-3 px-4 sm:px-6 lg:px-8 py-3 border-b border-border/80 bg-glass backdrop-blur-md">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -196,7 +205,7 @@ function Shell() {
               aria-expanded={drawerOpen}
               aria-controls="mc-mobile-drawer"
               aria-label="Open navigation menu"
-              className="inline-flex md:hidden items-center justify-center rounded-[4px] border border-border bg-raised p-1.5 text-fg hover:border-border-strong transition-colors cursor-pointer"
+              className="inline-flex md:hidden items-center justify-center rounded-[4px] border border-border bg-raised p-1.5 text-fg hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35 transition-colors cursor-pointer"
             >
               <Menu size={16} />
             </button>
@@ -205,26 +214,35 @@ function Shell() {
               [{active.code}]
             </span>
             <h1 className="m-0 font-display text-[15px] font-semibold tracking-tight truncate text-fg">
-              {active.label}
+              {activeLabel}
             </h1>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <NavLink
               to="/tools"
-              title="Parallel AI Agent Concurrency & Unrestricted Sensory Bus"
+              title={tx(
+                'Điều phối đa tác tử AI song song & Bus giác quan không giới hạn',
+                'Parallel AI Agent Concurrency & Unrestricted Sensory Bus',
+              )}
               className="hidden sm:inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-well px-2.5 py-1 font-mono text-[11px] text-secondary hover:border-border-strong hover:text-fg transition-colors tabular-nums"
             >
               <span className="text-accent font-semibold">∞ AI</span>
               <span className="text-muted">·</span>
-              <span>{activeMcpSessions} active</span>
+              <span>
+                {activeMcpSessions} {tx('kết nối', 'active')}
+              </span>
               {inFlightCalls > 0 ? (
                 <>
                   <span className="text-muted">·</span>
-                  <span className="text-warn">{inFlightCalls} running</span>
+                  <span className="text-warn">
+                    {inFlightCalls} {tx('đang chạy', 'running')}
+                  </span>
                 </>
               ) : null}
             </NavLink>
+
+            <LocaleSwitch />
 
             <NavLink
               to="/settings"
@@ -239,7 +257,7 @@ function Shell() {
                 )
               }
             >
-              {hasToken ? 'auth · verified' : 'set token'}
+              {hasToken ? tx('đã xác thực', 'auth · verified') : tx('nhập token', 'set token')}
             </NavLink>
           </div>
         </header>
@@ -270,12 +288,14 @@ function Shell() {
 
 export function App() {
   // Served under /app by the dashboard server; plain / in vite dev.
-  const basename = window.location.pathname.startsWith('/app') ? '/app' : '/';
+  const basename = typeof window !== 'undefined' && window.location.pathname.startsWith('/app') ? '/app' : '/';
   return (
-    <ToastProvider>
-      <BrowserRouter basename={basename}>
-        <Shell />
-      </BrowserRouter>
-    </ToastProvider>
+    <I18nProvider>
+      <ToastProvider>
+        <BrowserRouter basename={basename}>
+          <Shell />
+        </BrowserRouter>
+      </ToastProvider>
+    </I18nProvider>
   );
 }

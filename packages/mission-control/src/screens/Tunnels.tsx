@@ -16,6 +16,7 @@ import {
 import { api } from '../api';
 import { CloudflareQuickConnect } from '../CloudflareQuickConnect';
 import { useAction, useApi } from '../hooks';
+import { useI18n } from '../i18n';
 import {
   TunnelProviderPicker,
   getTunnelProviderMeta,
@@ -57,6 +58,7 @@ function parseTargetPort(raw: string): number | null {
 }
 
 export function TunnelsScreen() {
+  const { locale, tx } = useI18n();
   const toast = useToast();
   const tunnels = useApi<{ tunnels: TunnelRecord[] }>('/tunnels');
   const providersQuery = useApi<{ providers: TunnelProviderStatus[] }>('/tunnels/providers');
@@ -435,62 +437,141 @@ export function TunnelsScreen() {
     </div>
   );
 
+  const activeFixedTunnel = records.find(
+    (t) => (t.kind === 'named' || t.authSource === 'connector-token') && t.state === 'running',
+  );
+  const [cfExpandedManual, setCfExpandedManual] = useState<boolean | null>(null);
+  const showFullCfWizard =
+    cfExpandedManual !== null ? cfExpandedManual : !activeFixedTunnel;
+
   return (
     <div className="grid gap-6 min-w-0">
       <PageHeader
         title="Tunnels"
-        subtitle="Expose local MCP endpoints publicly in 1 click — fixed Cloudflare custom domains & Zero Trust connectors, 9 free instant tunnel providers, plus OpenAI supervisor."
+        subtitle={tx(
+          'Mở đường dẫn HTTPS công khai 1-chạm cho MCP — tên miền Cloudflare cố định, Zero Trust Connector và 9 nhà cung cấp miễn phí tức thì.',
+          'Expose local MCP endpoints publicly in 1 click — fixed Cloudflare custom domains & Zero Trust connectors, 9 free instant tunnel providers, plus OpenAI supervisor.',
+        )}
       />
 
       <Banner tone="warn">
-        Tunnels expose a local port <strong>publicly</strong>. Only expose token-protected endpoints;
-        starting one is a HIGH-risk, policy-gated action.
+        {locale === 'vi' ? (
+          <>
+            Cổng Tunnel mở truy cập ra <strong>Internet công khai</strong>. Chỉ mở cho các máy chủ đã bật xác thực bảo mật (Token / OAuth 2.0); mọi thao tác đều được ghi nhật ký kiểm soát.
+          </>
+        ) : (
+          <>
+            Tunnels expose a local port <strong>publicly</strong>. Only expose token-protected endpoints;
+            starting one is a HIGH-risk, policy-gated action.
+          </>
+        )}
       </Banner>
 
-      {/* First-Class Cloudflare Fixed Domain & Zero Trust Connector Card */}
+      {/* First-Class Cloudflare Fixed Domain & Zero Trust Connector Card (Smart Auto-Collapse when running!) */}
       <Card
-        title="Tên Miền Cố Định Cloudflare (HTTPS Vĩnh Viễn · Không Đổi Khi Tắt Máy)"
+        title={tx(
+          'Tên Miền Cố Định Cloudflare (HTTPS Vĩnh Viễn · Không Đổi Khi Tắt Máy)',
+          'Cloudflare Fixed Domain & Zero Trust Tunnel (Permanent HTTPS)',
+        )}
         hint={
           cfData?.configured
-            ? `đã liên kết · ${cfData.domain}`
+            ? tx(`đã liên kết · ${cfData.domain}`, `linked · ${cfData.domain}`)
             : cfData?.connector?.configured
               ? `Zero Trust · ${cfData.connector.hostname ?? 'connector saved'}`
-              : '1-Click API Token hoặc Zero Trust eyJh…'
+              : tx('1-Click API Token hoặc Zero Trust eyJh…', '1-Click API Token or Zero Trust eyJh…')
+        }
+        actions={
+          activeFixedTunnel ? (
+            <Button
+              size="sm"
+              variant={showFullCfWizard ? 'ghost' : 'subtle'}
+              onClick={() => setCfExpandedManual(!showFullCfWizard)}
+            >
+              <span>
+                {showFullCfWizard
+                  ? tx('Thu gọn khung thiết lập', 'Collapse setup')
+                  : tx('+ Tạo thêm / Đổi tên miền Cloudflare', 'Configure custom domain')}
+              </span>
+            </Button>
+          ) : null
         }
       >
-        <CloudflareQuickConnect
-          cf={cfData}
-          cfLoading={cf.loading}
-          cfError={cf.error}
-          onCfMutated={() => {
-            cf.reload();
-            tunnels.reload();
-          }}
-          fleetId={resolvedCfTarget.fleetId}
-          contextName={resolvedCfTarget.contextName}
-          targetPort={resolvedCfTarget.targetPort}
-          portSelectorSlot={cfPortSelectorSlot}
-          onTunnelStarted={(publicUrl, record) => {
-            cf.reload();
-            tunnels.reload();
-            fleet.reload();
-            const portUsed = record?.targetPort ?? resolvedCfTarget.targetPort ?? 7410;
-            setWebConnectTunnel(
-              record ?? {
-                id: 'cf-named-live',
-                kind: 'named',
-                provider: 'cloudflare',
-                targetPort: portUsed,
-                targetUrl: `http://127.0.0.1:${portUsed}`,
-                publicUrl,
-                state: 'running',
-              },
-            );
-          }}
-        />
+        {!showFullCfWizard && activeFixedTunnel ? (
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+              <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-accent-border bg-accent-surface px-2.5 py-1 font-mono text-xs font-semibold text-accent">
+                <span className="w-2 h-2 rounded-full bg-accent animate-pulse-dot" aria-hidden="true" />
+                <span>{tx('Đang chạy ổn định', 'Active HTTPS')}</span>
+              </span>
+              {activeFixedTunnel.publicUrl ? (
+                <Code className="text-fg font-semibold">
+                  {activeFixedTunnel.publicUrl.replace(/\/+$/, '')}/mcp
+                </Code>
+              ) : null}
+              <span className="text-xs text-muted">
+                {tx(
+                  '— Bảng quản lý Tunnel đang hiển thị ngay bên dưới.',
+                  '— Manage active tunnels directly in the table below.',
+                )}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => setWebConnectTunnel(activeFixedTunnel)}
+              >
+                <Plug size={12} aria-hidden="true" />
+                <span>Web AI / OAuth 2.0</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="subtle"
+                onClick={() => setCfExpandedManual(true)}
+              >
+                <span>{tx('Mở thiết lập / Gắn thêm cổng', 'Open setup')}</span>
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <CloudflareQuickConnect
+            cf={cfData}
+            cfLoading={cf.loading}
+            cfError={cf.error}
+            onCfMutated={() => {
+              cf.reload();
+              tunnels.reload();
+            }}
+            fleetId={resolvedCfTarget.fleetId}
+            contextName={resolvedCfTarget.contextName}
+            targetPort={resolvedCfTarget.targetPort}
+            portSelectorSlot={cfPortSelectorSlot}
+            onTunnelStarted={(publicUrl, record) => {
+              cf.reload();
+              tunnels.reload();
+              fleet.reload();
+              setCfExpandedManual(false);
+              const portUsed = record?.targetPort ?? resolvedCfTarget.targetPort ?? 7410;
+              setWebConnectTunnel(
+                record ?? {
+                  id: 'cf-named-live',
+                  kind: 'named',
+                  provider: 'cloudflare',
+                  targetPort: portUsed,
+                  targetUrl: `http://127.0.0.1:${portUsed}`,
+                  publicUrl,
+                  state: 'running',
+                },
+              );
+            }}
+          />
+        )}
       </Card>
 
-      <Card title="Tunnels" hint={`${records.length} tracked`}>
+      <Card
+        title={tx('Danh sách Tunnel đang quản lý', 'Tunnels')}
+        hint={tx(`${records.length} kết nối`, `${records.length} tracked`)}
+      >
         {tunnels.loading ? (
           <SkeletonRows rows={2} />
         ) : (
@@ -786,8 +867,11 @@ export function TunnelsScreen() {
             empty={
               <EmptyState
                 icon={<Share2 size={22} aria-hidden="true" />}
-                title="No tunnels running"
-                hint="Gắn tên miền Cloudflare cố định phía trên hoặc chọn 1 trong 9 cổng Free Tunnel bên dưới để mở kết nối công khai."
+                title={tx('Chưa có Tunnel nào đang chạy', 'No tunnels running')}
+                hint={tx(
+                  'Gắn tên miền Cloudflare cố định phía trên hoặc chọn 1 trong 9 cổng Free Tunnel bên dưới để mở kết nối công khai.',
+                  'Bind a fixed Cloudflare custom domain above or launch one of the 9 free instant tunnel providers below.',
+                )}
               />
             }
           />
@@ -795,21 +879,30 @@ export function TunnelsScreen() {
       </Card>
 
       <Card
-        title="Free Tunnel Hub — Start Public Tunnel"
-        hint="9 free providers · zero domain required"
+        title={tx(
+          'Cổng Tunnel Miễn Phí Tức Thì (Không Cần Tên Miền Riêng)',
+          'Free Tunnel Hub — Start Public Tunnel',
+        )}
+        hint={tx(
+          '9 nhà cung cấp miễn phí · bật ngay trong 1 giây',
+          '9 free providers · zero domain required',
+        )}
       >
         <div className="grid gap-4 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border-soft">
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex items-center gap-1.5 rounded-[2px] border border-accent-border bg-accent-surface px-2 py-0.5 font-mono text-[11px] text-accent">
+              <span className="inline-flex items-center gap-1.5 rounded-[4px] bg-accent-surface px-2.5 py-0.5 font-mono text-[11px] font-medium text-accent">
                 <Shield size={12} aria-hidden="true" />
-                {readyCount} READY
+                {readyCount} {tx('SẴN SÀNG', 'READY')}
               </span>
-              <span className="inline-flex items-center gap-1.5 rounded-[2px] border border-info-border bg-info-surface px-2 py-0.5 font-mono text-[11px] text-blue">
+              <span className="inline-flex items-center gap-1.5 rounded-[4px] bg-info-surface px-2.5 py-0.5 font-mono text-[11px] font-medium text-blue">
                 {autoSetupCount} AUTO-SETUP
               </span>
               <span className="text-muted">
-                Pick a provider below, enter a local port, and launch an instant public MCP URL.
+                {tx(
+                  'Chọn nhà cung cấp bên dưới, chọn cổng nội bộ và bật đường dẫn MCP công khai tạm thời.',
+                  'Pick a provider below, enter a local port, and launch an instant public MCP URL.',
+                )}
               </span>
             </div>
 
@@ -820,11 +913,11 @@ export function TunnelsScreen() {
               onClick={() => {
                 providersQuery.reload();
                 tunnels.reload();
-                toast('success', 'Re-checking local tunnel providers');
+                toast('success', tx('Đang quét lại các công cụ Tunnel trên máy', 'Re-checking local tunnel providers'));
               }}
             >
               <RefreshCw size={12} aria-hidden="true" />
-              Re-check providers
+              {tx('Quét lại công cụ', 'Re-check providers')}
             </Button>
           </div>
 
@@ -841,16 +934,16 @@ export function TunnelsScreen() {
             onInstallBinary={(target) => void installProviderBinary(target)}
           />
 
-          <div className="rounded-[4px] border border-border bg-well p-3 grid gap-3">
+          <div className="rounded-[6px] border border-border/70 bg-well/80 p-3.5 grid gap-3">
             <div className="flex flex-wrap items-end gap-3">
-              <Field label="Local port" className="w-full sm:w-56">
+              <Field label={tx('Cổng nội bộ (Local port)', 'Local port')} className="w-full sm:w-56">
                 <Input
                   name="target-port"
                   autoComplete="off"
                   spellCheck={false}
                   value={port}
                   onChange={(e) => setPort(e.target.value)}
-                  placeholder="e.g. 4444 or 7410…"
+                  placeholder={tx('Ví dụ: 7410 hoặc 17411…', 'e.g. 4444 or 7410…')}
                   inputMode="numeric"
                   aria-label="Local port to expose publicly"
                 />
@@ -863,7 +956,7 @@ export function TunnelsScreen() {
                 onClick={() => void start()}
               >
                 <Zap size={14} aria-hidden="true" />
-                Start Free Tunnel
+                {tx('Bật Tunnel miễn phí', 'Start Free Tunnel')}
               </Button>
 
               {parsedPort !== null && selectedProviderMeta ? (
@@ -878,7 +971,7 @@ export function TunnelsScreen() {
             ) : null}
 
             <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted pt-1 border-t border-border-soft">
-              <span>Quick select port:</span>
+              <span>{tx('Chọn nhanh cổng:', 'Quick select port:')}</span>
               <button
                 type="button"
                 onClick={() => setPort('7410')}

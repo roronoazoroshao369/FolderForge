@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
+import { useI18n } from '../i18n';
 import { openAiTunnelUiState, openAiTunnelStopToast } from '../fleet-openai-tunnel';
 import { FolderPicker } from '../FolderPicker';
 import { FleetPublicTunnelModal } from '../TunnelProviderPicker';
@@ -40,6 +41,7 @@ import {
   Select,
   SkeletonRows,
   StatePill,
+  cx,
   useToast,
 } from '../ui';
 import type {
@@ -117,6 +119,7 @@ function authLabel(mode: FleetAuthMode): string {
 }
 
 export function FleetScreen() {
+  const { tx } = useI18n();
   const toast = useToast();
   const fleet = useApi<{ instances: FleetInstance[] }>('/fleet');
   const tunnels = useApi<{ tunnels: TunnelRecord[] }>('/tunnels');
@@ -657,25 +660,39 @@ export function FleetScreen() {
     <div className="grid gap-6 min-w-0">
       <PageHeader
         title="Fleet"
-        subtitle="Provision and operate one governed MCP server per folder, with independent authentication and exposure choices."
+        subtitle={tx(
+          'Khởi tạo và vận hành máy chủ MCP riêng cho từng thư mục trên máy, kèm quyền bảo mật và cổng HTTPS độc lập.',
+          'Provision and operate one governed MCP server per folder, with independent authentication and exposure choices.',
+        )}
       />
 
-      <Card title="Create an AI Fleet" hint="Default workspace targets the OS root (C:\ on Windows, / on Linux & macOS). Host access is scoped per Fleet.">
-        <div className="rounded-[6px] border border-border-soft bg-panel-2 p-4">
+      <Card
+        title={tx('Khởi tạo Máy trạm AI (Fleet)', 'Create an AI Fleet')}
+        hint={tx(
+          'Mặc định mở thẳng thư mục gốc của máy (C:\\ trên Windows, / trên Linux & macOS)',
+          'Default workspace targets the OS root (C:\\ on Windows, / on Linux & macOS). Host access is scoped per Fleet.',
+        )}
+      >
+        <div className="rounded-[8px] border border-border/70 bg-well/80 p-4">
           <div className="mb-3">
-            <h2 className="m-0 text-sm font-semibold">Vibe coding — quick start</h2>
-            <p className="mt-1 text-xs text-muted">
-              One action creates a token-secured MCP with full tools, autonomous danger policy
-              and trusted-host execution, then requests startup. No Docker installation or per-tool approval.
-              OS permissions, allowed folders, hard command denies and audit still apply.
+            <h2 className="m-0 text-sm font-semibold text-fg">
+              {tx('Khởi chạy nhanh 1-Chạm — Đủ toàn bộ công cụ cho AI', 'Vibe coding — quick start')}
+            </h2>
+            <p className="mt-1 text-xs text-secondary leading-relaxed">
+              {tx(
+                'Tự động cấp máy chủ MCP có khoá bảo mật, mở trọn bộ công cụ trên máy mà không cần cài Docker hay duyệt lắt nhắt từng lệnh. Quy tắc chống lệnh phá hoại và nhật ký Audit luôn được bảo vệ.',
+                'One action creates a token-secured MCP with full tools, autonomous danger policy and trusted-host execution, then requests startup. No Docker installation or per-tool approval. OS permissions, allowed folders, hard command denies and audit still apply.',
+              )}
             </p>
           </div>
           <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
             <div className="grid min-w-0 gap-2">
-              <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-[6px] border border-border-soft bg-raised px-3 py-2">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-[6px] border border-border/70 bg-panel px-3.5 py-2.5">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <p className="m-0 text-xs font-medium text-muted">AI workspace (Default: OS Root)</p>
+                    <p className="m-0 text-xs font-medium text-secondary">
+                      AI workspace (Default: OS Root)
+                    </p>
                     {osRootOptions.map((rootOpt) => (
                       <Button
                         key={rootOpt}
@@ -694,18 +711,22 @@ export function FleetScreen() {
                         onClick={() => setPath(homeDirOption)}
                         title={`Select Home (${homeDirOption})`}
                       >
-                        Home (~)
+                        {tx('Thư mục cá nhân (~)', 'Home (~)')}
                       </Button>
                     ) : null}
                   </div>
-                  <p className="mt-1 break-all font-mono text-xs" data-visual-dynamic-path>{path.trim() || defaultRootPath || 'No project folder selected'}</p>
+                  <p className="mt-1 break-all font-mono text-xs text-fg" data-visual-dynamic-path>
+                    {path.trim() || defaultRootPath || tx('Chưa chọn thư mục', 'No project folder selected')}
+                  </p>
                 </div>
                 <Button variant="subtle" onClick={() => setEditingProjectFolder(!editingProjectFolder)}>
-                  {editingProjectFolder ? 'Use selected folder' : 'Change folder'}
+                  {editingProjectFolder
+                    ? tx('Dùng thư mục đã chọn', 'Use selected folder')
+                    : tx('Đổi thư mục khác', 'Change folder')}
                 </Button>
               </div>
               {editingProjectFolder ? (
-                <Field label="Project folder">
+                <Field label={tx('Đường dẫn thư mục', 'Project folder')}>
                   <div className="flex gap-2">
                     <Input
                       value={path}
@@ -713,63 +734,97 @@ export function FleetScreen() {
                       placeholder={defaultRootPath || '/'}
                       aria-label="Folder path to provision"
                     />
-                    <Button variant="subtle" title="Browse folders on this machine"
-                      onClick={() => setPickerOpen(true)}>
-                      <FolderSearch size={14} aria-hidden /> Browse
+                    <Button
+                      variant="subtle"
+                      title="Browse folders on this machine"
+                      onClick={() => setPickerOpen(true)}
+                    >
+                      <FolderSearch size={14} aria-hidden /> {tx('Duyệt tìm', 'Browse')}
                     </Button>
                   </div>
                 </Field>
               ) : null}
             </div>
-            <Button variant="primary" busy={quickStartBusy}
+            <Button
+              variant={ownerSessionVerified === false ? 'subtle' : 'primary'}
+              busy={quickStartBusy}
               disabled={!path.trim() || quickStartBusy || ownerSessionVerified === null || createPortBlocked}
-              onClick={() => void quickStart()}>
+              onClick={() => void quickStart()}
+            >
               <ShieldCheck size={14} aria-hidden />
               {ownerSessionVerified === false
-                ? 'Secure Dashboard access required'
+                ? tx('Cần mở bằng link Chủ máy (Signed Link)', 'Secure Dashboard access required')
                 : ownerSessionVerified === null
-                  ? 'Checking owner session…'
-                  : 'Create & Start AI Fleet'}
+                  ? tx('Đang kiểm tra phiên…', 'Checking owner session…')
+                  : tx('Tạo & Chạy Máy Trạm AI Ngay', 'Create & Start AI Fleet')}
             </Button>
           </div>
           {signedDashboardOwner || portMode === 'custom' ? (
-            <FleetCreatePort mode={portMode} draft={createPort} onModeChange={updatePortMode}
-              disabled={quickStartBusy || action.busy} canCheck={signedDashboardOwner} />
+            <FleetCreatePort
+              mode={portMode}
+              draft={createPort}
+              onModeChange={updatePortMode}
+              disabled={quickStartBusy || action.busy}
+              canCheck={signedDashboardOwner}
+            />
           ) : null}
           {ownerSessionVerified === false ? (
-            <p className="mt-2 text-xs text-muted">
-              Open the signed Dashboard link provided by the VPS owner.
-              No VS Code extension or per-command approval is needed.
+            <p className="mt-2 mb-0 text-xs text-muted">
+              {tx(
+                'Hãy mở Dashboard thông qua đường dẫn có chữ ký bảo mật được in trên cửa sổ khởi chạy FolderForge để tạo mới hoặc xoá Fleet.',
+                'Open the signed Dashboard link provided by the VPS owner. No VS Code extension or per-command approval is needed.',
+              )}
             </p>
           ) : null}
         </div>
 
-        <details className="mt-3 rounded-[6px] border border-border-soft px-3 py-3">
-          <summary className="cursor-pointer text-sm font-medium">
-            Advanced: manual Fleet setup (sandbox/Docker, preset, policy, authentication)
+        <details className="mt-3 rounded-[6px] border border-border-soft px-3.5 py-3">
+          <summary className="cursor-pointer text-xs font-medium text-secondary hover:text-fg">
+            {tx(
+              'Nâng cao: Tuỳ chỉnh thủ công (Sandbox/Docker, bộ công cụ, chính sách, kiểu xác thực)',
+              'Advanced: manual Fleet setup (sandbox/Docker, preset, policy, authentication)',
+            )}
           </summary>
           <div className="mt-3 grid gap-3 md:grid-cols-3 md:items-end">
-            <Field label="Tool preset">
+            <Field label={tx('Bộ công cụ (Preset)', 'Tool preset')}>
               <Select value={preset} onChange={(event) => setPreset(event.target.value)} aria-label="Tool preset">
-                {PRESETS.map((value) => <option key={value} value={value}>{value}</option>)}
+                {PRESETS.map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
               </Select>
             </Field>
-            <Field label="Policy mode">
+            <Field label={tx('Chế độ chính sách', 'Policy mode')}>
               <Select value={policy} onChange={(event) => setPolicy(event.target.value)} aria-label="Policy mode">
-                {POLICIES.map((value) => <option key={value} value={value}>{value}</option>)}
+                {POLICIES.map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
               </Select>
             </Field>
-            <Field label="Authentication">
-              <Select value={authMode} onChange={(event) => setAuthMode(event.target.value as FleetAuthMode)}
-                aria-label="Authentication mode">
-                {AUTH_MODES.map((value) => <option key={value} value={value}>{authLabel(value)}</option>)}
+            <Field label={tx('Xác thực', 'Authentication')}>
+              <Select
+                value={authMode}
+                onChange={(event) => setAuthMode(event.target.value as FleetAuthMode)}
+                aria-label="Authentication mode"
+              >
+                {AUTH_MODES.map((value) => (
+                  <option key={value} value={value}>
+                    {authLabel(value)}
+                  </option>
+                ))}
               </Select>
             </Field>
           </div>
           <div className="mt-3 max-w-xl">
-            <Field label="Terminal execution">
-              <Select value={executionProfile} onChange={(event) => setExecutionProfile(event.target.value)}
-                aria-label="Terminal execution for new MCP">
+            <Field label={tx('Môi trường thực thi Terminal', 'Terminal execution')}>
+              <Select
+                value={executionProfile}
+                onChange={(event) => setExecutionProfile(event.target.value)}
+                aria-label="Terminal execution for new MCP"
+              >
                 <option value="inherit">Default (inherit operator host opt-in)</option>
                 <option value="sandbox-required">Require sandbox in danger mode</option>
                 <option value="trusted-host">Trusted host (authenticated Dashboard owner)</option>
@@ -785,8 +840,13 @@ export function FleetScreen() {
           {authMode === 'api-key' ? (
             <div className="mt-3 max-w-xl">
               <Field label="API key (optional)">
-                <Input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)}
-                  placeholder="Leave blank to generate an API key" aria-label="Optional API key" />
+                <Input
+                  type="password"
+                  value={apiKey}
+                  onChange={(event) => setApiKey(event.target.value)}
+                  placeholder="Leave blank to generate an API key"
+                  aria-label="Optional API key"
+                />
               </Field>
             </div>
           ) : null}
@@ -824,9 +884,13 @@ export function FleetScreen() {
             Other selections use manual provisioning; owner access can be enabled on the Fleet afterward.
           </p>
           <div className="mt-3">
-            <Button variant="subtle" disabled={!path.trim() || oauthMissing || action.busy || quickStartBusy || createPortBlocked}
-              busy={action.busy || quickStartBusy} onClick={() => void provision()}>
-              Provision manually
+            <Button
+              variant="subtle"
+              disabled={!path.trim() || oauthMissing || action.busy || quickStartBusy || createPortBlocked}
+              busy={action.busy || quickStartBusy}
+              onClick={() => void provision()}
+            >
+              {tx('Khởi tạo thủ công', 'Provision manually')}
             </Button>
           </div>
         </details>
@@ -835,18 +899,24 @@ export function FleetScreen() {
 
       <div>
         <div className="mb-3 flex items-center justify-between gap-4">
-          <h2 className="m-0 text-[11px] font-semibold uppercase tracking-[1px] text-muted">Instances</h2>
+          <h2 className="m-0 text-xs font-semibold uppercase tracking-[0.08em] text-secondary">
+            {tx('Danh sách Máy trạm đang quản lý', 'Instances')}
+          </h2>
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <span className="text-xs text-muted">{instances.length} provisioned</span>
+            <span className="font-mono text-xs text-muted">{instances.length} provisioned</span>
             {instances.length > 0 ? (
-              <Button variant="danger" size="sm" disabled={!signedDashboardOwner || fleet.loading || deleteBusy || recoverBusy}
+              <Button
+                variant="danger"
+                size="sm"
+                disabled={!signedDashboardOwner || fleet.loading || deleteBusy || recoverBusy}
                 title={signedDashboardOwner ? 'Delete all Fleet instances' : 'Open the signed Dashboard link to delete Fleets'}
                 onClick={() => {
-                  setDeleteTarget({ ids: instances.map(instance => instance.id) });
+                  setDeleteTarget({ ids: instances.map((instance) => instance.id) });
                   setDeleteConfirmation('');
                   setDeleteNotice(null);
-                }}>
-                <Trash2 size={14} /> Delete all Fleets
+                }}
+              >
+                <Trash2 size={14} /> {tx('Xoá tất cả Fleet', 'Delete all Fleets')}
               </Button>
             ) : null}
           </div>
@@ -857,42 +927,81 @@ export function FleetScreen() {
           <Card>
             <EmptyState
               icon={<Boxes size={22} />}
-              title="Nothing provisioned yet"
-              hint="Choose a folder, policy, tool preset, and authentication mode above."
+              title={tx('Chưa có máy trạm nào được tạo', 'Nothing provisioned yet')}
+              hint={tx(
+                'Chọn một thư mục phía trên và bấm Tạo & Chạy Máy Trạm AI Ngay.',
+                'Choose a folder, policy, tool preset, and authentication mode above.',
+              )}
             />
           </Card>
         ) : (
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className={cx('grid gap-4', instances.length > 1 ? 'xl:grid-cols-2' : 'grid-cols-1')}>
             {instances.map((instance) => {
               const tunnel = tunnelByPort.get(instance.port);
               const openAi = openAiTunnelUiState(instance);
               const stopBusy = openAiStopBusy === instance.id;
               const needsOwnerVerification = ownerSessionVerified === false;
               const portBlocked = portEditBlockedReason(instance);
-              const canRecover = fleetRuntimeRecoveryTarget(instance, signedDashboardOwner, !fleet.loading && fleet.error === null);
+              const canRecover = fleetRuntimeRecoveryTarget(
+                instance,
+                signedDashboardOwner,
+                !fleet.loading && fleet.error === null,
+              );
               const tunnelLabel =
                 tunnel?.authSource === 'connector-token'
                   ? 'cloudflare-connector'
                   : tunnel?.provider ?? (tunnel?.kind === 'named' ? 'cloudflare-dns' : 'cloudflare');
+              const friendlyTitle =
+                instance.name && instance.name.trim().length > 0
+                  ? instance.name
+                  : instance.projectPath === '/'
+                    ? 'Máy tính của tôi (/)'
+                    : instance.projectPath;
+
               return (
-                <div key={instance.id} className="grid gap-3 rounded-[6px] border border-border border-t-2 border-t-border-strong bg-panel p-4 min-w-0">
+                <div
+                  key={instance.id}
+                  className="grid gap-3.5 rounded-[8px] border border-border/80 border-l-2 border-l-accent bg-panel p-5 shadow-card min-w-0"
+                >
                   <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Code className="shrink-0 whitespace-nowrap break-normal">{instance.id}</Code>
+                        <strong className="font-display text-base font-semibold text-fg">
+                          {friendlyTitle}
+                        </strong>
                         <StatePill value={instance.state} />
-                        {openAi.stopping ? <StatePill value="stopping" /> : openAi.canStop ? <StatePill value="openai-tunnel" /> : null}
+                        <span className="rounded-[4px] bg-well px-2 py-0.5 font-mono text-[11px] text-muted">
+                          {instance.id}
+                        </span>
+                        {openAi.stopping ? (
+                          <StatePill value="stopping" />
+                        ) : openAi.canStop ? (
+                          <StatePill value="openai-tunnel" />
+                        ) : null}
                         {instance.state === 'running' && instance.leaseId ? (
                           <StatePill value={`lease ${instance.leaseId.replace(/^lse_/, '').slice(0, 8)}`} />
                         ) : null}
                       </div>
-                      <div className="mt-1 truncate text-xs text-muted" title={instance.projectPath}>{instance.projectPath}</div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted">
+                        <span>{tx('Thư mục:', 'Folder:')}</span>
+                        <Code className="text-secondary" title={instance.projectPath}>
+                          {instance.projectPath}
+                        </Code>
+                      </div>
                     </div>
-                    <div className="flex shrink-0 gap-1.5">
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                       {instance.state === 'running' ? (
                         <>
-                          <Button size="sm" disabled={action.busy} onClick={() => void fleetLifecycle(instance, 'stop')}>Stop</Button>
-                          <Button size="sm" disabled={action.busy || openAi.blocksStart || stopBusy} onClick={() => void fleetLifecycle(instance, 'restart')}>Restart</Button>
+                          <Button size="sm" disabled={action.busy} onClick={() => void fleetLifecycle(instance, 'stop')}>
+                            {tx('Tạm dừng', 'Stop')}
+                          </Button>
+                          <Button
+                            size="sm"
+                            disabled={action.busy || openAi.blocksStart || stopBusy}
+                            onClick={() => void fleetLifecycle(instance, 'restart')}
+                          >
+                            {tx('Khởi động lại', 'Restart')}
+                          </Button>
                         </>
                       ) : (
                         <Button
@@ -905,64 +1014,96 @@ export function FleetScreen() {
                           Start local
                         </Button>
                       )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="text-danger hover:text-danger"
+                        disabled={!signedDashboardOwner || deleteBusy || action.busy || recoverBusy}
+                        title={signedDashboardOwner ? 'Delete only this Fleet' : 'Open the signed Dashboard link to delete Fleets'}
+                        onClick={() => {
+                          setDeleteTarget({ ids: [instance.id], single: instance.id });
+                          setDeleteConfirmation('');
+                          setDeleteNotice(null);
+                        }}
+                      >
+                        <Trash2 size={14} aria-hidden /> {tx('Xoá Fleet', 'Delete Fleet')}
+                        <span className="sr-only"> {instance.id}</span>
+                      </Button>
                     </div>
                   </div>
 
-                  <div className="flex justify-end">
-                    <Button variant="danger" size="sm" disabled={!signedDashboardOwner || deleteBusy || action.busy || recoverBusy}
-                      title={signedDashboardOwner ? 'Delete only this Fleet' : 'Open the signed Dashboard link to delete Fleets'}
-                      onClick={() => {
-                        setDeleteTarget({ ids: [instance.id], single: instance.id });
-                        setDeleteConfirmation('');
-                        setDeleteNotice(null);
-                      }}>
-                      <Trash2 size={14} aria-hidden /> Delete Fleet<span className="sr-only"> {instance.id}</span>
-                    </Button>
-                  </div>
-
-                  <div className="grid grid-cols-[110px_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-xs">
-                    <span className="text-muted">Endpoint</span><Code>http://127.0.0.1:{instance.port}/mcp</Code>
+                  <div className="grid grid-cols-1 gap-2 rounded-[6px] bg-well/80 p-3.5 text-xs sm:grid-cols-2 lg:grid-cols-3">
+                    <div className="grid gap-0.5 min-w-0">
+                      <span className="text-[11px] text-muted">Endpoint</span>
+                      <Code className="truncate">http://127.0.0.1:{instance.port}/mcp</Code>
+                    </div>
                     {signedDashboardOwner ? (
-                      <>
-                        <span className="self-center text-muted">MCP port</span>
+                      <div className="grid gap-0.5 min-w-0">
+                        <span className="text-[11px] text-muted">{tx('Cổng nội bộ', 'MCP port')}</span>
                         <div className="flex min-w-0 flex-wrap items-center gap-2">
                           <Code>{instance.port}</Code>
-                          <Button size="sm" variant="ghost" disabled={portBlocked !== null}
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={portBlocked !== null}
                             title={portBlocked ?? 'Edit the loopback MCP port'}
-                            onClick={() => setPortEditId(instance.id)}>Edit MCP port</Button>
+                            onClick={() => setPortEditId(instance.id)}
+                          >
+                            {tx('Đổi cổng', 'Edit MCP port')}
+                          </Button>
                           {canRecover ? (
-                            <Button size="sm" variant="ghost" disabled={recoverBusy || deleteBusy || action.busy}
-                              onClick={() => { setRecoverTarget(canRecover); setRecoverError(null); }}>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={recoverBusy || deleteBusy || action.busy}
+                              onClick={() => {
+                                setRecoverTarget(canRecover);
+                                setRecoverError(null);
+                              }}
+                            >
                               Recover Fleet runtime<span className="sr-only"> {instance.id}</span>
                             </Button>
                           ) : null}
-                          {portBlocked ? <span className="basis-full text-muted">{portBlocked}</span> : null}
                         </div>
-                      </>
+                      </div>
                     ) : null}
-                    <span className="text-muted">Authentication</span><Code>{authLabel(instance.authMode)}</Code>
-                    <span className="text-muted">Tool preset</span><Code>{instance.toolsPreset}</Code>
-                    <span className="text-muted">Policy mode</span><Code>{instance.policyMode}</Code>
-                    {instance.policyMode === 'danger' ? (
-                      <>
-                        <span className="text-muted">Approval</span>
-                        <span className="text-warn font-medium">bypassed</span>
-                        <span className="text-muted">CRITICAL</span>
-                        <span className="text-warn font-medium">executes without approval</span>
-                        <span className="text-muted">Hard denies / containment</span>
-                        <span className="text-accent font-medium">enforced</span>
-                      </>
-                    ) : null}
-                    <span className="text-muted">Auto-restart</span>
-                    <Button
-                      size="sm"
-                      variant={instance.autoRestart ? 'primary' : 'ghost'}
-                      className="w-fit"
-                      disabled={action.busy}
-                      onClick={() => void call(`/fleet/${encodeURIComponent(instance.id)}/auto-restart`, { enabled: !instance.autoRestart })}
-                    >
-                      {instance.autoRestart ? 'on' : 'off'}
-                    </Button>
+                    <div className="grid gap-0.5 min-w-0">
+                      <span className="text-[11px] text-muted">{tx('Xác thực', 'Authentication')}</span>
+                      <Code>{authLabel(instance.authMode)}</Code>
+                    </div>
+                    <div className="grid gap-0.5 min-w-0">
+                      <span className="text-[11px] text-muted">{tx('Bộ công cụ', 'Tool preset')}</span>
+                      <Code>{instance.toolsPreset}</Code>
+                    </div>
+                    <div className="grid gap-0.5 min-w-0">
+                      <span className="text-[11px] text-muted">{tx('Chế độ chính sách', 'Policy mode')}</span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Code>{instance.policyMode}</Code>
+                        {instance.policyMode === 'danger' ? (
+                          <span className="text-[11px] text-accent font-medium">
+                            · {tx('bảo vệ chống xoá phá hoại bật', 'hard denies enforced')}
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className="grid gap-0.5 min-w-0">
+                      <span className="text-[11px] text-muted">{tx('Tự chạy lại khi ngắt', 'Auto-restart')}</span>
+                      <div>
+                        <Button
+                          size="sm"
+                          variant={instance.autoRestart ? 'primary' : 'subtle'}
+                          className="w-fit"
+                          disabled={action.busy}
+                          onClick={() =>
+                            void call(`/fleet/${encodeURIComponent(instance.id)}/auto-restart`, {
+                              enabled: !instance.autoRestart,
+                            })
+                          }
+                        >
+                          {instance.autoRestart ? tx('Đang bật', 'on') : tx('Đang tắt', 'off')}
+                        </Button>
+                      </div>
+                    </div>
                   </div>
 
                   {instance.oauth ? (
@@ -1054,37 +1195,51 @@ export function FleetScreen() {
                   ) : null}
 
                   {needsOwnerVerification ? (
-                    <div className="grid gap-2 text-xs text-muted">
-                      <p>
-                        Open the signed Dashboard owner link to manage this Fleet.
-                        For a tokenless Dashboard, use control auth token from its project.
-                      </p>
+                    <div className="text-xs text-muted">
+                      {tx(
+                        'Mở Dashboard qua đường dẫn chủ máy (Signed Link) để chỉnh sửa quyền thực thi nâng cao của Fleet này.',
+                        'Open the signed Dashboard owner link to manage this Fleet. For a tokenless Dashboard, use control auth token from its project.',
+                      )}
                     </div>
                   ) : grantsByInstance[instance.id] === 'unavailable' ? (
                     <div className="text-xs text-muted">
-                      Fleet permission status could not be loaded. Check Dashboard authentication
-                      before changing AI access.
+                      {tx(
+                        'Chưa kiểm tra được trạng thái quyền Fleet. Hãy kiểm tra mã xác thực Dashboard trước khi thay đổi quyền AI.',
+                        'Fleet permission status could not be loaded. Check Dashboard authentication before changing AI access.',
+                      )}
                     </div>
                   ) : grantsByInstance[instance.id] !== 'approved' ? (
-                    <div className="grid gap-2 text-xs text-muted">
-                      <p>
-                        Enabling AI access permits file changes and command execution
-                        as this computer&apos;s FolderForge user, within configured workspaces.
-                      </p>
+                    <div className="text-xs text-muted">
+                      {tx(
+                        'Bật quyền AI cho phép đọc/ghi tệp và chạy lệnh dưới tài khoản hiện tại trong phạm vi thư mục được cấp phép.',
+                        "Enabling AI access permits file changes and command execution as this computer's FolderForge user, within configured workspaces.",
+                      )}
                     </div>
                   ) : null}
                   {optionalConnectionKey?.id === instance.id ? (
                     <div className="text-xs text-muted">
-                      Your connection was secured automatically.
-                      <Button size="sm" variant="ghost" onClick={() => {
-                        setCredential(optionalConnectionKey);
-                        setOptionalConnectionKey(null);
-                      }}>
-                        <KeyRound size={13} aria-hidden /> Show connection key
+                      {tx('Kết nối đã được cấp khoá bảo mật tự động.', 'Your connection was secured automatically.')}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setCredential(optionalConnectionKey);
+                          setOptionalConnectionKey(null);
+                        }}
+                      >
+                        <KeyRound size={13} aria-hidden /> {tx('Xem khoá kết nối', 'Show connection key')}
                       </Button>
                     </div>
                   ) : null}
-                  <div className="flex flex-wrap gap-1.5 border-t border-border-soft pt-1">
+                  <div className="flex flex-wrap items-center gap-2 border-t border-border-soft pt-2.5">
+                    <Button size="sm" variant="primary" onClick={() => setConnectId(instance.id)}>
+                      <Plug size={13} aria-hidden /> {tx('Kết nối AI (Connect)', 'Connect')}
+                    </Button>
+                    {instance.state === 'running' && !tunnel && (instance.authMode !== 'none' || instance.allowPublicNoAuth === true) ? (
+                      <Button size="sm" variant="subtle" disabled={action.busy} onClick={() => setTunnelFor(instance)}>
+                        <Share2 size={13} aria-hidden /> {tx('Mở HTTPS Public Tunnel', 'Public Tunnel')}
+                      </Button>
+                    ) : null}
                     {grantsByInstance[instance.id] === 'approved' && ownerSessionVerified === true ? (
                       <Button
                         size="sm"
@@ -1093,39 +1248,44 @@ export function FleetScreen() {
                         disabled={quickAccessBusy !== null}
                         onClick={() => void disableFullAiAccess(instance)}
                       >
-                        <ShieldCheck size={13} aria-hidden /> Turn off AI access
+                        <ShieldCheck size={13} aria-hidden /> {tx('Tắt quyền thực thi AI', 'Turn off AI access')}
                       </Button>
                     ) : (
                       <Button
                         size="sm"
-                        variant="primary"
+                        variant={needsOwnerVerification ? 'ghost' : 'subtle'}
                         busy={quickAccessBusy === instance.id}
                         disabled={quickAccessBusy !== null || ownerSessionVerified !== true || openAi.stopping || stopBusy}
                         onClick={() => void enableFullAiAccess(instance)}
                       >
-                        <ShieldCheck size={13} aria-hidden /> {needsOwnerVerification
+                        <ShieldCheck size={13} aria-hidden />{' '}
+                        {needsOwnerVerification
                           ? grantsByInstance[instance.id] === 'approved'
-                            ? 'Set up owner access to manage AI'
-                            : 'Set up owner access to enable AI'
+                            ? tx('Cần link Chủ máy để đổi quyền AI', 'Set up owner access to manage AI')
+                            : tx('Cần link Chủ máy để bật quyền AI', 'Set up owner access to enable AI')
                           : ownerSessionVerified === null
-                            ? 'Checking owner session…'
-                            : 'Enable AI access'}
+                            ? tx('Đang kiểm tra phiên…', 'Checking owner session…')
+                            : tx('Bật toàn quyền AI', 'Enable AI access')}
                       </Button>
                     )}
-                    <Button size="sm" variant="ghost" onClick={() => setConfigFor(instance)}><Settings2 size={13} aria-hidden /> Configure</Button>
-                    <Button size="sm" variant="ghost" onClick={() => setAuthFor(instance)}><ShieldCheck size={13} aria-hidden /> Auth</Button>
-                    {(instance.authMode === 'token' || instance.authMode === 'api-key') ? (
+                    <Button size="sm" variant="ghost" onClick={() => setConfigFor(instance)}>
+                      <Settings2 size={13} aria-hidden /> {tx('Cấu hình', 'Configure')}
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setAuthFor(instance)}>
+                      <ShieldCheck size={13} aria-hidden /> {tx('Bảo mật', 'Auth')}
+                    </Button>
+                    {instance.authMode === 'token' || instance.authMode === 'api-key' ? (
                       <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => void rotate(instance)}>
-                        <KeyRound size={13} aria-hidden /> Rotate {instance.authMode === 'api-key' ? 'API key' : 'token'}
+                        <KeyRound size={13} aria-hidden />{' '}
+                        {tx(
+                          `Đổi ${instance.authMode === 'api-key' ? 'API key' : 'token'} mới`,
+                          `Rotate ${instance.authMode === 'api-key' ? 'API key' : 'token'}`,
+                        )}
                       </Button>
                     ) : null}
-                    <Button size="sm" variant="ghost" onClick={() => setLogsFor(instance)}><ScrollText size={13} aria-hidden /> Logs</Button>
-                    <Button size="sm" variant="ghost" onClick={() => setConnectId(instance.id)}><Plug size={13} aria-hidden /> Connect</Button>
-                    {instance.state === 'running' && !tunnel && (instance.authMode !== 'none' || instance.allowPublicNoAuth === true) ? (
-                      <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => setTunnelFor(instance)}>
-                        <Share2 size={13} aria-hidden /> Public Tunnel
-                      </Button>
-                    ) : null}
+                    <Button size="sm" variant="ghost" onClick={() => setLogsFor(instance)}>
+                      <ScrollText size={13} aria-hidden /> {tx('Nhật ký (Logs)', 'Logs')}
+                    </Button>
                     {openAi.canStop ? (
                       <Button
                         size="sm"
@@ -1149,7 +1309,12 @@ export function FleetScreen() {
                     )}
                   </div>
                   {instance.authMode === 'none' && instance.allowPublicNoAuth !== true && instance.state === 'running' && !tunnel ? (
-                    <div className="text-xs text-muted">Public tunnel exposure is disabled until authentication (or Public No-Auth opt-in) is enabled.</div>
+                    <div className="text-xs text-muted">
+                      {tx(
+                        'Cổng Public Tunnel đang tạm khoá cho tới khi bật xác thực (hoặc bật cho phép Public No-Auth).',
+                        'Public tunnel exposure is disabled until authentication (or Public No-Auth opt-in) is enabled.',
+                      )}
+                    </div>
                   ) : null}
                 </div>
               );

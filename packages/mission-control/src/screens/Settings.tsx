@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Copy, Cpu, KeyRound, RotateCcw, ShieldCheck, Terminal } from 'lucide-react';
+import { ChevronDown, ChevronUp, Copy, Cpu, KeyRound, RotateCcw, ShieldCheck, Terminal, Zap } from 'lucide-react';
 import { api, getToken, setToken } from '../api';
 import { useAction, useApi } from '../hooks';
+import { useI18n } from '../i18n';
+import { OneClickMcpLauncher } from '../OneClickMcpLauncher';
 import {
   Button,
   Card,
@@ -59,7 +61,7 @@ const CLIENT_FORMAT_SHORT_LABELS: Record<ClientConfigFormat, string> = {
 const CLIENT_FORMAT_LABELS: Record<ClientConfigFormat, string> = {
   'web-mcp': 'Web AI Agent (HTTP MCP / ChatGPT / OpenAI)',
   'claude-desktop': 'Claude Desktop / Claude Code (JSON)',
-  cursor: 'Cursor IDE (JSON)',
+  'cursor': 'Cursor IDE (JSON)',
   'codex-cli': 'Codex CLI (TOML)',
   'parallel-sdk': 'Multi-Agent Parallel Node.js (Promise.all)',
   curl: 'cURL JSON-RPC Smoke Check',
@@ -82,19 +84,35 @@ const CLIENT_TOOLS_PRESETS: readonly ClientToolsPreset[] = [
   'adaptive',
 ];
 
-const CLIENT_PRESET_DESCRIPTIONS: Record<ClientToolsPreset, string> = {
-  unrestricted:
-    'Zero filtering — exposes 100% of native host organs, browser/desktop senses, and dynamic child MCP tools concurrently.',
-  full: 'Complete governed host catalog across filesystem, shell, git, browser, creative, and workflow groups.',
-  vibe: 'High-velocity full-stack software engineering, browser verification, git worktrees, and shell execution.',
-  'vibe-lite':
-    'Compact file, search, code, and bounded terminal surface tuned for tight context windows.',
-  godot:
-    '3D & Game Cortex — Godot scene, GDScript, and headless runner tools paired with core project manipulation.',
-  readonly:
-    'Non-mutating observation, search, audit inspection, and host telemetry without write operations.',
-  adaptive:
-    'Context-aware dynamic tool projection matched to detected host capabilities and active workspace.',
+const CLIENT_PRESET_DESCRIPTIONS: Record<ClientToolsPreset, { en: string; vi: string }> = {
+  unrestricted: {
+    en: 'Zero filtering — exposes 100% of native host organs, browser/desktop senses, and dynamic child MCP tools concurrently.',
+    vi: 'Không giới hạn — mở toàn bộ 100% giác quan máy tính, trình duyệt và các công cụ MCP con song song.',
+  },
+  full: {
+    en: 'Complete governed host catalog across filesystem, shell, git, browser, creative, and workflow groups.',
+    vi: 'Trọn bộ công cụ quản trị tệp tin, terminal, git, trình duyệt, đồ họa sáng tạo và tự động hóa.',
+  },
+  vibe: {
+    en: 'High-velocity full-stack software engineering, browser verification, git worktrees, and shell execution.',
+    vi: 'Tối ưu lập trình tốc độ cao, kiểm thử trình duyệt trực tiếp, git worktree và chạy lệnh.',
+  },
+  'vibe-lite': {
+    en: 'Compact file, search, code, and bounded terminal surface tuned for tight context windows.',
+    vi: 'Bộ công cụ gọn nhẹ gồm đọc/ghi tệp, tìm kiếm mã nguồn và terminal giới hạn cho cửa sổ ngữ cảnh nhỏ.',
+  },
+  godot: {
+    en: '3D & Game Cortex — Godot scene, GDScript, and headless runner tools paired with core project manipulation.',
+    vi: 'Chuyên biệt làm Game & 3D — cảnh Godot, GDScript và trình chạy headless kết hợp thao tác dự án.',
+  },
+  readonly: {
+    en: 'Non-mutating observation, search, audit inspection, and host telemetry without write operations.',
+    vi: 'Chế độ chỉ đọc an toàn — quan sát, tìm kiếm và kiểm tra hệ thống, không cho phép ghi/sửa tệp.',
+  },
+  adaptive: {
+    en: 'Context-aware dynamic tool projection matched to detected host capabilities and active workspace.',
+    vi: 'Tự động chọn lọc công cụ thông minh dựa theo phần mềm sẵn có trên máy và thư mục đang mở.',
+  },
 };
 
 const PARALLEL_AGENT_ROSTER = [
@@ -228,12 +246,7 @@ function buildClientConfigSnippet(options: {
       "      jsonrpc: '2.0',",
       '      id: index + 1,',
       "      method: 'initialize',",
-      '      params: {',
-      "        protocolVersion: '2025-03-26',",
-      '        capabilities: {},',
-      "        clientInfo: { name: agentName, version: '1.0.0' },",
-      '      },',
-      '    }),',
+      paramsLine(),
       '  });',
       "  return { agentName, sessionId: response.headers.get('mcp-session-id'), status: response.status };",
       '}',
@@ -265,9 +278,21 @@ function buildClientConfigSnippet(options: {
   return curlLines.join('\n');
 }
 
+function paramsLine(): string {
+  return [
+    '      params: {',
+    "        protocolVersion: '2025-03-26',",
+    '        capabilities: {},',
+    "        clientInfo: { name: agentName, version: '1.0.0' },",
+    '      },',
+    '    }),',
+  ].join('\n');
+}
+
 interface EndpointSuggestion {
   label: string;
   url: string;
+  isPublic?: boolean;
 }
 
 interface RuntimeSettingsView {
@@ -281,6 +306,7 @@ interface RuntimeSettingsView {
 }
 
 export function SettingsScreen() {
+  const { locale, tx } = useI18n();
   const toast = useToast();
   const status = useApi<StatusSnapshot>('/status');
   const runtime = useApi<RuntimeSettingsView>('/runtime/settings');
@@ -297,6 +323,7 @@ export function SettingsScreen() {
   const [clientPreset, setClientPreset] = useState<ClientToolsPreset>('unrestricted');
   const [parallelCount, setParallelCount] = useState<number>(4);
   const [endpointSuggestions, setEndpointSuggestions] = useState<EndpointSuggestion[]>([]);
+  const [showAdvancedSnippets, setShowAdvancedSnippets] = useState<boolean>(() => typeof window === 'undefined');
 
   const reported = status.data?.policy?.mode;
   const observedMode = reported && POLICY_MODES.includes(reported) ? reported : '';
@@ -317,11 +344,9 @@ export function SettingsScreen() {
       : null;
 
   const stale = terminal !== null && runtime.error !== null;
-  // Show the last observation, never an unsaved draft, while refresh is failing.
   const timeout = (!stale ? draftTimeout : undefined) ?? String(terminal?.defaultTimeoutMs ?? '');
   const outputBytes = (!stale ? draftOutput : undefined) ?? String(terminal?.maxOutputBytes ?? '');
 
-  // Preserve edits across unchanged polls; reset when the source values change.
   useEffect(() => {
     setMode(undefined);
   }, [observedMode]);
@@ -330,7 +355,6 @@ export function SettingsScreen() {
     setOutputBytes(undefined);
   }, [terminal?.defaultTimeoutMs, terminal?.maxOutputBytes, runtime.data?.updatedAt]);
 
-  // Populate quick-select endpoint pills from running Fleet instances and active Tunnels.
   useEffect(() => {
     let cancelled = false;
     void Promise.allSettled([
@@ -340,6 +364,21 @@ export function SettingsScreen() {
       if (cancelled) return;
       const suggestions: EndpointSuggestion[] = [];
       const seen = new Set<string>();
+      if (tunnelsRes.status === 'fulfilled' && Array.isArray(tunnelsRes.value?.tunnels)) {
+        for (const t of tunnelsRes.value.tunnels) {
+          if (t.publicUrl && t.state === 'running') {
+            const url = `${t.publicUrl.replace(/\/+$/, '')}/mcp`;
+            if (!seen.has(url)) {
+              seen.add(url);
+              suggestions.push({
+                label: t.hostname ? `tunnel · ${t.hostname}` : `tunnel · :${t.targetPort}`,
+                url,
+                isPublic: true,
+              });
+            }
+          }
+        }
+      }
       if (fleetRes.status === 'fulfilled' && Array.isArray(fleetRes.value?.instances)) {
         for (const inst of fleetRes.value.instances) {
           if (inst.state === 'running' && Number.isFinite(inst.port)) {
@@ -351,26 +390,17 @@ export function SettingsScreen() {
           }
         }
       }
-      if (tunnelsRes.status === 'fulfilled' && Array.isArray(tunnelsRes.value?.tunnels)) {
-        for (const t of tunnelsRes.value.tunnels) {
-          if (t.publicUrl) {
-            const url = `${t.publicUrl.replace(/\/+$/, '')}/mcp`;
-            if (!seen.has(url)) {
-              seen.add(url);
-              suggestions.push({
-                label: t.hostname ? `tunnel · ${t.hostname}` : `tunnel · :${t.targetPort}`,
-                url,
-              });
-            }
-          }
-        }
-      }
       setEndpointSuggestions(suggestions);
     });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  const activePublicSuggestion = endpointSuggestions.find((s) => s.isPublic);
+  const launcherPublicOrigin = activePublicSuggestion
+    ? activePublicSuggestion.url.replace(/\/mcp\/?$/, '')
+    : undefined;
 
   const generatedConfig = buildClientConfigSnippet({
     format: clientFormat,
@@ -383,28 +413,40 @@ export function SettingsScreen() {
   const copyConfig = async () => {
     try {
       await navigator.clipboard.writeText(generatedConfig);
-      toast('success', `Copied ${CLIENT_FORMAT_LABELS[clientFormat]} config`);
+      toast('success', tx(`Đã chép cấu hình ${CLIENT_FORMAT_LABELS[clientFormat]}`, `Copied ${CLIENT_FORMAT_LABELS[clientFormat]} config`));
     } catch {
-      toast('error', 'Clipboard write failed — copy manually from the preview');
+      toast('error', tx('Không thể ghi vào bộ nhớ tạm — hãy bôi đen và chép thủ công', 'Clipboard write failed — copy manually from the preview'));
     }
   };
 
   const resetEndpoint = () => {
     setClientEndpoint(DEFAULT_MCP_ENDPOINT);
-    toast('success', `Endpoint reset to ${DEFAULT_MCP_ENDPOINT}`);
+    toast('success', tx(`Đã đặt lại địa chỉ về ${DEFAULT_MCP_ENDPOINT}`, `Endpoint reset to ${DEFAULT_MCP_ENDPOINT}`));
   };
 
   return (
     <div className="grid gap-6 min-w-0">
       <PageHeader
-        title="Settings"
-        subtitle="Manage persistent policy, bounded terminal limits, and multi-agent parallel MCP client configurations."
+        title={tx('Cài đặt & Kết nối MCP', 'Settings')}
+        subtitle={tx(
+          'Gắn tự động 1-chạm vào các ứng dụng AI, quản lý chế độ bảo mật và giới hạn thực thi trên máy chủ.',
+          'Manage persistent policy, bounded terminal limits, and multi-agent parallel MCP client configurations.',
+        )}
       />
+
+      {/* First-Class 1-Click Auto-Connect Hub directly inside Settings & MCP (Client Browser Sessions) */}
+      {typeof window !== 'undefined' ? (
+        <OneClickMcpLauncher
+          publicUrl={launcherPublicOrigin}
+          mcpEndpoint={activePublicSuggestion?.url ?? DEFAULT_MCP_ENDPOINT}
+          isPublicTunnel={Boolean(launcherPublicOrigin)}
+        />
+      ) : null}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] items-start min-w-0">
         <div className="grid gap-6 min-w-0">
           <Card
-            title="Dashboard bearer token"
+            title={tx('Mã xác thực Dashboard (Bearer Token)', 'Dashboard bearer token')}
             hint={
               <span className="inline-flex items-center gap-1 font-mono text-[11px] text-muted">
                 <KeyRound size={11} aria-hidden="true" />
@@ -422,7 +464,7 @@ export function SettingsScreen() {
                   spellCheck={false}
                   value={token}
                   onChange={(e) => setTokenValue(e.target.value)}
-                  placeholder="Bearer token…"
+                  placeholder={tx('Nhập mã Bearer token…', 'Bearer token…')}
                   aria-label="Dashboard bearer token"
                 />
               </div>
@@ -433,7 +475,7 @@ export function SettingsScreen() {
                   location.reload();
                 }}
               >
-                Save &amp; reload
+                {tx('Lưu & tải lại', 'Save & reload')}
               </Button>
               <Button
                 variant="ghost"
@@ -442,21 +484,23 @@ export function SettingsScreen() {
                   location.reload();
                 }}
               >
-                Clear
+                {tx('Xoá', 'Clear')}
               </Button>
             </div>
             <p className="mt-3 mb-0 text-xs text-muted leading-relaxed">
-              Loopback binds skip auth; the token is required when the dashboard is reached through
-              a tunnel or a non-loopback bind.
+              {tx(
+                'Truy cập nội bộ trên máy (loopback) không yêu cầu nhập lại mã; mã này bắt buộc khi mở Dashboard qua Tunnel từ xa.',
+                'Loopback binds skip auth; the token is required when the dashboard is reached through a tunnel or a non-loopback bind.',
+              )}
             </p>
           </Card>
 
           <Card
-            title="Policy mode"
+            title={tx('Chế độ chính sách (Policy mode)', 'Policy mode')}
             hint={
               <span className="inline-flex items-center gap-1 font-mono text-[11px] text-muted">
                 <ShieldCheck size={11} aria-hidden="true" />
-                admin · persisted
+                {tx('quản trị · lưu cố định', 'admin · persisted')}
               </span>
             }
             className={cx(
@@ -465,7 +509,7 @@ export function SettingsScreen() {
             )}
           >
             <div className="flex flex-wrap items-end gap-3">
-              <Field label="Runtime policy" className="w-full sm:w-56">
+              <Field label={tx('Chính sách thực thi', 'Runtime policy')} className="w-full sm:w-56">
                 <Select
                   value={mode}
                   disabled={!policyReady}
@@ -479,7 +523,11 @@ export function SettingsScreen() {
                       </option>
                     ))
                   ) : (
-                    <option value="">{status.loading ? 'Loading…' : 'Unavailable'}</option>
+                    <option value="">
+                      {status.loading
+                        ? tx('Đang tải…', 'Loading…')
+                        : tx('Không khả dụng', 'Unavailable')}
+                    </option>
                   )}
                 </Select>
               </Field>
@@ -491,17 +539,20 @@ export function SettingsScreen() {
                   void action.run('/policy/mode', { mode }).then((ok) => {
                     if (ok) {
                       status.reload();
-                      toast('success', `Policy mode → ${mode}`);
+                      toast('success', tx(`Đã đổi chế độ chính sách → ${mode}`, `Policy mode → ${mode}`));
                     }
                   })
                 }
               >
-                Apply
+                {tx('Áp dụng', 'Apply')}
               </Button>
             </div>
             {observedMode && !policyReady ? (
               <p role="status" className="mt-2 mb-0 text-xs text-warn">
-                Refresh failed. Showing the last known policy.
+                {tx(
+                  'Làm mới thất bại. Đang hiển thị chế độ chính sách ghi nhận gần nhất.',
+                  'Refresh failed. Showing the last known policy.',
+                )}
               </p>
             ) : null}
             <ErrorNote message={status.error} />
@@ -509,12 +560,12 @@ export function SettingsScreen() {
           </Card>
 
           <Card
-            title="Terminal execution"
+            title={tx('Giới hạn thực thi Terminal', 'Terminal execution')}
             hint={
               terminal
                 ? stale
-                  ? 'last known runtime configuration'
-                  : 'effective runtime configuration'
+                  ? tx('cấu hình ghi nhận gần nhất', 'last known runtime configuration')
+                  : tx('cấu hình đang áp dụng', 'effective runtime configuration')
                 : undefined
             }
             className="border-l-2 border-l-warn"
@@ -522,36 +573,44 @@ export function SettingsScreen() {
             {runtime.error ? <ErrorNote message={runtime.error} /> : null}
             {terminal ? (
               <div className="grid gap-4 min-w-0">
-                <div className="rounded-[6px] border border-border bg-well p-3 text-sm grid gap-1.5">
+                <div className="rounded-[6px] bg-well p-3.5 text-sm grid gap-2">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="inline-flex items-center gap-1.5 text-muted">
                       <Terminal size={12} aria-hidden="true" />
-                      Sandbox engine
+                      {tx('Cơ chế cô lập (Sandbox)', 'Sandbox engine')}
                     </span>
                     <Code className="font-semibold text-fg">{terminal.sandbox.mode}</Code>
                   </div>
                   <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="text-muted">Required for danger mode</span>
+                    <span className="text-muted">
+                      {tx('Bắt buộc Sandbox ở chế độ danger', 'Required for danger mode')}
+                    </span>
                     <Code className="font-semibold text-fg">
-                      {terminal.sandbox.requireInDanger ? 'Yes' : 'No'}
+                      {terminal.sandbox.requireInDanger
+                        ? tx('Có', 'Yes')
+                        : tx('Không', 'No')}
                     </Code>
                   </div>
                   <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="text-muted">Environment policy</span>
+                    <span className="text-muted">
+                      {tx('Chính sách biến môi trường', 'Environment policy')}
+                    </span>
                     <Code className="font-semibold text-fg">{terminal.envPolicy}</Code>
                   </div>
                   {mode === 'danger' &&
                   terminal.sandbox.mode === 'process' &&
                   terminal.sandbox.requireInDanger ? (
                     <p className="m-0 mt-1.5 rounded-[4px] border border-danger-border bg-danger-surface px-2.5 py-2 text-xs text-danger">
-                      Danger-mode shell commands are blocked until a Docker/Podman sandbox is
-                      configured. Changing policy mode alone does not disable containment.
+                      {tx(
+                        'Lệnh shell trong chế độ danger đang bị chặn cho tới khi cấu hình Docker/Podman sandbox.',
+                        'Danger-mode shell commands are blocked until a Docker/Podman sandbox is configured. Changing policy mode alone does not disable containment.',
+                      )}
                     </p>
                   ) : null}
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <Field label="Default command timeout (ms)">
+                  <Field label={tx('Thời gian chờ lệnh mặc định (ms)', 'Default command timeout (ms)')}>
                     <Input
                       type="number"
                       name="default-timeout-ms"
@@ -565,7 +624,7 @@ export function SettingsScreen() {
                       className="font-mono tabular-nums"
                     />
                   </Field>
-                  <Field label="Maximum captured output (bytes)">
+                  <Field label={tx('Giới hạn đầu ra tối đa (bytes)', 'Maximum captured output (bytes)')}>
                     <Input
                       type="number"
                       name="max-output-bytes"
@@ -595,30 +654,33 @@ export function SettingsScreen() {
                         .then((ok) => {
                           if (ok) {
                             runtime.reload();
-                            toast('success', 'Terminal preferences saved');
+                            toast('success', tx('Đã lưu giới hạn Terminal', 'Terminal preferences saved'));
                           }
                         })
                     }
                   >
-                    Save terminal limits
+                    {tx('Lưu giới hạn Terminal', 'Save terminal limits')}
                   </Button>
                   <p className="m-0 text-xs text-muted">
-                    Saved preferences survive process restarts.
+                    {tx(
+                      'Thiết lập được giữ nguyên sau khi khởi động lại máy.',
+                      'Saved preferences survive process restarts.',
+                    )}
                   </p>
                 </div>
 
                 <p className="m-0 text-xs text-muted leading-relaxed">
-                  The sandbox engine and its containment requirement are configured at server
-                  startup, not through this remote-accessible page. To change them, update the
-                  trusted host configuration and restart the service. Hard command denies, workspace
-                  authorization and audit remain enforced.
+                  {tx(
+                    'Cơ chế Sandbox được khoá từ lúc khởi động máy chủ để bảo vệ an toàn từ xa. Các quy tắc chặn lệnh phá hoại và nhật ký Audit luôn được kích hoạt.',
+                    'The sandbox engine and its containment requirement are configured at server startup, not through this remote-accessible page. To change them, update the trusted host configuration and restart the service. Hard command denies, workspace authorization and audit remain enforced.',
+                  )}
                 </p>
               </div>
             ) : (
               <p role="status" className="m-0 text-sm text-muted">
                 {runtime.loading
-                  ? 'Loading runtime configuration…'
-                  : 'Runtime configuration unavailable'}
+                  ? tx('Đang tải cấu hình thực thi…', 'Loading runtime configuration…')
+                  : tx('Không tải được cấu hình thực thi', 'Runtime configuration unavailable')}
               </p>
             )}
             <ErrorNote message={action.error} />
@@ -626,177 +688,223 @@ export function SettingsScreen() {
         </div>
 
         <Card
-          title="Quick MCP Client Config"
+          title={tx('Trình tạo mã cấu hình nâng cao (JSON / CLI / SDK)', 'Quick MCP Client Config')}
           hint={
-            <span className="inline-flex items-center gap-1.5 rounded-[2px] border border-accent-border bg-accent-surface px-2 py-0.5 font-mono text-[10px] text-accent">
+            <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-accent-border bg-accent-surface px-2 py-0.5 font-mono text-[11px] text-accent">
               <Cpu size={11} aria-hidden="true" />
-              multi-agent hub
+              {tx('dành cho kỹ sư', 'multi-agent hub')}
             </span>
           }
           className="border-l-2 border-l-accent min-w-0"
           actions={
             <div className="flex flex-wrap items-center gap-1.5">
-              <Button size="sm" variant="subtle" onClick={resetEndpoint}>
-                <RotateCcw size={12} aria-hidden="true" /> Reset endpoint
-              </Button>
-              <Button size="sm" variant="primary" onClick={() => void copyConfig()}>
-                <Copy size={12} aria-hidden="true" /> Copy config
-              </Button>
+              {typeof window !== 'undefined' ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setShowAdvancedSnippets((v) => !v)}
+                >
+                  {showAdvancedSnippets ? (
+                    <>
+                      <ChevronUp size={13} aria-hidden="true" />
+                      <span>{tx('Thu gọn', 'Collapse')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown size={13} aria-hidden="true" />
+                      <span>{tx('Mở trình tạo mã', 'Expand generator')}</span>
+                    </>
+                  )}
+                </Button>
+              ) : null}
+              {showAdvancedSnippets ? (
+                <>
+                  <Button size="sm" variant="subtle" onClick={resetEndpoint}>
+                    <RotateCcw size={12} aria-hidden="true" /> {tx('Đặt lại URL', 'Reset endpoint')}
+                  </Button>
+                  <Button size="sm" variant="primary" onClick={() => void copyConfig()}>
+                    <Copy size={12} aria-hidden="true" /> {tx('Chép cấu hình', 'Copy config')}
+                  </Button>
+                </>
+              ) : null}
             </div>
           }
         >
-          <div className="grid gap-4 min-w-0">
-            <div
-              className="grid grid-cols-2 gap-1.5 sm:grid-cols-3"
-              role="group"
-              aria-label="MCP client format tabs"
-            >
-              {CLIENT_FORMAT_ORDER.map((key) => {
-                const selected = clientFormat === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setClientFormat(key)}
-                    className={cx(
-                      'rounded-[4px] border px-2.5 py-1.5 text-left font-mono text-[11px] transition-colors truncate',
-                      selected
-                        ? 'border-accent-border bg-accent-deep text-accent font-semibold'
-                        : 'border-border bg-well text-secondary hover:border-border-strong hover:bg-raised hover:text-fg',
-                    )}
-                  >
-                    {CLIENT_FORMAT_SHORT_LABELS[key]}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <Field label="Client format">
-                <Select
-                  value={clientFormat}
-                  onChange={(e) => setClientFormat(e.target.value as ClientConfigFormat)}
-                  aria-label="MCP client format"
-                >
-                  {CLIENT_FORMAT_ORDER.map((key) => (
-                    <option key={key} value={key}>
-                      {CLIENT_FORMAT_LABELS[key]}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="Auth mode">
-                <Select
-                  value={clientAuth}
-                  onChange={(e) => setClientAuth(e.target.value as ClientAuthMode)}
-                  aria-label="MCP auth mode"
-                >
-                  {(Object.keys(CLIENT_AUTH_LABELS) as ClientAuthMode[]).map((key) => (
-                    <option key={key} value={key}>
-                      {CLIENT_AUTH_LABELS[key]}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="Tools preset">
-                <Select
-                  value={clientPreset}
-                  onChange={(e) => setClientPreset(e.target.value as ClientToolsPreset)}
-                  aria-label="MCP tools preset"
-                >
-                  {CLIENT_TOOLS_PRESETS.map((preset) => (
-                    <option key={preset} value={preset}>
-                      {preset}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            </div>
-
-            <div
-              className={cx(
-                'rounded-[6px] border px-3 py-2 text-xs border-l-2',
-                clientPreset === 'unrestricted' || clientPreset === 'full'
-                  ? 'border-accent-border bg-accent-surface border-l-accent text-secondary'
-                  : 'border-border bg-well border-l-blue text-muted',
-              )}
-            >
-              <span className="font-mono font-semibold text-fg">{clientPreset}</span>
-              {' — '}
-              {CLIENT_PRESET_DESCRIPTIONS[clientPreset]}
-            </div>
-
-            {clientFormat === 'parallel-sdk' ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-border bg-well px-3 py-2">
-                <span className="text-xs text-secondary">
-                  Concurrent agent swarm size (<Code>Promise.all</Code>):
+          {!showAdvancedSnippets ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-secondary">
+              <div className="flex items-center gap-2 min-w-0">
+                <Zap size={14} className="shrink-0 text-accent" aria-hidden="true" />
+                <span>
+                  {tx(
+                    'Bạn đã có thể gắn tự động 1-chạm ở khung phía trên mà không cần sửa file tay. Bấm "Mở trình tạo mã" nếu cần lấy đoạn mã JSON, TOML, Node.js SDK hoặc cURL thủ công.',
+                    'Use the 1-Click Auto-Connect hub above for instant setup, or expand this generator for custom JSON, TOML, Parallel SDK, and cURL snippets.',
+                  )}
                 </span>
-                <div className="flex items-center gap-1.5">
-                  {[2, 4, 8].map((n) => (
+              </div>
+              <Button size="sm" variant="subtle" onClick={() => setShowAdvancedSnippets(true)}>
+                {tx('Mở trình tạo mã thủ công', 'Open snippet generator')}
+              </Button>
+            </div>
+          ) : (
+            <div className="grid gap-4 min-w-0">
+              <div
+                className="grid grid-cols-2 gap-1.5 sm:grid-cols-3"
+                role="group"
+                aria-label="MCP client format tabs"
+              >
+                {CLIENT_FORMAT_ORDER.map((key) => {
+                  const selected = clientFormat === key;
+                  return (
                     <button
-                      key={n}
+                      key={key}
                       type="button"
-                      onClick={() => setParallelCount(n)}
+                      onClick={() => setClientFormat(key)}
                       className={cx(
-                        'rounded-[4px] border px-2.5 py-1 font-mono text-[11px] tabular-nums transition-colors',
-                        parallelCount === n
+                        'rounded-[4px] border px-2.5 py-1.5 text-left font-mono text-[11px] transition-colors truncate cursor-pointer',
+                        selected
                           ? 'border-accent-border bg-accent-deep text-accent font-semibold'
-                          : 'border-border bg-panel text-secondary hover:border-border-strong hover:text-fg',
+                          : 'border-border bg-well text-secondary hover:border-border-strong hover:bg-raised hover:text-fg',
                       )}
                     >
-                      {n} brains
+                      {CLIENT_FORMAT_SHORT_LABELS[key]}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <Field label={tx('Định dạng ứng dụng', 'Client format')}>
+                  <Select
+                    value={clientFormat}
+                    onChange={(e) => setClientFormat(e.target.value as ClientConfigFormat)}
+                    aria-label="MCP client format"
+                  >
+                    {CLIENT_FORMAT_ORDER.map((key) => (
+                      <option key={key} value={key}>
+                        {CLIENT_FORMAT_LABELS[key]}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label={tx('Phương thức xác thực', 'Auth mode')}>
+                  <Select
+                    value={clientAuth}
+                    onChange={(e) => setClientAuth(e.target.value as ClientAuthMode)}
+                    aria-label="MCP auth mode"
+                  >
+                    {(Object.keys(CLIENT_AUTH_LABELS) as ClientAuthMode[]).map((key) => (
+                      <option key={key} value={key}>
+                        {CLIENT_AUTH_LABELS[key]}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label={tx('Bộ công cụ (Preset)', 'Tools preset')}>
+                  <Select
+                    value={clientPreset}
+                    onChange={(e) => setClientPreset(e.target.value as ClientToolsPreset)}
+                    aria-label="MCP tools preset"
+                  >
+                    {CLIENT_TOOLS_PRESETS.map((preset) => (
+                      <option key={preset} value={preset}>
+                        {preset}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              </div>
+
+              <div
+                className={cx(
+                  'rounded-[6px] px-3.5 py-2.5 text-xs border-l-2',
+                  clientPreset === 'unrestricted' || clientPreset === 'full'
+                    ? 'bg-accent-surface border-l-accent text-secondary'
+                    : 'bg-well border-l-blue text-muted',
+                )}
+              >
+                <span className="font-mono font-semibold text-fg">{clientPreset}</span>
+                {' — '}
+                {locale === 'vi'
+                  ? CLIENT_PRESET_DESCRIPTIONS[clientPreset].vi
+                  : CLIENT_PRESET_DESCRIPTIONS[clientPreset].en}
+              </div>
+
+              {clientFormat === 'parallel-sdk' ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] bg-well px-3.5 py-2.5">
+                  <span className="text-xs text-secondary">
+                    {tx('Số lượng tác tử chạy song song', 'Concurrent agent swarm size')} (<Code>Promise.all</Code>):
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {[2, 4, 8].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => setParallelCount(n)}
+                        className={cx(
+                          'rounded-[4px] border px-2.5 py-1 font-mono text-[11px] tabular-nums transition-colors cursor-pointer',
+                          parallelCount === n
+                            ? 'border-accent-border bg-accent-deep text-accent font-semibold'
+                            : 'border-border bg-panel text-secondary hover:border-border-strong hover:text-fg',
+                        )}
+                      >
+                        {n} brains
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              <Field label={tx('Địa chỉ Endpoint MCP', 'Endpoint URL')}>
+                <Input
+                  type="url"
+                  name="mcp-endpoint-url"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={clientEndpoint}
+                  onChange={(e) => setClientEndpoint(e.target.value)}
+                  placeholder="http://127.0.0.1:7410/mcp…"
+                  aria-label="MCP endpoint URL"
+                  className="font-mono text-xs"
+                />
+              </Field>
+
+              {endpointSuggestions.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
+                  <span>{tx('Cổng đang hoạt động:', 'Detected endpoints:')}</span>
+                  {endpointSuggestions.map((item) => (
+                    <button
+                      key={item.url}
+                      type="button"
+                      onClick={() => setClientEndpoint(item.url)}
+                      className={cx(
+                        'rounded-[4px] border px-2 py-0.5 font-mono text-[11px] transition-colors break-all cursor-pointer',
+                        clientEndpoint === item.url
+                          ? 'border-accent-border bg-accent-deep text-accent'
+                          : 'border-border bg-well text-fg hover:border-border-strong hover:bg-raised',
+                      )}
+                    >
+                      {item.label}
                     </button>
                   ))}
                 </div>
-              </div>
-            ) : null}
+              ) : null}
 
-            <Field label="Endpoint URL">
-              <Input
-                type="url"
-                name="mcp-endpoint-url"
-                autoComplete="off"
-                spellCheck={false}
-                value={clientEndpoint}
-                onChange={(e) => setClientEndpoint(e.target.value)}
-                placeholder="http://127.0.0.1:7410/mcp…"
-                aria-label="MCP endpoint URL"
-                className="font-mono text-xs"
-              />
-            </Field>
+              <pre className="m-0 overflow-x-auto rounded-[6px] border border-border/70 bg-well p-3.5 font-mono text-xs text-fg leading-relaxed">
+                {generatedConfig}
+              </pre>
 
-            {endpointSuggestions.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
-                <span>Detected endpoints:</span>
-                {endpointSuggestions.map((item) => (
-                  <button
-                    key={item.url}
-                    type="button"
-                    onClick={() => setClientEndpoint(item.url)}
-                    className={cx(
-                      'rounded-[4px] border px-2 py-0.5 font-mono text-[11px] transition-colors break-all',
-                      clientEndpoint === item.url
-                        ? 'border-accent-border bg-accent-deep text-accent'
-                        : 'border-border bg-well text-fg hover:border-border-strong hover:bg-raised',
-                    )}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-
-            <pre className="m-0 overflow-x-auto rounded-[6px] border border-border bg-well p-3.5 font-mono text-xs text-fg leading-relaxed">
-              {generatedConfig}
-            </pre>
-
-            <p className="m-0 text-xs text-muted leading-relaxed">
-              Secrets are never embedded in generated snippets — replace placeholders like{' '}
-              <Code className="whitespace-nowrap break-normal">&lt;YOUR_MCP_TOKEN&gt;</Code> or{' '}
-              <Code className="whitespace-nowrap break-normal">&lt;YOUR_API_KEY&gt;</Code> in your
-              client.
-            </p>
-          </div>
+              <p className="m-0 text-xs text-muted leading-relaxed">
+                {tx(
+                  'Khoá bí mật không bao giờ bị chèn lộ trong đoạn mã mẫu — hãy thay thế ',
+                  'Secrets are never embedded in generated snippets — replace placeholders like ',
+                )}
+                <Code className="whitespace-nowrap break-normal">&lt;YOUR_MCP_TOKEN&gt;</Code>
+                {tx(' hoặc ', ' or ')}
+                <Code className="whitespace-nowrap break-normal">&lt;YOUR_API_KEY&gt;</Code>
+                {tx(' trong ứng dụng của bạn.', ' in your client.')}
+              </p>
+            </div>
+          )}
         </Card>
       </div>
     </div>

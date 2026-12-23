@@ -1658,14 +1658,15 @@ function buildExtensionContentJs(): string {
       shadow.innerHTML = [
         '<style>',
         ':host {',
-        '  --ff-bg: #0b0d10;',
-        '  --ff-surface: #14181f;',
-        '  --ff-border: #27303f;',
-        '  --ff-accent: #f97316;',
-        '  --ff-accent-hover: #fb923c;',
-        '  --ff-text: #f3f4f6;',
-        '  --ff-muted: #9ca3af;',
-        '  --ff-ok: #10b981;',
+        '  --ff-bg: #0c1016;',
+        '  --ff-surface: #131a24;',
+        '  --ff-border: #232f40;',
+        '  --ff-accent: #3be29a;',
+        '  --ff-accent-hover: #5cebb0;',
+        '  --ff-accent-border: #267a56;',
+        '  --ff-text: #eef3f9;',
+        '  --ff-muted: #9baabd;',
+        '  --ff-ok: #3be29a;',
         '  font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;',
         '}',
         '.pill {',
@@ -1674,9 +1675,9 @@ function buildExtensionContentJs(): string {
         '  gap: 8px;',
         '  background: var(--ff-bg);',
         '  color: var(--ff-text);',
-        '  border: 1px solid var(--ff-border);',
+        '  border: 1px solid var(--ff-accent-border);',
         '  border-left: 3px solid var(--ff-accent);',
-        '  border-radius: 8px;',
+        '  border-radius: 6px;',
         '  padding: 8px 12px;',
         '  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);',
         '  transition: transform 150ms ease, opacity 150ms ease;',
@@ -1684,9 +1685,9 @@ function buildExtensionContentJs(): string {
         '.btn {',
         '  appearance: none;',
         '  background: var(--ff-accent);',
-        '  color: #0b0d10;',
+        '  color: #080a0e;',
         '  border: none;',
-        '  border-radius: 6px;',
+        '  border-radius: 4px;',
         '  padding: 7px 12px;',
         '  font-weight: 700;',
         '  font-size: 12.5px;',
@@ -1720,7 +1721,7 @@ function buildExtensionContentJs(): string {
         '</style>',
         '<div class="pill" role="region" aria-label="FolderForge MCP Auto-Fill">',
         '  <button type="button" class="btn" id="ff-autofill-btn">\u26A1 FolderForge: Tự điền MCP (1-Click)</button>',
-        pinText ? ('  <span class="pin" title="Mã PIN phê duyệt OAuth">PIN: ' + pinText.replace(/[<>&"]/g, '') + '</span>') : '',
+        pinText ? ('  <span class="pin" title="Mã PIN phê duyệt OAuth">PIN: ' + pinText.replace(/[<>&"']/g, '') + '</span>') : '',
         '  <span class="status" id="ff-status-msg" aria-live="polite"></span>',
         '  <button type="button" class="close" id="ff-close-btn" title="Ẩn thanh công cụ">\u00D7</button>',
         '</div>',
@@ -1825,16 +1826,17 @@ function buildExtensionPopupHtml(): string {
   <title>FolderForge 1-Click Web Bridge</title>
   <style>
     :root {
-      --ff-bg: #0b0d10;
-      --ff-surface: #14181f;
-      --ff-surface-alt: #1b222c;
-      --ff-border: #27303f;
-      --ff-accent: #f97316;
-      --ff-accent-hover: #fb923c;
-      --ff-text: #f3f4f6;
-      --ff-muted: #9ca3af;
-      --ff-ok: #10b981;
-      --ff-danger: #ef4444;
+      --ff-bg: #0c1016;
+      --ff-surface: #131a24;
+      --ff-surface-alt: #080a0e;
+      --ff-border: #232f40;
+      --ff-accent: #3be29a;
+      --ff-accent-hover: #5cebb0;
+      --ff-accent-border: #267a56;
+      --ff-text: #eef3f9;
+      --ff-muted: #9baabd;
+      --ff-ok: #3be29a;
+      --ff-danger: #ff6b63;
       --font-display: 'Space Grotesk', system-ui, sans-serif;
       --font-ui: 'Plus Jakarta Sans', system-ui, sans-serif;
       --font-mono: 'JetBrains Mono', ui-monospace, monospace;
@@ -1845,8 +1847,8 @@ function buildExtensionPopupHtml(): string {
       background: var(--ff-bg);
       color: var(--ff-text);
       font-family: var(--font-ui);
-      padding: 14px;
-      line-height: 1.45;
+      padding: 16px;
+      line-height: 1.5;
     }
     .header {
       display: flex;
@@ -1858,25 +1860,26 @@ function buildExtensionPopupHtml(): string {
     }
     .brand {
       font-family: var(--font-display);
-      font-size: 14px;
+      font-size: 13.5px;
       font-weight: 700;
-      letter-spacing: 0.02em;
+      letter-spacing: 0.03em;
     }
     .badge {
       font-family: var(--font-mono);
-      font-size: 10.5px;
+      font-size: 11px;
       color: var(--ff-accent);
-      border: 1px solid var(--ff-border);
-      background: var(--ff-surface);
-      padding: 2px 6px;
+      border: 1px solid var(--ff-accent-border);
+      background: rgba(59, 226, 154, 0.11);
+      padding: 2px 7px;
       border-radius: 4px;
     }
     .card {
       background: var(--ff-surface);
       border: 1px solid var(--ff-border);
+      border-left: 2px solid var(--ff-accent);
       border-radius: 8px;
-      padding: 10px;
-      margin-bottom: 10px;
+      padding: 12px;
+      margin-bottom: 12px;
     }
     .label {
       font-size: 11px;
@@ -1889,17 +1892,17 @@ function buildExtensionPopupHtml(): string {
       word-break: break-all;
       color: var(--ff-text);
       background: var(--ff-surface-alt);
-      padding: 6px 8px;
+      padding: 7px 9px;
       border-radius: 4px;
       border: 1px solid var(--ff-border);
     }
     .primary-btn {
       width: 100%;
       background: var(--ff-accent);
-      color: var(--ff-bg);
+      color: #080a0e;
       border: none;
       border-radius: 6px;
-      padding: 9px 12px;
+      padding: 9.5px 12px;
       font-weight: 700;
       font-size: 12.5px;
       cursor: pointer;
@@ -1922,7 +1925,7 @@ function buildExtensionPopupHtml(): string {
       cursor: pointer;
       transition: transform 120ms ease, opacity 120ms ease;
     }
-    .secondary-btn:hover { border-color: var(--ff-accent); transform: translateY(-1px); }
+    .secondary-btn:hover { border-color: var(--ff-accent-border); transform: translateY(-1px); }
     .status {
       margin-top: 8px;
       min-height: 18px;
@@ -2202,7 +2205,7 @@ export function buildBookmarkletScript(target: McpConnectionTarget): string {
     'var used=[],n=0;',
     'for(var r=0;r<rules.length;r++){var rl=rules[r];if(!rl.v)continue;for(var i=0;i<ins.length;i++){var el=ins[i];if(used.indexOf(el)!==-1)continue;var h=ctx(el);var m=false;for(var j=0;j<rl.k.length;j++){if(h.indexOf(rl.k[j])!==-1){m=true;break;}}if(m&&setV(el,rl.v)){used.push(el);n++;break;}}}',
     'if(url&&navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(url).catch(function(){});}',
-    'var t=document.createElement("div");t.textContent="⚡ FolderForge: Đã điền "+n+" trường & chép URL MCP!";t.style.cssText="position:fixed;right:20px;bottom:20px;z-index:2147483647;background:#0b0d10;color:#f3f4f6;border:1px solid #27303f;border-left:3px solid #f97316;padding:10px 14px;border-radius:8px;font:600 12.5px system-ui,sans-serif;box-shadow:0 10px 24px rgba(0,0,0,.5)";document.body.appendChild(t);setTimeout(function(){t.remove();},3800);',
+    'var t=document.createElement("div");t.textContent="⚡ FolderForge: Đã điền "+n+" trường & chép URL MCP!";t.style.cssText="position:fixed;right:20px;bottom:20px;z-index:2147483647;background:#0c1016;color:#eef3f9;border:1px solid #267a56;border-left:3px solid #3be29a;padding:10px 14px;border-radius:6px;font:600 12.5px system-ui,sans-serif;box-shadow:0 10px 24px rgba(0,0,0,.55)";document.body.appendChild(t);setTimeout(function(){t.remove();},3800);',
   ].join('');
 
   return `javascript:(function(){${body}})()`;

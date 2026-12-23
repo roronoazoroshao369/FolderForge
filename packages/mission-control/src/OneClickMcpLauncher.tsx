@@ -826,56 +826,54 @@ export function OneClickMcpLauncher(props: OneClickMcpLauncherProps): JSX.Elemen
         <ErrorNote message={actionError ?? fetchError ?? null} />
       ) : null}
 
-      {/* Two Crisp Tactical Sub-Panels */}
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+      {/* Two Airy Tactical Sub-Panels */}
+      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
         {/* ================= KHỐI A: DESKTOP & CLI ================= */}
-        <div className="flex min-w-0 flex-col gap-3 rounded-[6px] border border-border border-l-2 border-l-accent bg-well p-3 sm:p-3.5">
+        <div className="flex min-w-0 flex-col gap-3 rounded-[8px] border border-border/70 border-l-2 border-l-accent bg-well/85 p-3.5 sm:p-4">
           <div className="flex flex-col gap-1">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <span className="inline-flex items-center gap-1 rounded-[2px] border border-accent-border bg-accent-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wider text-accent">
-                <Laptop size={11} aria-hidden />
+              <span className="inline-flex items-center gap-1 rounded-[4px] bg-accent-surface px-2 py-0.5 font-mono text-[11px] font-semibold tracking-wider text-accent">
+                <Laptop size={12} aria-hidden />
                 <span>LOCAL DESKTOP &amp; CLI · ZERO JSON EDIT</span>
               </span>
-              <span className="font-mono text-[10px] text-muted tabular-nums">
+              <span className="font-mono text-[11px] text-muted tabular-nums">
                 PHÁT HIỆN {counts.detected}/{counts.total} MÁY
               </span>
             </div>
             <h4 className="m-0 font-display text-[13px] font-semibold text-fg sm:text-sm">
-              Khối A — Gắn 1-Chạm Vào AI Trên Máy Tính (Tự Động 100% · Không Sửa File Tay)
+              Khối A — Gắn 1-Chạm Vào AI Trên Máy Tính (Tự Động 100%)
             </h4>
           </div>
 
-          {/* Primary 1-Click Auto-Install CTA */}
-          <div className="flex flex-col gap-2.5 rounded-[6px] border border-border bg-panel p-3">
-            <div className="flex flex-col gap-2.5">
-              <div className="min-w-0 text-xs leading-relaxed text-secondary">
-                Tự chèn endpoint MCP vào toàn bộ IDE/CLI trên máy và giữ nguyên cấu hình cũ (tự tạo bản sao lưu <Code className="text-[11px] text-fg">.bak</Code>).
-              </div>
-              <Button
-                variant="primary"
-                size="md"
-                className="w-full justify-center"
-                busy={installingTarget === 'all'}
-                disabled={installingTarget !== null}
-                onClick={() => void handleInstallAll()}
-              >
-                <Zap size={14} aria-hidden />
-                <span>Tự gắn vào tất cả AI trên máy</span>
-              </Button>
+          {/* Primary 1-Click Auto-Install CTA (Airy, no heavy double box) */}
+          <div className="flex flex-col gap-2.5">
+            <div className="min-w-0 text-xs leading-relaxed text-secondary">
+              Tự chèn endpoint MCP vào toàn bộ IDE/CLI trên máy và giữ nguyên cấu hình cũ (tự sao lưu <Code className="text-[11px] text-fg">.bak</Code>).
             </div>
+            <Button
+              variant="primary"
+              size="md"
+              className="w-full justify-center"
+              busy={installingTarget === 'all'}
+              disabled={installingTarget !== null}
+              onClick={() => void handleInstallAll()}
+            >
+              <Zap size={14} aria-hidden />
+              <span>Tự gắn vào tất cả AI trên máy</span>
+            </Button>
 
             {installSummary ? (
               <div
                 role="status"
                 aria-live="polite"
                 className={cx(
-                  'rounded-[4px] border px-2.5 py-2 text-xs',
+                  'rounded-[6px] border px-3 py-2 text-xs',
                   installSummary.ok
                     ? 'border-accent-border bg-accent-surface text-fg'
                     : 'border-warn-border bg-warn-surface text-fg',
                 )}
               >
-                <div className="flex items-center gap-1.5 font-semibold">
+                <div className="flex items-center gap-1.5 font-medium">
                   <Check
                     size={13}
                     className={cx(
@@ -886,25 +884,20 @@ export function OneClickMcpLauncher(props: OneClickMcpLauncherProps): JSX.Elemen
                   />
                   <span>{installSummary.headline}</span>
                 </div>
-                {installSummary.details.length > 0 ? (
+                {installSummary.details.some((d) => !d.ok) ? (
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {installSummary.details.map((item) => (
-                      <span
-                        key={item.id}
-                        title={item.error ?? item.configPath}
-                        className={cx(
-                          'inline-flex max-w-full items-center gap-1 rounded-[4px] border px-1.5 py-0.5 font-mono text-[10px]',
-                          item.ok
-                            ? 'border-accent-border bg-bg text-secondary'
-                            : 'border-danger-border bg-danger-surface text-danger-soft',
-                        )}
-                      >
-                        <span className="font-semibold text-fg">{item.label}:</span>
-                        <span className="truncate">
-                          {item.ok ? item.messageVi : item.error ?? item.messageVi}
+                    {installSummary.details
+                      .filter((item) => !item.ok)
+                      .map((item) => (
+                        <span
+                          key={item.id}
+                          title={item.error ?? item.configPath}
+                          className="inline-flex max-w-full items-center gap-1 rounded-[4px] border border-danger-border bg-danger-surface px-2 py-0.5 font-mono text-[11px] text-danger-soft"
+                        >
+                          <span className="font-semibold text-fg">{item.label}:</span>
+                          <span className="truncate">{item.error ?? item.messageVi}</span>
                         </span>
-                      </span>
-                    ))}
+                      ))}
                   </div>
                 ) : null}
               </div>
@@ -916,20 +909,20 @@ export function OneClickMcpLauncher(props: OneClickMcpLauncherProps): JSX.Elemen
             {status?.deeplinks.cursorDeeplink ? (
               <a
                 href={status.deeplinks.cursorDeeplink}
-                className="inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-panel px-2.5 py-1.5 font-sans text-xs font-medium text-fg no-underline transition-colors hover:border-border-strong hover:bg-hover"
+                className="inline-flex items-center gap-1.5 rounded-[4px] border border-border/80 bg-panel px-2.5 py-1.5 font-sans text-xs font-medium text-fg no-underline transition-colors hover:border-border-strong hover:bg-hover"
               >
                 <ExternalLink size={12} className="text-blue shrink-0" aria-hidden />
-                <span>Mở &amp; Cài vào Cursor</span>
+                <span>Mở Cursor</span>
               </a>
             ) : null}
 
             {status?.deeplinks.vscodeDeeplink ? (
               <a
                 href={status.deeplinks.vscodeDeeplink}
-                className="inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-panel px-2.5 py-1.5 font-sans text-xs font-medium text-fg no-underline transition-colors hover:border-border-strong hover:bg-hover"
+                className="inline-flex items-center gap-1.5 rounded-[4px] border border-border/80 bg-panel px-2.5 py-1.5 font-sans text-xs font-medium text-fg no-underline transition-colors hover:border-border-strong hover:bg-hover"
               >
                 <ExternalLink size={12} className="text-blue shrink-0" aria-hidden />
-                <span>Mở &amp; Cài vào VS Code</span>
+                <span>Mở VS Code</span>
               </a>
             ) : null}
 
@@ -943,23 +936,23 @@ export function OneClickMcpLauncher(props: OneClickMcpLauncherProps): JSX.Elemen
               <span>
                 {downloadingAsset === 'mcpb'
                   ? 'Đang tải .mcpb...'
-                  : 'Tải gói .mcpb (Claude Desktop)'}
+                  : 'Gói .mcpb (Claude Desktop)'}
               </span>
             </button>
           </div>
 
-          {/* Empty Local Detection Notice (Still interactive for force-create) */}
+          {/* Empty Local Detection Notice */}
           {counts.detected === 0 ? (
             <Banner tone="info">
               <span className="text-xs text-secondary">
                 Chưa phát hiện sẵn thư mục cấu hình AI trên máy — bạn vẫn có thể bấm{' '}
-                <strong className="text-fg">Gắn ngay</strong> ở bất kỳ ứng dụng nào bên dưới để tự khởi tạo sẵn tệp cấu hình chuẩn.
+                <strong className="text-fg">Gắn</strong> ở bất kỳ ứng dụng nào bên dưới để tự khởi tạo sẵn tệp cấu hình chuẩn.
               </span>
             </Banner>
           ) : null}
 
-          {/* 7-Client Interactive Status List */}
-          <div className="grid grid-cols-1 gap-2">
+          {/* Sleek Single-Line Compact Client List (Zero Name Truncation!) */}
+          <div className="grid grid-cols-1 gap-1.5">
             {clients.map((client) => {
               const isDetectedOnMachine =
                 client.configFileExists || client.parentDirExists;
@@ -969,84 +962,67 @@ export function OneClickMcpLauncher(props: OneClickMcpLauncherProps): JSX.Elemen
               return (
                 <div
                   key={client.id}
+                  title={client.configPath}
                   className={cx(
-                    'flex min-w-0 flex-col justify-between gap-2 rounded-[4px] border bg-panel p-2.5 transition-colors hover:border-border-strong',
+                    'flex min-w-0 items-center justify-between gap-2 rounded-[6px] border bg-panel/90 px-3 py-1.5 transition-colors hover:border-border-strong',
                     client.alreadyConfigured
-                      ? 'border-accent-border'
-                      : 'border-border',
+                      ? 'border-accent-border/80'
+                      : 'border-border/70',
                   )}
                 >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <KindIcon
-                          size={13}
-                          className={cx(
-                            'shrink-0',
-                            client.alreadyConfigured ? 'text-accent' : 'text-secondary',
-                          )}
-                          aria-hidden
-                        />
-                        <span className="truncate font-display text-xs font-semibold text-fg">
-                          {client.label}
-                        </span>
-                      </div>
-
-                      {client.alreadyConfigured ? (
-                        <span className="inline-flex shrink-0 items-center rounded-[2px] border border-accent-border bg-accent-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent">
-                          ĐÃ GẮN ✓
-                        </span>
-                      ) : isDetectedOnMachine ? (
-                        <span className="inline-flex shrink-0 items-center rounded-[2px] border border-info-border bg-info-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-blue">
-                          PHÁT HIỆN MÁY
-                        </span>
-                      ) : (
-                        <span className="inline-flex shrink-0 items-center rounded-[2px] border border-border-soft bg-subtle px-1.5 py-0.5 font-mono text-[10px] font-semibold text-muted">
-                          CHƯA CÀI
-                        </span>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <KindIcon
+                      size={13}
+                      className={cx(
+                        'shrink-0',
+                        client.alreadyConfigured ? 'text-accent' : 'text-secondary',
                       )}
-                    </div>
-
-                    <div
-                      title={client.configPath}
-                      className="mt-1 truncate font-mono text-[10px] text-muted"
-                    >
-                      {client.configPath}
-                    </div>
+                      aria-hidden
+                    />
+                    <span className="truncate font-display text-xs font-semibold text-fg">
+                      {client.label}
+                    </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-                    <span className="font-mono text-[10px] uppercase text-muted">
-                      {client.kind === 'cli' ? 'CLI AGENT' : 'DESKTOP IDE'}
-                    </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {client.alreadyConfigured ? (
+                      <span className="inline-flex shrink-0 items-center rounded-[3px] bg-accent-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent">
+                        ĐÃ GẮN ✓
+                      </span>
+                    ) : isDetectedOnMachine ? (
+                      <span className="inline-flex shrink-0 items-center rounded-[3px] bg-info-surface px-1.5 py-0.5 font-mono text-[11px] font-medium text-blue">
+                        Có sẵn
+                      </span>
+                    ) : (
+                      <span className="inline-flex shrink-0 items-center rounded-[3px] bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-muted">
+                        Chưa cài
+                      </span>
+                    )}
 
-                    <div className="flex items-center gap-1.5">
-                      {client.supportsNativeDeeplink && client.deeplinkUrl ? (
-                        <a
-                          href={client.deeplinkUrl}
-                          title={`Mở ${client.label} qua giao thức Deeplink`}
-                          className="inline-flex items-center gap-1 rounded-[4px] border border-border-soft bg-well px-1.5 py-1 font-mono text-[10px] text-blue no-underline transition-colors hover:border-info-border hover:bg-hover"
-                        >
-                          <ExternalLink size={11} aria-hidden />
-                          <span>Mở</span>
-                        </a>
-                      ) : null}
-
-                      <Button
-                        variant={client.alreadyConfigured ? 'subtle' : 'primary'}
-                        size="sm"
-                        busy={isBusyThis}
-                        disabled={installingTarget !== null}
-                        onClick={() => void handleInstallClient(client)}
+                    {client.supportsNativeDeeplink && client.deeplinkUrl ? (
+                      <a
+                        href={client.deeplinkUrl}
+                        title={`Mở ${client.label} qua giao thức Deeplink`}
+                        className="inline-flex items-center gap-1 rounded-[4px] bg-well px-1.5 py-1 font-mono text-[11px] text-blue no-underline transition-colors hover:bg-hover"
                       >
-                        {client.alreadyConfigured ? (
-                          <RefreshCw size={11} aria-hidden />
-                        ) : (
-                          <Zap size={11} aria-hidden />
-                        )}
-                        <span>{client.alreadyConfigured ? 'Cập nhật' : 'Gắn ngay'}</span>
-                      </Button>
-                    </div>
+                        <ExternalLink size={11} aria-hidden />
+                      </a>
+                    ) : null}
+
+                    <Button
+                      variant={client.alreadyConfigured ? 'ghost' : 'primary'}
+                      size="sm"
+                      busy={isBusyThis}
+                      disabled={installingTarget !== null}
+                      onClick={() => void handleInstallClient(client)}
+                    >
+                      {client.alreadyConfigured ? (
+                        <RefreshCw size={11} aria-hidden />
+                      ) : (
+                        <Zap size={11} aria-hidden />
+                      )}
+                      <span>{client.alreadyConfigured ? 'Cập nhật' : 'Gắn'}</span>
+                    </Button>
                   </div>
                 </div>
               );

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { useAction, useApi } from '../hooks';
+import { useI18n } from '../i18n';
 import {
   Banner,
   Button,
@@ -267,10 +268,37 @@ interface PresetDraftConfig {
   authHeader: string;
 }
 
-export function PluginsScreen() {
-  const toast = useToast();
+function CreativeMcpHubBrowserPolls(props: {
+  render: (
+    hub: ReturnType<typeof useApi<McpHubSnapshot>>,
+    capabilities: ReturnType<typeof useApi<CapabilityManifest>>,
+  ) => JSX.Element;
+}) {
   const hub = useApi<McpHubSnapshot>('/mcp-hub/catalog');
   const capabilities = useApi<CapabilityManifest>('/capabilities');
+  return props.render(hub, capabilities);
+}
+
+export function PluginsScreen() {
+  if (typeof window !== 'undefined') {
+    return (
+      <CreativeMcpHubBrowserPolls
+        render={(hub, capabilities) => <PluginsScreenBody hub={hub} capabilities={capabilities} />}
+      />
+    );
+  }
+  return <PluginsScreenBody hub={null} capabilities={null} />;
+}
+
+function PluginsScreenBody({
+  hub,
+  capabilities,
+}: {
+  hub: ReturnType<typeof useApi<McpHubSnapshot>> | null;
+  capabilities: ReturnType<typeof useApi<CapabilityManifest>> | null;
+}) {
+  const { tx } = useI18n();
+  const toast = useToast();
   const plugins = useApi<{ plugins: PluginRecord[] }>('/plugins');
   const market = useApi<{
     plugins?: unknown;
@@ -560,9 +588,9 @@ export function PluginsScreen() {
   const installedCount =
     installed === null
       ? plugins.loading
-        ? 'Loading installed plugins…'
-        : 'Installed count unavailable'
-      : `${staleInstalled ? 'Last known: ' : ''}${installed.length} installed`;
+        ? tx('Đang tải plugin đã cài…', 'Loading installed plugins…')
+        : tx('Chưa tải được số lượng plugin', 'Installed count unavailable')
+      : `${staleInstalled ? tx('Gần nhất: ', 'Last known: ') : ''}${installed.length} ${tx('đã cài', 'installed')}`;
   const reported = market?.data?.plugins ?? market?.data?.results ?? market?.data?.entries;
   const entries =
     Array.isArray(reported) && reported.every(indexRow) ? reported.map(describeIndexEntry) : null;
@@ -572,7 +600,10 @@ export function PluginsScreen() {
     <div className="grid gap-6 min-w-0">
       <PageHeader
         title="Plugins & Creative MCP Hub"
-        subtitle="1-Click Creative, Asset & Game MCP Facade Hub, local plugins, and the marketplace index."
+        subtitle={tx(
+          'Trung tâm gắn 1-Chạm các MCP Đồ hoạ, 3D, Âm thanh & Làm Game (Facade <=100 tools), kèm quản lý Plugin máy chủ.',
+          '1-Click Creative, Asset & Game MCP Facade Hub, local plugins, and the marketplace index.',
+        )}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -598,7 +629,7 @@ export function PluginsScreen() {
               }}
             >
               <Plus size={14} aria-hidden />
-              + Gắn Custom MCP (stdio / HTTP)
+              Gắn Custom MCP (stdio / HTTP)
             </Button>
           </div>
         }
@@ -610,16 +641,16 @@ export function PluginsScreen() {
         hint="1-Click Facade Mounting · Bảo vệ trần <=100 tools cho Google Gemini"
         actions={
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-well px-2 py-0.5 font-mono text-[11px] text-fg">
+            <span className="inline-flex items-center gap-1.5 rounded-[4px] bg-well px-2.5 py-0.5 font-mono text-[11px] text-fg">
               <Layers size={12} className="text-blue shrink-0" aria-hidden />
               Presets: {totalPresetsCount}
             </span>
             <span
               className={cx(
-                'inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-0.5 font-mono text-[11px]',
+                'inline-flex items-center gap-1.5 rounded-[4px] border px-2.5 py-0.5 font-mono text-[11px]',
                 activeMountedCount > 0
                   ? 'border-accent-border bg-accent-surface text-accent'
-                  : 'border-border bg-well text-muted',
+                  : 'border-border-soft bg-well text-muted',
               )}
             >
               <Plug size={12} className="shrink-0" aria-hidden />
@@ -627,10 +658,10 @@ export function PluginsScreen() {
             </span>
             <span
               className={cx(
-                'inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-0.5 font-mono text-[11px]',
+                'inline-flex items-center gap-1.5 rounded-[4px] border px-2.5 py-0.5 font-mono text-[11px]',
                 detectedHostAppsCount > 0
                   ? 'border-accent-border bg-accent-surface text-accent'
-                  : 'border-border bg-well text-muted',
+                  : 'border-border-soft bg-well text-muted',
               )}
             >
               <Cpu size={12} className="shrink-0" aria-hidden />
@@ -641,11 +672,12 @@ export function PluginsScreen() {
       >
         <div className="grid gap-4 min-w-0">
           <Banner tone="info">
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <Sparkles size={14} className="shrink-0 text-blue" aria-hidden />
-              <span className="min-w-0 break-words">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Sparkles size={14} className="mt-0.5 shrink-0 text-blue" aria-hidden />
+              <span className="min-w-0 break-words leading-relaxed">
                 Mỗi MCP gắn qua <strong>FACADE BM25</strong> chỉ chiếm đúng <strong>2 slot công cụ</strong>{' '}
-                (<Code>&lt;id&gt;__list_tools</Code> + <Code>&lt;id&gt;__call_tool</Code>), giữ nguyên toàn bộ sức mạnh 100+ sub-tools mà không bao giờ vượt giới hạn <Code>&lt;=100</Code> công cụ của Gemini Web. Trên Windows, lệnh <Code>npx</Code> / <Code>uvx</Code> tự động bọc qua <Code>cmd.exe /d /s /c</Code>.
+                (<Code className="whitespace-nowrap break-normal">&lt;id&gt;__list_tools</Code> +{' '}
+                <Code className="whitespace-nowrap break-normal">&lt;id&gt;__call_tool</Code>), giữ nguyên toàn bộ sức mạnh 100+ sub-tools mà không bao giờ vượt giới hạn <Code className="whitespace-nowrap break-normal">&lt;=100</Code> công cụ của Gemini Web. Trên Windows, lệnh <Code className="whitespace-nowrap break-normal">npx</Code> / <Code className="whitespace-nowrap break-normal">uvx</Code> tự động bọc qua <Code className="whitespace-nowrap break-normal">cmd.exe /d /s /c</Code>.
               </span>
             </div>
           </Banner>
@@ -966,17 +998,30 @@ export function PluginsScreen() {
       </Card>
 
       {/* BOTTOM SECTION: Existing Installed Plugins & Marketplace Index (100% Contract Preserved) */}
-      <Card title="Installed plugins" hint={<span role="status">{installedCount}</span>}>
+      <Card
+        title={tx('Plugin cục bộ đã cài đặt', 'Installed plugins')}
+        hint={<span role="status">{installedCount}</span>}
+      >
         {staleInstalled && installed.length > 0 ? (
-          <p className="mt-0 text-sm text-muted">Refresh failed. Plugin states may have changed.</p>
+          <p className="mt-0 text-sm text-muted">
+            {tx('Làm mới thất bại. Trạng thái plugin có thể đã thay đổi.', 'Refresh failed. Plugin states may have changed.')}
+          </p>
         ) : null}
         {plugins.loading ? (
           <SkeletonRows rows={2} />
         ) : installed === null ? (
-          <EmptyState icon={<Puzzle size={22} />} title="Installed plugin list unavailable" />
+          <EmptyState
+            icon={<Puzzle size={22} />}
+            title={tx('Không tải được danh sách plugin đã cài', 'Installed plugin list unavailable')}
+          />
         ) : (
           <DataTable
-            head={['Plugin', 'Version', 'State', 'Action']}
+            head={[
+              tx('Plugin', 'Plugin'),
+              tx('Phiên bản', 'Version'),
+              tx('Trạng thái', 'State'),
+              tx('Thao tác', 'Action'),
+            ]}
             rows={installed.map((p) => [
               <Code key="id">{p.id}</Code>,
               <Code key="v">{p.version ?? '—'}</Code>,
@@ -997,13 +1042,17 @@ export function PluginsScreen() {
                     })
                 }
               >
-                {p.enabled ? 'Disable' : 'Enable'}
+                {p.enabled ? tx('Tắt', 'Disable') : tx('Bật', 'Enable')}
               </Button>,
             ])}
             empty={
               <EmptyState
                 icon={<Puzzle size={22} />}
-                title={staleInstalled ? 'Last known plugin list was empty' : 'No plugins installed'}
+                title={
+                  staleInstalled
+                    ? tx('Danh sách plugin gần nhất đang trống', 'Last known plugin list was empty')
+                    : tx('Chưa cài đặt plugin cục bộ nào', 'No plugins installed')
+                }
               />
             }
           />
@@ -1011,19 +1060,34 @@ export function PluginsScreen() {
         <ErrorNote message={action.error ?? plugins.error} />
       </Card>
 
-      <Card title="Marketplace index" hint="Installation and tool availability are not checked here.">
+      <Card
+        title={tx('Danh mục Marketplace', 'Marketplace index')}
+        hint={tx(
+          'Trạng thái cài đặt và công cụ thực tế không được xác minh tại bảng này.',
+          'Installation and tool availability are not checked here.',
+        )}
+      >
         {staleIndex ? (
           <p role="status" className="mt-0 text-sm text-muted">
-            Last known index. The latest refresh failed.
+            {tx('Danh mục ghi nhận gần nhất. Lần làm mới vừa rồi thất bại.', 'Last known index. The latest refresh failed.')}
           </p>
         ) : null}
         {entries === null && market.loading ? (
           <SkeletonRows rows={2} />
         ) : entries === null ? (
-          <EmptyState icon={<Puzzle size={22} />} title="Marketplace index unavailable" />
+          <EmptyState
+            icon={<Puzzle size={22} />}
+            title={tx('Không tải được danh mục Marketplace', 'Marketplace index unavailable')}
+          />
         ) : (
           <DataTable
-            head={['Package', 'Publisher', 'Version', 'Moderation', 'Index trust']}
+            head={[
+              tx('Gói', 'Package'),
+              tx('Nhà phát hành', 'Publisher'),
+              tx('Phiên bản', 'Version'),
+              tx('Kiểm duyệt', 'Moderation'),
+              tx('Độ tin cậy', 'Index trust'),
+            ]}
             rows={entries.map((e) => [
               <Code key="id">{e.id}</Code>,
               <Code key="p">{e.publisher}</Code>,
@@ -1034,8 +1098,16 @@ export function PluginsScreen() {
             empty={
               <EmptyState
                 icon={<Puzzle size={22} />}
-                title={staleIndex ? 'Last known index was empty' : 'Marketplace index is empty'}
-                hint={staleIndex ? undefined : 'Sync an index to browse package listings.'}
+                title={
+                  staleIndex
+                    ? tx('Danh mục gần nhất đang trống', 'Last known index was empty')
+                    : tx('Danh mục Marketplace đang trống', 'Marketplace index is empty')
+                }
+                hint={
+                  staleIndex
+                    ? undefined
+                    : tx('Đồng bộ danh mục để duyệt các gói mở rộng.', 'Sync an index to browse package listings.')
+                }
               />
             }
           />

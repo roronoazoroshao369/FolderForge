@@ -85,7 +85,7 @@ describe.skipIf(!installed && !required)('Mission Control Tools catalog observat
               filter: filter ?? '',
               onFilterChange: () => {},
             });
-      return renderToStaticMarkup(element).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      return renderToStaticMarkup(element).replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
     };
   });
 
