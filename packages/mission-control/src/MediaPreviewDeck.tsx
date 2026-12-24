@@ -97,7 +97,7 @@ export function extractMediaItemsFromPayload(payload: unknown): ExtractedMediaIt
   contentBlocks.forEach((block, idx) => {
     if (!isPlainRecord(block) || typeof block.data !== 'string' || block.data.length < 16) return;
     const mime = typeof block.mimeType === 'string' ? block.mimeType : '';
-    if (block.type === 'audio' || mime.startsWith('audio/')) {
+    if (block.type === 'audio' || block.kind === 'audio' || mime.startsWith('audio/')) {
       pushUnique({
         id: `audio-${idx}`,
         kind: 'audio',
@@ -105,7 +105,7 @@ export function extractMediaItemsFromPayload(payload: unknown): ExtractedMediaIt
         mimeType: mime || 'audio/wav',
         base64Data: block.data,
       });
-    } else if (block.type === 'image' || mime.startsWith('image/')) {
+    } else if (block.type === 'image' || block.kind === 'image' || mime.startsWith('image/')) {
       const isFlip = Boolean(inferredFrames && inferredFrames > 1 && inferredColumns && inferredColumns >= 1);
       pushUnique({
         id: `img-${idx}`,

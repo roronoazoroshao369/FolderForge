@@ -11,38 +11,40 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   base: './',
   build: {
+    target: 'es2022',
     outDir: 'dist',
     emptyOutDir: true,
     rollupOptions: {
       output: {
-        manualChunks(id) {
-          if (id.includes('node_modules')) {
-            if (id.includes('lucide-react')) {
+        manualChunks(id: string): string | undefined {
+          const norm = id.replaceAll('\\', '/');
+          if (norm.includes('node_modules')) {
+            if (norm.includes('lucide-react')) {
               return 'vendor-icons';
             }
             if (
-              id.includes('/react/') ||
-              id.includes('/react-dom/') ||
-              id.includes('/react-router') ||
-              id.includes('/scheduler/')
+              norm.includes('/react/') ||
+              norm.includes('/react-dom/') ||
+              norm.includes('/react-router') ||
+              norm.includes('/scheduler/')
             ) {
               return 'vendor-react';
             }
             return 'vendor-core';
           }
           if (
-            id.includes('/BrainAndReflexStudio') ||
-            id.includes('/OneClickMcpLauncher') ||
-            id.includes('/WebMcpConnectPanel') ||
-            id.includes('/CloudflareQuickConnect')
+            norm.includes('/BrainAndReflexStudio') ||
+            norm.includes('/OneClickMcpLauncher') ||
+            norm.includes('/WebMcpConnectPanel') ||
+            norm.includes('/CloudflareQuickConnect')
           ) {
             return 'mc-studios';
           }
           if (
-            id.includes('/ToolPlaygroundModal') ||
-            id.includes('/MediaPreviewDeck') ||
-            id.includes('/CommandPalette') ||
-            id.includes('/screens/Pipelines')
+            norm.includes('/ToolPlaygroundModal') ||
+            norm.includes('/MediaPreviewDeck') ||
+            norm.includes('/CommandPalette') ||
+            norm.includes('/screens/Pipelines')
           ) {
             return 'mc-interactive';
           }

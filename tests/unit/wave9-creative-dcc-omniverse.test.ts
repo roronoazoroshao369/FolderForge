@@ -535,18 +535,21 @@ describe('FolderForge Wave 9 — Creative, Adobe, AAA 3D DCC, CAD, VFX & Game Om
 
       // Verify dynamic risk classification
       expect(psdTool.classifyCall?.({ action: 'inspect_psd', inputPath: 'ui.psd' })).toEqual({
+        name: 'psd_gimp_layer_inspect_and_raster',
         risk: 'LOW',
         mutates: false,
       });
       expect(
         psdTool.classifyCall?.({ action: 'extract_psd_layers', inputPath: 'ui.psd' }),
       ).toEqual({
+        name: 'psd_gimp_layer_inspect_and_raster',
         risk: 'MEDIUM',
         mutates: true,
       });
       expect(
         psdTool.classifyCall?.({ action: 'gimp_batch_script', inputPath: 'art.xcf' }),
       ).toEqual({
+        name: 'psd_gimp_layer_inspect_and_raster',
         risk: 'HIGH',
         mutates: true,
       });

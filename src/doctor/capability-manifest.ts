@@ -1227,7 +1227,7 @@ export function detectCreativeHostCapabilities(
       versionArgs: ['--version'],
     }),
     detectComfyUi(),
-    ...detectWave9OmniverseHostCapabilities(deps, winDirs, home, localAppData),
+    ...detectWave9OmniverseHostCapabilities(deps, winDirs, localAppData),
   ];
 }
 
@@ -1249,7 +1249,6 @@ function findMatchingSubdirExecutable(
 function detectWave9OmniverseHostCapabilities(
   deps: CapabilityProbeDeps,
   winDirs: readonly string[],
-  home: string,
   localAppData: string,
 ): HostCapabilityEntry[] {
   const winAdobeDirs = winDirs.map((d) => pathWin32.join(d, 'Adobe'));

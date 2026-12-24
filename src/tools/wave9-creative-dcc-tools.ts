@@ -1474,15 +1474,15 @@ export function wave9CreativeDccTools(deps: Wave9GimpExecDeps = {}): ToolDefinit
       },
       required: ['action', 'inputPath'],
     },
-    classifyCall(args): { risk: RiskLevel; mutates: boolean } {
+    classifyCall(args): { name: string; risk: RiskLevel; mutates: boolean } {
       const action = typeof args['action'] === 'string' ? args['action'] : '';
       if (action === 'inspect_psd' || action === 'inspect_xcf') {
-        return { risk: 'LOW', mutates: false };
+        return { name: 'psd_gimp_layer_inspect_and_raster', risk: 'LOW', mutates: false };
       }
       if (action === 'gimp_batch_script') {
-        return { risk: 'HIGH', mutates: true };
+        return { name: 'psd_gimp_layer_inspect_and_raster', risk: 'HIGH', mutates: true };
       }
-      return { risk: 'MEDIUM', mutates: true };
+      return { name: 'psd_gimp_layer_inspect_and_raster', risk: 'MEDIUM', mutates: true };
     },
     async handler(args, ctx): Promise<ToolResult> {
       try {
@@ -1838,12 +1838,12 @@ export function wave9CreativeDccTools(deps: Wave9GimpExecDeps = {}): ToolDefinit
       },
       required: ['action'],
     },
-    classifyCall(args): { risk: RiskLevel; mutates: boolean } {
+    classifyCall(args): { name: string; risk: RiskLevel; mutates: boolean } {
       const action = typeof args['action'] === 'string' ? args['action'] : '';
       if (action === 'analyze_shader') {
-        return { risk: 'LOW', mutates: false };
+        return { name: 'shader_and_vfx_author', risk: 'LOW', mutates: false };
       }
-      return { risk: 'MEDIUM', mutates: true };
+      return { name: 'shader_and_vfx_author', risk: 'MEDIUM', mutates: true };
     },
     async handler(args, ctx): Promise<ToolResult> {
       try {

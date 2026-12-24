@@ -1,6 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import type { InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
-import { CheckCircle2, Loader2, Search, X, XCircle } from 'lucide-react';
+import type {
+  InputHTMLAttributes,
+  MouseEvent,
+  ReactNode,
+  SelectHTMLAttributes,
+  TextareaHTMLAttributes,
+} from 'react';
+import { CheckCircle2, Info, Loader2, Search, X, XCircle } from 'lucide-react';
 import { useI18n } from './i18n';
 
 /* ---------- utilities ---------- */
@@ -24,7 +30,7 @@ export function Button(props: {
   size?: 'sm' | 'md';
   busy?: boolean;
   disabled?: boolean;
-  onClick?: () => void;
+  onClick?: (event: MouseEvent<HTMLButtonElement>) => void;
   children: ReactNode;
   title?: string;
   type?: 'button' | 'submit';
@@ -404,7 +410,7 @@ export function Modal(props: {
 
 /* ---------- toasts (anti-overlap engine: bottom-right, deduplicating, max 2) ---------- */
 
-type ToastKind = 'success' | 'error';
+export type ToastKind = 'success' | 'error' | 'info';
 interface ToastItem {
   id: number;
   kind: ToastKind;
@@ -508,11 +514,15 @@ export function ToastProvider(props: { children: ReactNode }) {
               'pointer-events-auto flex items-start gap-2.5 rounded-[8px] border border-l-2 px-3.5 py-2.5 shadow-pop animate-slide-up text-[13px] bg-panel/95 backdrop-blur-sm',
               t.kind === 'success'
                 ? 'border-accent-border border-l-accent text-accent'
-                : 'border-danger-border border-l-danger text-danger-soft',
+                : t.kind === 'info'
+                  ? 'border-info-border border-l-blue text-blue'
+                  : 'border-danger-border border-l-danger text-danger-soft',
             )}
           >
             {t.kind === 'success' ? (
               <CheckCircle2 size={15} className="mt-0.5 shrink-0" aria-hidden />
+            ) : t.kind === 'info' ? (
+              <Info size={15} className="mt-0.5 shrink-0" aria-hidden />
             ) : (
               <XCircle size={15} className="mt-0.5 shrink-0" aria-hidden />
             )}

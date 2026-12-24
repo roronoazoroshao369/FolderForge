@@ -148,7 +148,14 @@ function computeSourceFingerprint() {
   for (const sub of ['src', 'packages/adapter-godot/src', 'packages/mission-control/src']) {
     walk(join(ROOT, sub));
   }
-  for (const file of ['package.json', 'tsconfig.json', 'packages/mission-control/index.html', 'packages/mission-control/package.json']) {
+  for (const file of [
+    'package.json',
+    'tsconfig.json',
+    'packages/mission-control/index.html',
+    'packages/mission-control/package.json',
+    'packages/mission-control/tsconfig.json',
+    'packages/mission-control/vite.config.ts',
+  ]) {
     const full = join(ROOT, file);
     if (existsSync(full)) {
       digestOneFile(file, full);

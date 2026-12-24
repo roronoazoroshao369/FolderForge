@@ -603,7 +603,7 @@ export function fileTools(): ToolDefinition[] {
             targetAbsPath: abs,
             kind: existedBefore ? 'overwrite' : 'created',
             tool: 'file_write',
-            actorId: ctx.principal?.id,
+            actorId: ctx.control?.principal?.id,
           });
         } catch {
           /* best-effort undo vault capture */
@@ -644,7 +644,7 @@ export function fileTools(): ToolDefinition[] {
               targetAbsPath: abs,
               kind: 'overwrite',
               tool: 'file_edit_block',
-              actorId: ctx.principal?.id,
+              actorId: ctx.control?.principal?.id,
             });
           } catch {
             /* best-effort undo vault capture */
@@ -681,7 +681,7 @@ export function fileTools(): ToolDefinition[] {
               targetAbsPath: abs,
               kind: existedBefore ? 'overwrite' : 'created',
               tool: 'file_patch',
-              actorId: ctx.principal?.id,
+              actorId: ctx.control?.principal?.id,
             });
           } catch {
             /* best-effort undo vault capture */
@@ -904,7 +904,7 @@ export function fileTools(): ToolDefinition[] {
             targetAbsPath: abs,
             kind: 'delete',
             tool: 'file_delete',
-            actorId: ctx.principal?.id,
+            actorId: ctx.control?.principal?.id,
           });
         } catch {
           /* best-effort undo vault capture */

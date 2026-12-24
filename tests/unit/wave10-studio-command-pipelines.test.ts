@@ -385,4 +385,73 @@ describe('FolderForge Wave 10 — Studio Command, DCC Companion Ping, Undo Vault
       }
     });
   });
+
+  describe('Cross-Platform Build & TypeScript 6.0.3 Strict Contracts (Win/Mac/Linux)', () => {
+    it('enforces ToastKind info, Button MouseEvent onClick, ToolContext.control.principal actor attribution, classifyCall.name, and CRLF/LF launchers', async () => {
+      const repoRoot = process.cwd();
+
+      // 1. Mission Control UI contracts (`ToastKind` + `Button.onClick`)
+      const uiSrc = readFileSync(join(repoRoot, 'packages/mission-control/src/ui.tsx'), 'utf8');
+      expect(uiSrc).toContain("export type ToastKind = 'success' | 'error' | 'info';");
+      expect(uiSrc).toContain('onClick?: (event: MouseEvent<HTMLButtonElement>) => void;');
+      expect(uiSrc).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+      expect(uiSrc).not.toContain('transition-all');
+
+      // 2. Vite cross-platform Windows backslash normalization + es2022 transpile target
+      const viteSrc = readFileSync(join(repoRoot, 'packages/mission-control/vite.config.ts'), 'utf8');
+      expect(viteSrc).toContain("target: 'es2022'");
+      expect(viteSrc).toContain('manualChunks(id: string): string | undefined');
+      expect(viteSrc).toContain("id.replaceAll('\\\\', '/')");
+
+      // 3. Backend `file-tools.ts` uses `ctx.control?.principal?.id` and records caller principal into Undo Vault
+      const fileToolsSrc = readFileSync(join(repoRoot, 'src/tools/file-tools.ts'), 'utf8');
+      expect(fileToolsSrc).not.toContain('ctx.principal');
+      expect(fileToolsSrc).toContain('ctx.control?.principal?.id');
+
+      const root = makeTempDir('ff-wave10-principal-undo-');
+      writeFileSync(join(root, 'actor-check.txt'), 'original\n', 'utf8');
+      const cfg = loadConfig({ projectRoot: root });
+      cfg.policy.defaultMode = 'danger';
+      cfg.policy.requireApproval = [];
+      cfg.audit.durability = 'best-effort';
+      cfg.audit.requireForHighRisk = false;
+      const container = new Container(cfg);
+      const registry = buildRegistry(container);
+      const writeRes = await registry.callAgent(
+        'file_write',
+        { path: 'actor-check.txt', content: 'updated\n' },
+        { principal: { id: 'agent:cross-platform-tester', role: 'agent', projectId: root } },
+      );
+      expect(writeRes.ok).toBe(true);
+      const vault = listUndoSnapshots(root);
+      expect(vault.entries[0]?.actorId).toBe('agent:cross-platform-tester');
+
+      // 4. Wave 9 `classifyCall` returns required `name` field on every branch
+      const psdTool = registry.get('psd_gimp_layer_inspect_and_raster');
+      const shaderTool = registry.get('shader_and_vfx_author');
+      expect(psdTool?.classifyCall?.({ action: 'inspect_psd' })).toEqual({
+        name: 'psd_gimp_layer_inspect_and_raster',
+        risk: 'LOW',
+        mutates: false,
+      });
+      expect(shaderTool?.classifyCall?.({ action: 'analyze_shader' })).toEqual({
+        name: 'shader_and_vfx_author',
+        risk: 'LOW',
+        mutates: false,
+      });
+
+      // 5. Cross-platform launchers: Windows CRLF (.bat) vs macOS/Linux LF (.command / .sh)
+      const batBytes = readFileSync(join(repoRoot, 'Start-FolderForge.bat'));
+      expect(batBytes.includes(Buffer.from('\r\n'))).toBe(true);
+      const batStripped = batBytes.toString('latin1').replaceAll('\r\n', '');
+      expect(batStripped.includes('\n')).toBe(false);
+
+      for (const posixScript of ['Start-FolderForge.command', 'Start-FolderForge.sh']) {
+        const shText = readFileSync(join(repoRoot, posixScript), 'utf8');
+        expect(shText.includes('\r\n')).toBe(false);
+        expect(shText.startsWith('#!/usr/bin/env bash\n')).toBe(true);
+      }
+    });
+  });
 });
+
