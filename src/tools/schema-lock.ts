@@ -522,6 +522,10 @@ export const FROZEN_TOOLS: readonly FrozenTool[] = [
   { name: 'archive_bundle', mutates: true, risk: 'MEDIUM' },
   { name: 'desktop_ground_and_act', mutates: true, risk: 'HIGH' },
 
+  // --- Wave 9: Pure-TypeScript Creative PSD/GIMP & Multi-Engine Shader/VFX Tools ---
+  { name: 'psd_gimp_layer_inspect_and_raster', mutates: true, risk: 'MEDIUM' },
+  { name: 'shader_and_vfx_author', mutates: true, risk: 'MEDIUM' },
+
 ] as const;
 
 /** Set of frozen tool names for O(1) membership checks. */

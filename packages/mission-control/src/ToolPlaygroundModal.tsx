@@ -223,6 +223,55 @@ const POPULAR_TOOL_PRESETS: Record<string, ReadonlyArray<SamplePresetDefinition>
       },
     },
   ],
+  psd_gimp_layer_inspect_and_raster: [
+    {
+      id: 'psd-inspect',
+      labelVi: 'Đọc cấu trúc Layer tệp Photoshop (.psd)',
+      labelEn: 'Inspect Photoshop .psd Layer Tree',
+      args: {
+        action: 'inspect_psd',
+        inputPath: 'assets/ui/hud_mockup.psd',
+      },
+    },
+    {
+      id: 'psd-extract',
+      labelVi: 'Tách toàn bộ Layer .psd ra ảnh PNG rời',
+      labelEn: 'Extract .psd Layers to Lossless PNGs',
+      args: {
+        action: 'extract_psd_layers',
+        inputPath: 'assets/ui/hud_mockup.psd',
+        outputDir: 'assets/ui/hud_layers',
+        includeHidden: false,
+      },
+    },
+  ],
+  shader_and_vfx_author: [
+    {
+      id: 'shader-dissolve',
+      labelVi: 'Sinh Shader tan biến cháy cạnh Godot 4',
+      labelEn: 'Generate Godot 4 Dissolve Burn Shader',
+      args: {
+        action: 'generate_shader_template',
+        dialect: 'godot4',
+        templatePreset: 'dissolve_burn',
+      },
+    },
+    {
+      id: 'vfx-fireball',
+      labelVi: 'Kết xuất Spritesheet VFX Cầu lửa 16 khung',
+      labelEn: 'Render 16-Frame Fireball VFX Flipbook PNG',
+      args: {
+        action: 'render_vfx_flipbook',
+        vfxPreset: 'fireball_explosion',
+        outputPath: '.folderforge/tmp/fireball_vfx.png',
+        frameSize: 64,
+        frameCount: 16,
+        columns: 4,
+        fps: 24,
+        emitGodotSpriteFrames: true,
+      },
+    },
+  ],
 };
 
 function isPlainObject(val: unknown): val is Record<string, unknown> {

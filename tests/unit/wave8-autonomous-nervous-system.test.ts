@@ -733,12 +733,12 @@ describe('FolderForge Wave 8 — Autonomous Nervous System & Universal Hub', () 
     });
   });
 
-  describe('P1-5 & P1-6: 32-Preset Universal MCP Hub & Self-Healing Doctor', () => {
-    it('preserves 16 Creative presets by default while exposing all 32 Universal presets across 8 categories with ?universal=1 and redacting embedded URI passwords', () => {
+  describe('P1-5 & P1-6: 64-Preset Universal MCP Hub & Self-Healing Doctor', () => {
+    it('preserves 16 Creative presets by default while exposing all 64 Universal presets across 12 categories with ?universal=1 and redacting embedded URI passwords', () => {
       expect(CREATIVE_MCP_CATEGORIES).toHaveLength(4);
       expect(CREATIVE_MCP_CATALOG).toHaveLength(16);
-      expect(UNIVERSAL_MCP_CATEGORIES).toHaveLength(8);
-      expect(UNIVERSAL_MCP_CATALOG).toHaveLength(32);
+      expect(UNIVERSAL_MCP_CATEGORIES).toHaveLength(12);
+      expect(UNIVERSAL_MCP_CATALOG).toHaveLength(64);
 
       const root = makeTempDir('ff-wave8-universal-hub-');
       upsertMountedMcpPreset(root, {
@@ -755,8 +755,8 @@ describe('FolderForge Wave 8 — Autonomous Nervous System & Universal Hub', () 
       expect(legacySnap.summary.totalPresets).toBe(16);
 
       const universalSnap = publicMcpHubSnapshot(root, [], undefined, { includeUniversal: true });
-      expect(universalSnap.summary.totalPresets).toBe(32);
-      expect(universalSnap.presets).toHaveLength(32);
+      expect(universalSnap.summary.totalPresets).toBe(64);
+      expect(universalSnap.presets).toHaveLength(64);
       const serialized = JSON.stringify(universalSnap);
       expect(serialized).not.toContain('super_secret_pw_9876');
       expect(serialized).not.toContain('k_secret_path_778899');
@@ -1013,7 +1013,7 @@ describe('FolderForge Wave 8 — Autonomous Nervous System & Universal Hub', () 
       });
       expect(universalRes.status).toBe(200);
       const universalJson = (await universalRes.json()) as { summary: { totalPresets: number } };
-      expect(universalJson.summary.totalPresets).toBe(32);
+      expect(universalJson.summary.totalPresets).toBe(64);
     });
 
     it('enforces TypeScript 6.0.3 strict build contracts across Mission Control UI and backend module exports', () => {

@@ -46,6 +46,7 @@ import {
   rehydrateAutonomySchedules,
 } from './embodiment-audio-autonomy-tools.js';
 import { wave8EmbodiedOsTools } from './wave8-embodied-os-tools.js';
+import { wave9CreativeDccTools } from './wave9-creative-dcc-tools.js';
 import {
   ADAPTIVE_PRESET,
   ADAPTIVE_SURFACE_TOOLS,
@@ -88,6 +89,7 @@ export function buildRegistry(container: Container): ToolRegistry {
     ...sensoryVisionWebOfficeTools(),
     ...embodimentAudioAutonomyTools(),
     ...wave8EmbodiedOsTools(),
+    ...wave9CreativeDccTools(),
     ...desktopTools(),
     ...browserTools(),
     ...dbTools(),

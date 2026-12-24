@@ -430,4 +430,8 @@ export const TOOL_RISK: Record<string, RiskLevel> = {
   // Wave 8 Embodied OS & Archive tools
   archive_bundle: 'MEDIUM',
   desktop_ground_and_act: 'HIGH',
+
+  // Wave 9 Creative PSD/GIMP & Multi-Engine Shader/VFX tools
+  psd_gimp_layer_inspect_and_raster: 'MEDIUM',
+  shader_and_vfx_author: 'MEDIUM',
 };

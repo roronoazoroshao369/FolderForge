@@ -27,13 +27,19 @@ import {
   UNIVERSAL_MCP_EXTENSION_PRESETS,
   type UniversalMcpCategory,
 } from './universal-mcp-extension-presets.js';
+import {
+  CREATIVE_GAME_OMNIVERSE_CATEGORIES,
+  CREATIVE_GAME_OMNIVERSE_PRESETS,
+  type OmniverseMcpCategory,
+} from './creative-game-omniverse-presets.js';
 
 export type CreativeMcpCategory =
   | '3d-asset-shader'
   | 'game-engines'
   | '2d-pixel-ui'
   | 'audio-voice-ai'
-  | UniversalMcpCategory;
+  | UniversalMcpCategory
+  | OmniverseMcpCategory;
 
 export type CreativeMcpTransport = 'stdio' | 'http' | 'sse';
 
@@ -51,9 +57,9 @@ export interface CreativeMcpConfigField {
   readonly label: string;
   readonly target: 'url' | 'env' | 'header';
   readonly placeholder: string;
-  readonly secret?: boolean;
-  readonly defaultValue?: string;
-  readonly hint?: string;
+  readonly secret?: boolean | undefined;
+  readonly defaultValue?: string | undefined;
+  readonly hint?: string | undefined;
 }
 
 export interface CreativeMcpPreset {
@@ -63,17 +69,17 @@ export interface CreativeMcpPreset {
   readonly technicalSubtitle: string;
   readonly category: CreativeMcpCategory;
   readonly transport: CreativeMcpTransport;
-  readonly command?: string;
-  readonly args?: readonly string[];
-  readonly url?: string;
-  readonly env?: Readonly<Record<string, string>>;
-  readonly headers?: Readonly<Record<string, string>>;
-  readonly hostCapabilityId?: string;
+  readonly command?: string | undefined;
+  readonly args?: readonly string[] | undefined;
+  readonly url?: string | undefined;
+  readonly env?: Readonly<Record<string, string>> | undefined;
+  readonly headers?: Readonly<Record<string, string>> | undefined;
+  readonly hostCapabilityId?: string | undefined;
   readonly facade: boolean;
   readonly costTier: CreativeMcpCostTier;
   readonly repoUrl: string;
   readonly tags: readonly string[];
-  readonly configFields?: readonly CreativeMcpConfigField[];
+  readonly configFields?: readonly CreativeMcpConfigField[] | undefined;
 }
 
 export interface BuildPresetAdapterOptions {
@@ -570,12 +576,18 @@ export const CREATIVE_MCP_CATALOG: readonly CreativeMcpPreset[] = [
 export const UNIVERSAL_MCP_CATEGORIES: readonly CreativeMcpCategoryMeta[] = [
   ...CREATIVE_MCP_CATEGORIES,
   ...UNIVERSAL_MCP_EXTENSION_CATEGORIES,
+  ...CREATIVE_GAME_OMNIVERSE_CATEGORIES,
 ] as const;
 
 export const UNIVERSAL_MCP_CATALOG: readonly CreativeMcpPreset[] = [
   ...CREATIVE_MCP_CATALOG,
   ...UNIVERSAL_MCP_EXTENSION_PRESETS,
+  ...CREATIVE_GAME_OMNIVERSE_PRESETS,
 ] as const;
+
+const VALID_CREATIVE_CATEGORIES: ReadonlySet<string> = new Set<string>(
+  UNIVERSAL_MCP_CATEGORIES.map((cat) => cat.id),
+);
 
 const PRESET_BY_ID = new Map<string, CreativeMcpPreset>(
   UNIVERSAL_MCP_CATALOG.map((preset) => [preset.id, preset]),
@@ -897,11 +909,8 @@ export function loadMcpHubState(projectRoot: string): McpHubState {
           : undefined;
       const rawCategory = rawEntry['category'];
       const category: CreativeMcpCategory | undefined =
-        rawCategory === '3d-asset-shader' ||
-        rawCategory === 'game-engines' ||
-        rawCategory === '2d-pixel-ui' ||
-        rawCategory === 'audio-voice-ai'
-          ? rawCategory
+        typeof rawCategory === 'string' && VALID_CREATIVE_CATEGORIES.has(rawCategory)
+          ? (rawCategory as CreativeMcpCategory)
           : undefined;
       const label =
         typeof rawEntry['label'] === 'string' && rawEntry['label'].trim()

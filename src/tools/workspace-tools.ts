@@ -32,6 +32,8 @@ const BILINGUAL_QUERY_SYNONYMS: ReadonlyArray< readonly [RegExp, string] > = [
   [/\b(trí nhớ dài hạn|tìm kiếm ký ức|ghi nhớ xuyên dự án|semantic\s*memory|brain|fts5|recall)\b/iu, 'memory semantic search remember brain recall'],
   [/\b(nén file|giải nén|đóng gói|tệp nén|chia mảnh|zip|tar\.gz|tgz|archive|bundle|unpack|extract|chunk)\b/iu, 'archive bundle zip targz pack unpack chunk base64'],
   [/\b(bấm nút|click chữ|điều khiển giao diện|nhập chữ vào ô|tìm nút trên màn hình|ui\s*action|ground\s*and\s*act|dpi\s*click)\b/iu, 'desktop ground and act click target type accessibility ocr dpi'],
+  [/\b(photoshop|psd|psb|gimp|xcf|tách\s*layer|xuất\s*layer|đồ\s*họa\s*2d|chỉnh\s*sửa\s*ảnh|layer\s*mask|blend\s*mode)\b/iu, 'psd gimp layer inspect raster extract flatten 8bps xcf'],
+  [/\b(shader|gdshader|glsl|wgsl|hlsl|hiệu\s*ứng\s*chiêu\s*thức|kỹ\s*xảo|cháy\s*nổ|tia\s*sét|chém\s*kiếm|vfx|flipbook|particle)\b/iu, 'shader and vfx author analyze template flipbook spritesheet'],
 ];
 
 function expandBilingualToolQuery(rawQuery: string): string {

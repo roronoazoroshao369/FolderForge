@@ -39,6 +39,23 @@ export interface HostCapabilityEntry {
     | 'openscad'
     | 'gimp'
     | 'inkscape'
+    | 'photoshop'
+    | 'illustrator'
+    | 'aftereffects'
+    | 'premiere'
+    | 'substance_painter'
+    | 'substance_designer'
+    | 'houdini'
+    | 'maya'
+    | 'cinema4d'
+    | 'davinci_resolve'
+    | 'reaper'
+    | 'audacity'
+    | 'obs'
+    | 'freecad'
+    | 'kicad'
+    | 'roblox'
+    | 'ollama'
     | 'ffmpeg'
     | 'fluidsynth'
     | 'rhubarb'
@@ -1210,5 +1227,417 @@ export function detectCreativeHostCapabilities(
       versionArgs: ['--version'],
     }),
     detectComfyUi(),
+    ...detectWave9OmniverseHostCapabilities(deps, winDirs, home, localAppData),
+  ];
+}
+
+function findMatchingSubdirExecutable(
+  deps: CapabilityProbeDeps,
+  parentDir: string,
+  dirPrefixPattern: RegExp,
+  relativeExeSegments: readonly string[],
+): string[] {
+  if (!parentDir || !safeExists(deps, parentDir)) return [];
+  const matches = safeReaddir(deps, parentDir)
+    .filter((entry) => dirPrefixPattern.test(entry))
+    .sort()
+    .reverse();
+  const joiner = deps.platform === 'win32' ? pathWin32.join : join;
+  return matches.map((sub) => joiner(parentDir, sub, ...relativeExeSegments));
+}
+
+function detectWave9OmniverseHostCapabilities(
+  deps: CapabilityProbeDeps,
+  winDirs: readonly string[],
+  home: string,
+  localAppData: string,
+): HostCapabilityEntry[] {
+  const winAdobeDirs = winDirs.map((d) => pathWin32.join(d, 'Adobe'));
+  const macApplications = deps.platform === 'darwin' ? '/Applications' : '';
+
+  const detectRobloxStudio = (): HostCapabilityEntry => {
+    if (deps.platform === 'win32' && localAppData) {
+      const versionsDir = pathWin32.join(localAppData, 'Roblox', 'Versions');
+      const studioExes = findMatchingSubdirExecutable(
+        deps,
+        versionsDir,
+        /^version-/i,
+        ['RobloxStudioBeta.exe'],
+      );
+      for (const exe of studioExes) {
+        if (safeExists(deps, exe)) {
+          return {
+            id: 'roblox',
+            label: 'Roblox Studio',
+            category: 'creative',
+            status: 'available',
+            available: true,
+            path: exe,
+            detail: 'Roblox Studio local installation detected',
+          };
+        }
+      }
+    }
+    if (deps.platform === 'darwin') {
+      const macRoblox = '/Applications/RobloxStudio.app/Contents/MacOS/RobloxStudio';
+      if (safeExists(deps, macRoblox)) {
+        return {
+          id: 'roblox',
+          label: 'Roblox Studio',
+          category: 'creative',
+          status: 'available',
+          available: true,
+          path: macRoblox,
+          detail: 'macOS RobloxStudio.app bundle',
+        };
+      }
+    }
+    return probeSimpleBinary(deps, {
+      id: 'roblox',
+      label: 'Roblox Studio',
+      category: 'creative',
+      envKeys: ['ROBLOX_STUDIO_BIN'],
+      binaries: ['RobloxStudioBeta', 'RobloxStudio', 'vinegar'],
+      candidatePaths: [],
+      versionArgs: ['--version'],
+    });
+  };
+
+  return [
+    probeSimpleBinary(deps, {
+      id: 'photoshop',
+      label: 'Adobe Photoshop',
+      category: 'creative',
+      envKeys: ['PHOTOSHOP_BIN'],
+      binaries: ['photoshop', 'Photoshop'],
+      candidatePaths: [
+        ...winAdobeDirs.flatMap((adobeDir) =>
+          findMatchingSubdirExecutable(deps, adobeDir, /^Adobe Photoshop/i, ['Photoshop.exe']),
+        ),
+        ...(macApplications
+          ? findMatchingSubdirExecutable(deps, macApplications, /^Adobe Photoshop/i, [
+              'Adobe Photoshop.app',
+              'Contents',
+              'MacOS',
+              'Adobe Photoshop',
+            ])
+          : []),
+        ...(deps.platform === 'darwin'
+          ? [
+              '/Applications/Adobe Photoshop 2026/Adobe Photoshop 2026.app/Contents/MacOS/Adobe Photoshop 2026',
+              '/Applications/Adobe Photoshop 2025/Adobe Photoshop 2025.app/Contents/MacOS/Adobe Photoshop 2025',
+            ]
+          : []),
+      ],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'illustrator',
+      label: 'Adobe Illustrator',
+      category: 'creative',
+      envKeys: ['ILLUSTRATOR_BIN'],
+      binaries: ['illustrator', 'Illustrator'],
+      candidatePaths: [
+        ...winAdobeDirs.flatMap((adobeDir) =>
+          findMatchingSubdirExecutable(deps, adobeDir, /^Adobe Illustrator/i, [
+            'Support Files',
+            'Contents',
+            'Windows',
+            'Illustrator.exe',
+          ]),
+        ),
+        ...(deps.platform === 'darwin'
+          ? [
+              '/Applications/Adobe Illustrator 2026/Adobe Illustrator.app/Contents/MacOS/Adobe Illustrator',
+              '/Applications/Adobe Illustrator 2025/Adobe Illustrator.app/Contents/MacOS/Adobe Illustrator',
+            ]
+          : []),
+      ],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'aftereffects',
+      label: 'Adobe After Effects',
+      category: 'media',
+      envKeys: ['AFTEREFFECTS_BIN'],
+      binaries: ['AfterFX', 'aerender'],
+      candidatePaths: [
+        ...winAdobeDirs.flatMap((adobeDir) =>
+          findMatchingSubdirExecutable(deps, adobeDir, /^Adobe After Effects/i, [
+            'Support Files',
+            'AfterFX.exe',
+          ]),
+        ),
+        ...(deps.platform === 'darwin'
+          ? [
+              '/Applications/Adobe After Effects 2026/Adobe After Effects 2026.app/Contents/MacOS/After Effects',
+              '/Applications/Adobe After Effects 2025/Adobe After Effects 2025.app/Contents/MacOS/After Effects',
+            ]
+          : []),
+      ],
+      versionArgs: ['-version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'premiere',
+      label: 'Adobe Premiere Pro',
+      category: 'media',
+      envKeys: ['PREMIERE_BIN'],
+      binaries: ['Adobe Premiere Pro'],
+      candidatePaths: [
+        ...winAdobeDirs.flatMap((adobeDir) =>
+          findMatchingSubdirExecutable(deps, adobeDir, /^Adobe Premiere Pro/i, [
+            'Adobe Premiere Pro.exe',
+          ]),
+        ),
+        ...(deps.platform === 'darwin'
+          ? [
+              '/Applications/Adobe Premiere Pro 2026/Adobe Premiere Pro 2026.app/Contents/MacOS/Adobe Premiere Pro 2026',
+              '/Applications/Adobe Premiere Pro 2025/Adobe Premiere Pro 2025.app/Contents/MacOS/Adobe Premiere Pro 2025',
+            ]
+          : []),
+      ],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'substance_painter',
+      label: 'Adobe Substance 3D Painter',
+      category: 'creative',
+      envKeys: ['SUBSTANCE_PAINTER_BIN'],
+      binaries: ['Adobe Substance 3D Painter', 'substance_painter'],
+      candidatePaths: [
+        ...winAdobeDirs.map((adobeDir) =>
+          pathWin32.join(adobeDir, 'Adobe Substance 3D Painter', 'Adobe Substance 3D Painter.exe'),
+        ),
+        ...winDirs.map((d) =>
+          pathWin32.join(
+            d,
+            'Steam',
+            'steamapps',
+            'common',
+            'Substance 3D Painter 2025',
+            'Adobe Substance 3D Painter.exe',
+          ),
+        ),
+        ...(deps.platform === 'darwin'
+          ? [
+              '/Applications/Adobe Substance 3D Painter.app/Contents/MacOS/Adobe Substance 3D Painter',
+            ]
+          : []),
+      ],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'substance_designer',
+      label: 'Adobe Substance 3D Designer',
+      category: 'creative',
+      envKeys: ['SUBSTANCE_DESIGNER_BIN'],
+      binaries: ['Adobe Substance 3D Designer', 'sbsrender', 'sbscooker'],
+      candidatePaths: [
+        ...winAdobeDirs.map((adobeDir) =>
+          pathWin32.join(
+            adobeDir,
+            'Adobe Substance 3D Designer',
+            'Adobe Substance 3D Designer.exe',
+          ),
+        ),
+        ...(deps.platform === 'darwin'
+          ? [
+              '/Applications/Adobe Substance 3D Designer.app/Contents/MacOS/Adobe Substance 3D Designer',
+            ]
+          : []),
+      ],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'houdini',
+      label: 'SideFX Houdini',
+      category: 'creative',
+      envKeys: ['HOUDINI_BIN', 'HYTHON_BIN'],
+      binaries: ['houdini', 'hython', 'houdinifx'],
+      candidatePaths: [
+        ...winDirs.flatMap((d) =>
+          findMatchingSubdirExecutable(
+            deps,
+            pathWin32.join(d, 'Side Effects Software'),
+            /^Houdini/i,
+            ['bin', 'hython.exe'],
+          ),
+        ),
+        ...(deps.platform === 'darwin'
+          ? findMatchingSubdirExecutable(deps, '/Applications/Houdini', /^Houdini/i, [
+              'Frameworks',
+              'Houdini.framework',
+              'Versions',
+              'Current',
+              'Resources',
+              'bin',
+              'hython',
+            ])
+          : []),
+        ...(deps.platform === 'linux' ? ['/opt/hfs20.5/bin/hython', '/opt/hfs21.0/bin/hython'] : []),
+      ],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'maya',
+      label: 'Autodesk Maya',
+      category: 'creative',
+      envKeys: ['MAYA_BIN'],
+      binaries: ['maya', 'mayapy'],
+      candidatePaths: [
+        ...winDirs.flatMap((d) =>
+          findMatchingSubdirExecutable(deps, pathWin32.join(d, 'Autodesk'), /^Maya/i, [
+            'bin',
+            'maya.exe',
+          ]),
+        ),
+        ...(deps.platform === 'darwin'
+          ? [
+              '/Applications/Autodesk/maya2026/Maya.app/Contents/bin/maya',
+              '/Applications/Autodesk/maya2025/Maya.app/Contents/bin/maya',
+            ]
+          : []),
+        ...(deps.platform === 'linux'
+          ? ['/usr/autodesk/maya2026/bin/maya', '/usr/autodesk/maya2025/bin/maya']
+          : []),
+      ],
+      versionArgs: ['-v'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'cinema4d',
+      label: 'Maxon Cinema 4D',
+      category: 'creative',
+      envKeys: ['CINEMA4D_BIN'],
+      binaries: ['Cinema 4D', 'Commandline', 'c4dpy'],
+      candidatePaths: [
+        ...winDirs.flatMap((d) =>
+          findMatchingSubdirExecutable(deps, pathWin32.join(d, 'Maxon Cinema 4D'), /.*/, [
+            'Cinema 4D.exe',
+          ]),
+        ),
+        ...winDirs.flatMap((d) =>
+          findMatchingSubdirExecutable(deps, d, /^Maxon Cinema 4D/i, ['Cinema 4D.exe']),
+        ),
+        ...(deps.platform === 'darwin'
+          ? [
+              '/Applications/Maxon Cinema 4D 2026/Cinema 4D.app/Contents/MacOS/Cinema 4D',
+              '/Applications/Maxon Cinema 4D 2025/Cinema 4D.app/Contents/MacOS/Cinema 4D',
+            ]
+          : []),
+      ],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'davinci_resolve',
+      label: 'DaVinci Resolve',
+      category: 'media',
+      envKeys: ['DAVINCI_RESOLVE_BIN'],
+      binaries: ['Resolve', 'davinci-resolve'],
+      candidatePaths: [
+        ...winDirs.map((d) =>
+          pathWin32.join(d, 'Blackmagic Design', 'DaVinci Resolve', 'Resolve.exe'),
+        ),
+        ...(deps.platform === 'darwin'
+          ? ['/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/MacOS/Resolve']
+          : []),
+        ...(deps.platform === 'linux' ? ['/opt/resolve/bin/resolve'] : []),
+      ],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'reaper',
+      label: 'REAPER DAW',
+      category: 'media',
+      envKeys: ['REAPER_BIN'],
+      binaries: ['reaper'],
+      candidatePaths: [
+        ...macHomebrewPrefixes(deps, ['reaper']),
+        ...winDirs.flatMap((d) => [
+          pathWin32.join(d, 'REAPER (x64)', 'reaper.exe'),
+          pathWin32.join(d, 'REAPER', 'reaper.exe'),
+        ]),
+        ...(deps.platform === 'darwin' ? ['/Applications/REAPER.app/Contents/MacOS/REAPER'] : []),
+      ],
+      versionArgs: ['-version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'audacity',
+      label: 'Audacity',
+      category: 'media',
+      envKeys: ['AUDACITY_BIN'],
+      binaries: ['audacity'],
+      candidatePaths: [
+        ...macHomebrewPrefixes(deps, ['audacity']),
+        ...winDirs.map((d) => pathWin32.join(d, 'Audacity', 'Audacity.exe')),
+        ...(deps.platform === 'darwin'
+          ? ['/Applications/Audacity.app/Contents/MacOS/Audacity']
+          : []),
+      ],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'obs',
+      label: 'OBS Studio',
+      category: 'media',
+      envKeys: ['OBS_BIN'],
+      binaries: ['obs', 'obs64'],
+      candidatePaths: [
+        ...macHomebrewPrefixes(deps, ['obs']),
+        ...winDirs.map((d) => pathWin32.join(d, 'obs-studio', 'bin', '64bit', 'obs64.exe')),
+        ...(deps.platform === 'darwin' ? ['/Applications/OBS.app/Contents/MacOS/OBS'] : []),
+      ],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'freecad',
+      label: 'FreeCAD',
+      category: 'creative',
+      envKeys: ['FREECAD_BIN'],
+      binaries: ['freecad', 'freecadcmd', 'FreeCAD', 'FreeCADCmd'],
+      candidatePaths: [
+        ...macHomebrewPrefixes(deps, ['freecad', 'freecadcmd']),
+        ...winDirs.flatMap((d) =>
+          findMatchingSubdirExecutable(deps, d, /^FreeCAD/i, ['bin', 'FreeCADCmd.exe']),
+        ),
+        ...(deps.platform === 'darwin' ? ['/Applications/FreeCAD.app/Contents/MacOS/FreeCAD'] : []),
+      ],
+      versionArgs: ['--version'],
+    }),
+    probeSimpleBinary(deps, {
+      id: 'kicad',
+      label: 'KiCad',
+      category: 'creative',
+      envKeys: ['KICAD_CLI_BIN'],
+      binaries: ['kicad-cli', 'kicad'],
+      candidatePaths: [
+        ...macHomebrewPrefixes(deps, ['kicad-cli', 'kicad']),
+        ...winDirs.flatMap((d) =>
+          findMatchingSubdirExecutable(deps, pathWin32.join(d, 'KiCad'), /.*/, [
+            'bin',
+            'kicad-cli.exe',
+          ]),
+        ),
+        ...(deps.platform === 'darwin'
+          ? ['/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli']
+          : []),
+      ],
+      versionArgs: ['--version'],
+    }),
+    detectRobloxStudio(),
+    probeSimpleBinary(deps, {
+      id: 'ollama',
+      label: 'Ollama Local AI',
+      category: 'compute',
+      envKeys: ['OLLAMA_BIN'],
+      binaries: ['ollama'],
+      candidatePaths: [
+        ...macHomebrewPrefixes(deps, ['ollama']),
+        ...(localAppData
+          ? [pathWin32.join(localAppData, 'Programs', 'Ollama', 'ollama.exe')]
+          : []),
+        ...(deps.platform === 'darwin' ? ['/Applications/Ollama.app/Contents/Resources/ollama'] : []),
+      ],
+      versionArgs: ['--version'],
+    }),
   ];
 }

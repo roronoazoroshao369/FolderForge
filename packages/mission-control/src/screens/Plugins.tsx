@@ -48,6 +48,10 @@ export type CreativeMcpCategory =
   | 'game-engines'
   | '2d-pixel-ui'
   | 'audio-voice-ai'
+  | 'adobe-design-ui'
+  | 'aaa-dcc-cad'
+  | 'engines-metaverse-xr'
+  | 'vfx-video-daw-audio'
   | 'devops-cloud'
   | 'data-bi-db'
   | 'productivity-knowledge'
@@ -157,15 +161,19 @@ const CATEGORY_TABS: ReadonlyArray<{
   id: CategoryFilter;
   label: string;
 }> = [
-  { id: 'all', label: 'Tất cả (32)' },
+  { id: 'all', label: 'Tất cả (64)' },
+  { id: 'adobe-design-ui', label: 'Photoshop · Adobe · Figma' },
+  { id: 'aaa-dcc-cad', label: 'Substance · Houdini · Maya · CAD' },
+  { id: 'engines-metaverse-xr', label: 'UE5 Blueprint · Roblox · 2D/XR' },
+  { id: 'vfx-video-daw-audio', label: 'Resolve · AE · OBS · DAW/Wwise' },
+  { id: '3d-asset-shader', label: 'Blender · Voxel · CC0' },
+  { id: 'game-engines', label: 'Game Engines (Unity/UE5/Bevy)' },
+  { id: '2d-pixel-ui', label: 'GIMP · Krita · Aseprite · Tiled' },
+  { id: 'audio-voice-ai', label: 'Audio · Voice · ComfyUI' },
   { id: 'devops-cloud', label: 'DevOps & Cloud' },
   { id: 'data-bi-db', label: 'Data & Database' },
   { id: 'productivity-knowledge', label: 'Productivity & Docs' },
   { id: 'local-llm-vision', label: 'Local AI & Vision' },
-  { id: '3d-asset-shader', label: '3D · Voxel · Shader' },
-  { id: 'game-engines', label: 'Game Engines (Unity/UE5/Bevy)' },
-  { id: '2d-pixel-ui', label: '2D · Pixel · Tilemap · UI' },
-  { id: 'audio-voice-ai', label: 'Audio · Voice · ComfyUI' },
 ];
 
 const CREATIVE_CAPABILITY_IDS = new Set<string>([
@@ -173,7 +181,25 @@ const CREATIVE_CAPABILITY_IDS = new Set<string>([
   'blender',
   'gimp',
   'inkscape',
+  'photoshop',
+  'illustrator',
+  'aftereffects',
+  'premiere',
+  'substance_painter',
+  'substance_designer',
+  'houdini',
+  'maya',
+  'cinema4d',
+  'davinci_resolve',
+  'reaper',
+  'audacity',
+  'obs',
+  'freecad',
+  'kicad',
+  'roblox',
   'ffmpeg',
+  'fluidsynth',
+  'rhubarb',
   'gpu',
   'blockbench',
   'openscad',
@@ -197,6 +223,14 @@ function categoryIcon(category: CreativeMcpCategory) {
       return <Palette size={14} className="text-warn shrink-0" aria-hidden />;
     case 'audio-voice-ai':
       return <Volume2 size={14} className="text-accent shrink-0" aria-hidden />;
+    case 'adobe-design-ui':
+      return <Palette size={14} className="text-accent shrink-0" aria-hidden />;
+    case 'aaa-dcc-cad':
+      return <Layers size={14} className="text-blue shrink-0" aria-hidden />;
+    case 'engines-metaverse-xr':
+      return <Gamepad2 size={14} className="text-accent shrink-0" aria-hidden />;
+    case 'vfx-video-daw-audio':
+      return <Sparkles size={14} className="text-warn shrink-0" aria-hidden />;
     case 'devops-cloud':
       return <Cloud size={14} className="text-blue shrink-0" aria-hidden />;
     case 'data-bi-db':
@@ -747,7 +781,7 @@ function PluginsScreenBody({
               <SearchInput
                 value={searchQuery}
                 onChange={setSearchQuery}
-                placeholder="Tìm Blender, Unity, UE5, Aseprite, ComfyUI…"
+                placeholder="Tìm Photoshop, Blender, Unreal, GIMP, Substance, Houdini, Figma, DaVinci, REAPER…"
               />
             </div>
           </div>
@@ -828,8 +862,21 @@ function PluginsScreenBody({
 
                       {/* Tactical Status & Architecture Badges */}
                       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                        <span className="inline-flex items-center rounded-[4px] border border-accent-border bg-accent-surface px-1.5 py-0.5 font-mono text-[10px] text-accent">
-                          FREE LOCAL
+                        <span
+                          className={cx(
+                            'inline-flex items-center rounded-[4px] border px-1.5 py-0.5 font-mono text-[10px]',
+                            preset.costTier === 'paid-api'
+                              ? 'border-border bg-raised text-warn'
+                              : preset.costTier === 'freemium'
+                                ? 'border-border bg-raised text-fg'
+                                : 'border-accent-border bg-accent-surface text-accent',
+                          )}
+                        >
+                          {preset.costTier === 'paid-api'
+                            ? 'CLOUD API'
+                            : preset.costTier === 'freemium'
+                              ? 'FREEMIUM'
+                              : 'FREE LOCAL'}
                         </span>
                         <span
                           title="Chế độ Facade BM25 gom toàn bộ công cụ con vào 2 cổng <id>__list_tools + <id>__call_tool để bảo vệ giới hạn <=100 tools của Gemini"
