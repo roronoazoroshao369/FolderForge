@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { api } from './api';
 import { useI18n } from './i18n';
+import { MediaPreviewDeck, extractMediaItemsFromPayload } from './MediaPreviewDeck';
 import {
   Banner,
   Button,
@@ -188,7 +189,7 @@ const POPULAR_TOOL_PRESETS: Record<string, ReadonlyArray<SamplePresetDefinition>
       args: {
         action: 'zip_pack',
         sourcePaths: ['README.md'],
-        archivePath: '.folderforge/tmp/readme-sample.zip',
+        archivePath: 'tmp-playground/readme-sample.zip',
       },
     },
   ],
@@ -263,12 +264,32 @@ const POPULAR_TOOL_PRESETS: Record<string, ReadonlyArray<SamplePresetDefinition>
       args: {
         action: 'render_vfx_flipbook',
         vfxPreset: 'fireball_explosion',
-        outputPath: '.folderforge/tmp/fireball_vfx.png',
+        outputPath: 'tmp-playground/fireball_vfx.png',
         frameSize: 64,
         frameCount: 16,
         columns: 4,
         fps: 24,
         emitGodotSpriteFrames: true,
+      },
+    },
+  ],
+  universal_asset_linter_and_aseprite: [
+    {
+      id: 'lint-workspace-assets',
+      labelVi: 'Quét chuẩn PoT, Alpha thừa & VRAM toàn dự án',
+      labelEn: 'Lint Workspace Game Assets (PoT, Alpha, VRAM)',
+      args: {
+        action: 'lint_game_assets',
+        inputPath: '.',
+      },
+    },
+    {
+      id: 'aseprite-inspect',
+      labelVi: 'Đọc cấu trúc Frame & Tag tệp .aseprite',
+      labelEn: 'Inspect Binary .aseprite Frames & Tags',
+      args: {
+        action: 'inspect_aseprite',
+        inputPath: 'studio-pipelines/demo-inputs/slime_bounce.aseprite',
       },
     },
   ],
@@ -973,6 +994,10 @@ export function ToolPlaygroundModal(props: ToolPlaygroundModalProps) {
                     </Button>
                   </div>
                 </div>
+              ) : null}
+
+              {extractMediaItemsFromPayload(response).length > 0 ? (
+                <MediaPreviewDeck items={extractMediaItemsFromPayload(response)} />
               ) : null}
 
               <pre className="m-0 max-h-[280px] overflow-auto rounded-[4px] border border-border bg-well p-3 font-mono text-xs text-fg">

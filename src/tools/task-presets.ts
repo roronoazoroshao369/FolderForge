@@ -86,6 +86,7 @@ export const TASK_PRESETS: Readonly<Record<string, readonly string[]>> = {
     'cc0_asset_fetch',
     'pbr_map_from_image',
     'shader_and_vfx_author',
+    'universal_asset_linter_and_aseprite',
     'game_balance_sim',
   ],
   'game-2d-pixel': [
@@ -99,6 +100,7 @@ export const TASK_PRESETS: Readonly<Record<string, readonly string[]>> = {
     'list_directory',
     'search_files',
     'psd_gimp_layer_inspect_and_raster',
+    'universal_asset_linter_and_aseprite',
     'shader_and_vfx_author',
     'sprite_atlas_pack',
     'pbr_map_from_image',
@@ -122,6 +124,7 @@ export const TASK_PRESETS: Readonly<Record<string, readonly string[]>> = {
     'search_files',
     'shell_exec',
     'psd_gimp_layer_inspect_and_raster',
+    'universal_asset_linter_and_aseprite',
     'shader_and_vfx_author',
     'asset_gltf_optimize',
     'cc0_asset_fetch',

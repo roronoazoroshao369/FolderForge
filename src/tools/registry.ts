@@ -352,6 +352,7 @@ export class ToolRegistry {
       const dynamic = tool.classifyCall(args);
       classification = {
         ...dynamic,
+        name: dynamic.name ?? name,
         governanceArgs: dynamic.governanceArgs ?? args,
       };
     }

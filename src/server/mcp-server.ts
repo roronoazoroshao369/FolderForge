@@ -80,6 +80,7 @@ const GEMINI_PRIORITY_TOOLS: readonly string[] = [
   'browser_screenshot',
   'sprite_atlas_pack',
   'psd_gimp_layer_inspect_and_raster',
+  'universal_asset_linter_and_aseprite',
   'shader_and_vfx_author',
   'pbr_map_from_image',
   'ldtk_level_edit',

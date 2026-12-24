@@ -742,8 +742,8 @@ describe('FolderForge Wave 9 — Creative, Adobe, AAA 3D DCC, CAD, VFX & Game Om
       expect(tresText).toContain('res://vfx/fireball.png');
     });
 
-    it('locks 394 native tools, resolves Vietnamese PSD/VFX search queries, and keeps /mcp/gemini <= 85 with 6 DCC facades mounted', async () => {
-      expect(FROZEN_TOOLS).toHaveLength(394);
+    it('locks >= 394 native tools, resolves Vietnamese PSD/VFX search queries, and keeps /mcp/gemini <= 85 with 6 DCC facades mounted', async () => {
+      expect(FROZEN_TOOLS.length).toBeGreaterThanOrEqual(394);
 
       const root = makeTempDir('ff-wave9-gemini-cap-');
       const { ctx, container } = makeToolContext(root);

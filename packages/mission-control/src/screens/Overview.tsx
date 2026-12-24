@@ -7,9 +7,13 @@ import {
   ListChecks,
   Plug,
   Share2,
+  ShieldAlert,
+  Unlock,
+  Workflow,
   Wrench,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { api } from '../api';
 import { useAction, useApi } from '../hooks';
 import { useI18n } from '../i18n';
 import {
@@ -138,6 +142,182 @@ function ConnectedSessionRow({ session }: { session: ActiveMcpClientSessionView 
   );
 }
 
+interface McpSessionsOverviewPayload {
+  hostStation?: {
+    activeRoot: string;
+    totalTools: number;
+    writeFreeze: boolean;
+    policyMode: string;
+    httpPort: number;
+  };
+  telemetry?: {
+    activeSessions: number;
+    inFlightRequests: number;
+    sessions: ActiveMcpClientSessionView[];
+  };
+}
+
+function ActiveHostStationAndPanicBar({ onMutated }: { onMutated: () => void }) {
+  const { tx } = useI18n();
+  const toast = useToast();
+  const live = useApi<McpSessionsOverviewPayload>('/mcp-sessions', 5000);
+  const [panicBusy, setPanicBusy] = useState(false);
+  const [unfreezeBusy, setUnfreezeBusy] = useState(false);
+  const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
+
+  const station = live.data?.hostStation;
+  const sessions = live.data?.telemetry?.sessions ?? [];
+  const isFrozen = Boolean(station?.writeFreeze);
+
+  const handlePanicStop = async () => {
+    setPanicBusy(true);
+    try {
+      const res = await api<{
+        disconnectedSessions?: number;
+        deniedApprovals?: number;
+        stoppedProcesses?: number;
+      }>('/mcp-sessions/panic-stop', {
+        method: 'POST',
+        body: { freezeWrites: true },
+      });
+      live.reload();
+      onMutated();
+      toast(
+        'info',
+        tx(
+          `Dừng Khẩn Cấp hoàn tất: ngắt ${res.disconnectedSessions ?? 0} phiên AI, từ chối ${res.deniedApprovals ?? 0} lệnh chờ & bật Khóa Ghi!`,
+          `Emergency Panic Stop complete: disconnected ${res.disconnectedSessions ?? 0} sessions, denied ${res.deniedApprovals ?? 0} approvals & froze writes!`,
+        ),
+      );
+    } catch (err) {
+      toast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setPanicBusy(false);
+    }
+  };
+
+  const handleUnfreeze = async () => {
+    setUnfreezeBusy(true);
+    try {
+      await api('/mission-control/write-freeze', {
+        method: 'POST',
+        body: { enabled: false },
+      });
+      live.reload();
+      onMutated();
+      toast('success', tx('Đã mở lại quyền ghi cho Trạm điều khiển!', 'Write freeze lifted!'));
+    } catch (err) {
+      toast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setUnfreezeBusy(false);
+    }
+  };
+
+  const handleDisconnectOne = async (sessionId: string) => {
+    setDisconnectingId(sessionId);
+    try {
+      await api('/mcp-sessions/disconnect', {
+        method: 'POST',
+        body: { sessionId },
+      });
+      live.reload();
+      onMutated();
+      toast('success', tx(`Đã ngắt phiên AI ${sessionId.slice(0, 8)}`, `Disconnected session ${sessionId.slice(0, 8)}`));
+    } catch (err) {
+      toast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setDisconnectingId(null);
+    }
+  };
+
+  return (
+    <Card
+      className={cx(
+        'border-l-2',
+        isFrozen ? 'border-danger-border bg-danger-surface border-l-danger' : 'border-accent-border/80 bg-panel border-l-accent',
+      )}
+    >
+      <div className="grid gap-3 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="grid gap-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-accent-border bg-accent-surface px-2 py-0.5 font-mono text-[11px] font-semibold text-accent">
+                <span className="h-2 w-2 rounded-[2px] bg-accent animate-pulse-dot" aria-hidden />
+                {tx('TRẠM CHỦ MẶC ĐỊNH ĐANG BẬT', 'HOST STATION LIVE')}
+              </span>
+              {station ? (
+                <>
+                  <Code className="text-xs font-semibold text-fg">{station.activeRoot}</Code>
+                  <span className="rounded-[4px] bg-well px-2 py-0.5 font-mono text-[11px] text-secondary tabular-nums">
+                    {station.totalTools} {tx('công cụ sẵn sàng', 'governed tools')} · :{station.httpPort}
+                  </span>
+                </>
+              ) : null}
+              {isFrozen ? (
+                <span className="rounded-[4px] border border-danger-border bg-well px-2 py-0.5 font-mono text-[11px] font-semibold text-danger">
+                  {tx('ĐANG KHÓA GHI (WRITE FREEZE)', 'WRITE FREEZE ACTIVE')}
+                </span>
+              ) : null}
+            </div>
+            <p className="m-0 text-xs text-secondary">
+              {tx(
+                'Trạm chủ sơ cấp luôn hoạt động ngay cả khi danh sách Fleet phụ bằng 0. Bạn có thể chạy Chuỗi Tự Động Studio hoặc ngắt khẩn cấp mọi phiên AI bất kỳ lúc nào.',
+                'Primary Host Station is active immediately even with 0 secondary Fleet instances. Run Studio Pipelines or trigger Emergency Panic Stop anytime.',
+              )}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Link
+              to="/pipelines"
+              className="inline-flex items-center gap-1.5 rounded-[4px] border border-accent-border bg-accent-deep px-3 py-1.5 text-xs font-semibold text-accent hover:bg-raised transition-colors no-underline"
+            >
+              <Workflow size={13} aria-hidden />
+              <span>{tx('Chuỗi Tự Động & Undo', 'Studio Pipelines')}</span>
+            </Link>
+            {isFrozen ? (
+              <Button size="sm" variant="primary" busy={unfreezeBusy} onClick={() => void handleUnfreeze()}>
+                <Unlock size={13} aria-hidden />
+                <span>{tx('Mở khóa ghi', 'Lift Write Freeze')}</span>
+              </Button>
+            ) : null}
+            <Button size="sm" variant="danger" busy={panicBusy} onClick={() => void handlePanicStop()}>
+              <ShieldAlert size={13} aria-hidden />
+              <span>{tx('Dừng Khẩn Cấp (Panic Stop)', 'Panic Stop')}</span>
+            </Button>
+          </div>
+        </div>
+
+        {sessions.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border-soft">
+            <span className="font-mono text-[11px] text-secondary">
+              {tx(`Phiên AI trực tuyến (${sessions.length}):`, `Live AI sessions (${sessions.length}):`)}
+            </span>
+            {sessions.map((s) => (
+              <span
+                key={s.id}
+                className="inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-well px-2 py-0.5 font-mono text-[11px] text-fg"
+              >
+                <span className="text-accent">●</span>
+                <span>{s.clientName ?? 'mcp-agent'}</span>
+                <span className="text-muted">({s.id.slice(0, 6)})</span>
+                <button
+                  type="button"
+                  disabled={disconnectingId === s.id}
+                  onClick={() => void handleDisconnectOne(s.id)}
+                  className="ml-1 rounded-[3px] border border-danger-border bg-danger-surface px-1.5 py-0.2 text-[10px] text-danger hover:bg-raised cursor-pointer"
+                >
+                  {tx('Ngắt', 'Drop')}
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </Card>
+  );
+}
+
 export function OverviewScreen() {
   const { tx } = useI18n();
   const mission = useApi<MissionControlSnapshot>('/mission-control');
@@ -198,6 +378,16 @@ export function OverviewScreen() {
           'Live control-plane telemetry, parallel MCP session matrix, and governed host workspaces.',
         )}
       />
+
+      {typeof window !== 'undefined' ? (
+        <ActiveHostStationAndPanicBar
+          onMutated={() => {
+            status.reload();
+            approvals.reload();
+            mission.reload();
+          }}
+        />
+      ) : null}
 
       {hasFleet && instances.length === 0 ? (
         <Card className="border-l-2 border-l-accent">

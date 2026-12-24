@@ -89,7 +89,11 @@ import {
 } from "../tools/index.js";
 import { paginate } from "../tools/pagination.js";
 import { readFolderForgeVersion } from "../core/version.js";
-import { getActiveHttpMcpSnapshot } from "../core/mcp-telemetry.js";
+import {
+  disconnectAllHttpMcpSessions,
+  disconnectHttpMcpSession,
+  getActiveHttpMcpSnapshot,
+} from "../core/mcp-telemetry.js";
 import {
   detectCreativeHostCapabilities,
   detectHostCapabilities,
@@ -106,6 +110,23 @@ import {
   upsertMountedMcpPreset,
   type UpsertMountedMcpInput,
 } from "../plugins/creative-mcp-catalog.js";
+import {
+  DCC_COMPANION_GUIDES,
+  MACRO_HUB_DOMAINS,
+  probeDccCompanionEndpoint,
+  STUDIO_STACK_BUNDLES,
+} from "../plugins/dcc-companion-guides.js";
+import {
+  captureUndoSnapshot,
+  listUndoSnapshots,
+  restoreUndoSnapshot,
+} from "../workspace/undo-vault.js";
+import {
+  listStudioPipelineRuns,
+  runStudioPipelineRecipe,
+  STUDIO_PIPELINE_RECIPES,
+  type StudioRecipeId,
+} from "../workflows/studio-recipes.js";
 import {
   ALL_LOCAL_MCP_CLIENT_IDS,
   autoInstallLocalMcpClients,
@@ -2293,6 +2314,9 @@ async function handle(
         approvalRequired,
         ...(result.approvalId ? { approvalId: result.approvalId } : {}),
         ...(result.error ? { error: result.error } : {}),
+        ...(Array.isArray(result.content) && result.content.length > 0
+          ? { content: result.content }
+          : {}),
         result: result.ok ? result.data ?? result : result,
       }),
     );
@@ -2495,6 +2519,135 @@ async function handle(
       { includeUniversal },
     );
     return sendJson(res, 200, { ok: true, id, removed, snapshot });
+  }
+
+  if (method === "GET" && path === "/mcp-hub/companions") {
+    return sendJson(res, 200, {
+      ok: true,
+      macroDomains: MACRO_HUB_DOMAINS,
+      bundles: STUDIO_STACK_BUNDLES,
+      guides: DCC_COMPANION_GUIDES,
+    });
+  }
+
+  if (method === "POST" && path === "/mcp-hub/ping") {
+    const body = await readJsonBody(req);
+    const presetId =
+      typeof body?.presetId === "string" && body.presetId.trim()
+        ? body.presetId.trim()
+        : typeof body?.id === "string" && body.id.trim()
+          ? body.id.trim()
+          : "";
+    if (!presetId) {
+      return sendJson(res, 400, {
+        error: "invalid_mcp_ping",
+        message: 'Field "presetId" is required.',
+      });
+    }
+    const rawPort = typeof body?.port === "number" ? body.port : undefined;
+    const companion = await probeDccCompanionEndpoint(presetId, {
+      ...(rawPort !== undefined ? { portOverride: rawPort } : {}),
+    });
+
+    const adapterStatus = container.adapters
+      .status()
+      .find((entry) => entry.name === presetId);
+    let subTools: string[] = [];
+    let adapterReady = Boolean(adapterStatus?.ready);
+    let adapterError: string | undefined;
+
+    if (adapterStatus?.enabled) {
+      try {
+        const discovered = await Promise.race([
+          container.adapters.catalog(presetId, true),
+          new Promise<never>((_resolve, reject) =>
+            setTimeout(() => reject(new Error("Sub-tool discovery timed out (2.5s)")), 2500),
+          ),
+        ]);
+        subTools = discovered.map((t) => t.name).slice(0, 48);
+        adapterReady = true;
+      } catch (err) {
+        adapterError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      presetId,
+      companion,
+      guide: DCC_COMPANION_GUIDES[presetId] ?? null,
+      mounted: Boolean(adapterStatus),
+      adapterEnabled: Boolean(adapterStatus?.enabled),
+      adapterReady,
+      subTools,
+      ...(adapterError !== undefined ? { adapterError } : {}),
+    });
+  }
+
+  if (method === "POST" && path === "/mcp-hub/mount-bundle") {
+    if (container.missionControl.isWriteFreezeActive()) {
+      return sendJson(res, 409, {
+        error: "write_freeze_active",
+        message: "Mission Control write freeze is active.",
+      });
+    }
+    const body = await readJsonBody(req);
+    const bundleId = typeof body?.bundleId === "string" ? body.bundleId.trim() : "";
+    const bundle = STUDIO_STACK_BUNDLES.find((b) => b.id === bundleId);
+    if (!bundle) {
+      return sendJson(res, 400, {
+        error: "unknown_studio_bundle",
+        message: `Unknown studio bundle: ${bundleId || "(empty)"}`,
+      });
+    }
+
+    const root = container.projectRoot();
+    const mountedIds: string[] = [];
+    const errors: Array<{ presetId: string; error: string }> = [];
+
+    for (const presetId of bundle.presetIds) {
+      try {
+        const record = upsertMountedMcpPreset(root, {
+          presetId,
+          facade: true,
+          enabled: true,
+        });
+        const adapterDef = buildAdapterDefForMountedRecord(record);
+        container.adapters.upsert(record.id, adapterDef);
+        const facadePair = buildFacadeTools(container, record.id);
+        registry.replaceWhere(
+          (tool) => tool.group === `adapter:${record.id}`,
+          facadePair,
+          true,
+        );
+        mountedIds.push(record.id);
+      } catch (err) {
+        errors.push({
+          presetId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    container.audit.record({
+      type: "dashboard_action",
+      summary: `mcp_hub_bundle_mounted:${bundle.id} (${mountedIds.length}/${bundle.presetIds.length}; principal ${principal.id})`,
+    });
+
+    const caps = await getCachedCapabilities(false);
+    const snapshot = publicMcpHubSnapshot(
+      root,
+      container.adapters.status(),
+      [...caps.manifest.capabilities, ...caps.creative],
+      { includeUniversal: true },
+    );
+    return sendJson(res, 200, {
+      ok: true,
+      bundleId: bundle.id,
+      mountedIds,
+      errors,
+      snapshot,
+    });
   }
 
   if (method === "GET" && path === "/capabilities") {
@@ -5361,6 +5514,257 @@ async function handle(
       summary: `autonomy_schedule_cancelled:${id} (principal ${principal.id})`,
     });
     return sendJson(res, 200, { id, ...cancelled });
+  }
+
+  // --- Wave 10: Live Agent Session Switchboard & Emergency Panic Stop ---
+  if (method === "GET" && path === "/mcp-sessions") {
+    const totalToolCount = registry.listAll().length;
+    return sendJson(res, 200, {
+      ok: true,
+      hostStation: {
+        activeRoot: container.projectRoot(),
+        totalTools: totalToolCount,
+        writeFreeze: container.missionControl.isWriteFreezeActive(),
+        policyMode: container.policy.getMode(),
+        httpPort: container.config.server.http.port,
+      },
+      telemetry: getActiveHttpMcpSnapshot(),
+    });
+  }
+
+  if (method === "POST" && path === "/mcp-sessions/disconnect") {
+    const body = await readJsonBody(req);
+    const sessionId =
+      typeof body?.sessionId === "string" ? body.sessionId.trim() : "";
+    if (!sessionId) {
+      return sendJson(res, 400, {
+        error: "invalid_session_id",
+        message: 'Field "sessionId" is required.',
+      });
+    }
+    const closed = await disconnectHttpMcpSession(
+      sessionId,
+      "operator_disconnect",
+    );
+    container.audit.record({
+      type: "dashboard_action",
+      summary: `mcp_session_disconnected:${sessionId} (closed=${String(closed)}; principal ${principal.id})`,
+    });
+    return sendJson(res, 200, {
+      ok: true,
+      sessionId,
+      closed,
+      telemetry: getActiveHttpMcpSnapshot(),
+    });
+  }
+
+  if (method === "POST" && path === "/mcp-sessions/panic-stop") {
+    const body = await readJsonBody(req);
+    const freezeWrites = body?.freezeWrites !== false;
+
+    const disconnectedSessions = await disconnectAllHttpMcpSessions(
+      "operator_panic_stop",
+    );
+
+    const pendingApprovals = container.policy.approvals.pending();
+    let deniedApprovals = 0;
+    for (const item of pendingApprovals) {
+      try {
+        container.policy.approvals.deny(item.id, principal.id);
+        deniedApprovals += 1;
+      } catch {
+        /* ignore already-resolved races */
+      }
+    }
+
+    let stoppedProcesses = 0;
+    for (const proc of container.processes.list()) {
+      if (proc.status !== "running") continue;
+      const cmdLower = proc.command.toLowerCase();
+      if (
+        cmdLower.includes("cloudflared") ||
+        cmdLower.includes("localhost.run")
+      ) {
+        continue;
+      }
+      try {
+        container.processes.stop(proc.sessionId);
+        stoppedProcesses += 1;
+      } catch {
+        /* ignore exited process races */
+      }
+    }
+
+    if (freezeWrites && !container.missionControl.isWriteFreezeActive()) {
+      container.missionControl.setWriteFreeze(true, principal.id);
+    }
+
+    container.audit.record({
+      type: "policy_change",
+      summary: `emergency_panic_stop (sessions=${disconnectedSessions}; approvalsDenied=${deniedApprovals}; processesStopped=${stoppedProcesses}; writeFreeze=${String(container.missionControl.isWriteFreezeActive())}; principal ${principal.id})`,
+    });
+
+    return sendJson(res, 200, {
+      ok: true,
+      disconnectedSessions,
+      deniedApprovals,
+      stoppedProcesses,
+      writeFreeze: container.missionControl.isWriteFreezeActive(),
+      control: container.missionControl.describe(),
+      telemetry: getActiveHttpMcpSnapshot(),
+    });
+  }
+
+  // --- Wave 10: 1-Click Undo Vault (`GET /undo-vault`, `POST /undo-vault/snapshot`, `POST /undo-vault/restore`) ---
+  if (method === "GET" && path === "/undo-vault") {
+    const vault = listUndoSnapshots(container.projectRoot());
+    return sendJson(res, 200, { ok: true, ...vault });
+  }
+
+  if (method === "POST" && path === "/undo-vault/snapshot") {
+    const body = await readJsonBody(req);
+    const rawPath = typeof body?.path === "string" ? body.path.trim() : "";
+    if (!rawPath) {
+      return sendJson(res, 400, {
+        error: "invalid_undo_path",
+        message: 'Field "path" is required.',
+      });
+    }
+    try {
+      const root = container.projectRoot();
+      const safeAbs = container.policy.path.resolveSafe(rawPath, root);
+      const entry = captureUndoSnapshot({
+        projectRoot: root,
+        targetAbsPath: safeAbs,
+        kind: "overwrite",
+        tool: "manual_operator_snapshot",
+        actorId: principal.id,
+      });
+      if (!entry) {
+        return sendJson(res, 404, {
+          error: "snapshot_skipped",
+          message: "Target file does not exist, exceeds 16 MB, or is excluded.",
+        });
+      }
+      container.audit.record({
+        type: "dashboard_action",
+        summary: `undo_vault_manual_snapshot:${entry.id} (${entry.relativePath}; principal ${principal.id})`,
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        entry,
+        vault: listUndoSnapshots(root),
+      });
+    } catch (err) {
+      return sendJson(res, 400, {
+        error: "snapshot_failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  if (method === "POST" && path === "/undo-vault/restore") {
+    if (container.missionControl.isWriteFreezeActive()) {
+      return sendJson(res, 409, {
+        error: "write_freeze_active",
+        message: "Mission Control write freeze is active.",
+      });
+    }
+    const body = await readJsonBody(req);
+    const snapshotId =
+      typeof body?.id === "string" && body.id.trim()
+        ? body.id.trim()
+        : typeof body?.snapshotId === "string" && body.snapshotId.trim()
+          ? body.snapshotId.trim()
+          : "";
+    if (!snapshotId) {
+      return sendJson(res, 400, {
+        error: "invalid_snapshot_id",
+        message: 'Field "id" is required.',
+      });
+    }
+    try {
+      const root = container.projectRoot();
+      const restored = restoreUndoSnapshot({
+        projectRoot: root,
+        snapshotId,
+        pathPolicy: container.policy.path,
+      });
+      container.audit.record({
+        type: "dashboard_action",
+        summary: `undo_vault_restored:${snapshotId} (${restored.action} -> ${restored.entry.relativePath}; principal ${principal.id})`,
+      });
+      return sendJson(res, 200, {
+        ...restored,
+        vault: listUndoSnapshots(root),
+      });
+    } catch (err) {
+      return sendJson(res, 400, {
+        error: "restore_failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  // --- Wave 10: Studio Pipeline Recipes (`GET /pipelines/recipes`, `POST /pipelines/run`) ---
+  if (method === "GET" && path === "/pipelines/recipes") {
+    const root = container.projectRoot();
+    return sendJson(res, 200, {
+      ok: true,
+      recipes: STUDIO_PIPELINE_RECIPES,
+      recentRuns: listStudioPipelineRuns(root),
+      undoSummary: listUndoSnapshots(root),
+    });
+  }
+
+  if (method === "POST" && path === "/pipelines/run") {
+    if (container.missionControl.isWriteFreezeActive()) {
+      return sendJson(res, 409, {
+        error: "write_freeze_active",
+        message: "Mission Control write freeze is active.",
+      });
+    }
+    const body = await readJsonBody(req);
+    const rawRecipeId =
+      typeof body?.recipeId === "string" ? body.recipeId.trim() : "";
+    const validIds = new Set<string>(STUDIO_PIPELINE_RECIPES.map((r) => r.id));
+    if (!validIds.has(rawRecipeId)) {
+      return sendJson(res, 400, {
+        error: "invalid_recipe_id",
+        message: `Unknown recipeId: ${rawRecipeId || "(empty)"}`,
+      });
+    }
+    try {
+      const run = await runStudioPipelineRecipe({
+        container,
+        registry,
+        principal,
+        recipeId: rawRecipeId as StudioRecipeId,
+        ...(typeof body?.inputPath === "string"
+          ? { inputPath: body.inputPath }
+          : {}),
+        ...(typeof body?.outputDir === "string"
+          ? { outputDir: body.outputDir }
+          : {}),
+        ...(typeof body?.useDemoInput === "boolean"
+          ? { useDemoInput: body.useDemoInput }
+          : {}),
+      });
+      container.audit.record({
+        type: "dashboard_action",
+        summary: `studio_pipeline_executed:${run.recipeId} (runId=${run.runId}; ok=${String(run.ok)}; files=${run.generatedFiles.length}; principal ${principal.id})`,
+      });
+      return sendJson(res, 200, redactDashboardSensitive({
+        ok: run.ok,
+        run,
+        recentRuns: listStudioPipelineRuns(container.projectRoot()),
+      }));
+    } catch (err) {
+      return sendJson(res, 400, {
+        error: "pipeline_execution_failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   sendJson(res, 404, { error: "not_found", path });

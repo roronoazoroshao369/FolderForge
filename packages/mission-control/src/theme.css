@@ -190,3 +190,15 @@
     }
   }
 }
+
+.mc-checkerboard {
+  background-color: var(--surface-base);
+  background-image: conic-gradient(
+    var(--surface-elevated) 25%,
+    var(--surface-base) 0 50%,
+    var(--surface-elevated) 0 75%,
+    var(--surface-base) 0
+  );
+  background-size: 16px 16px;
+}
+

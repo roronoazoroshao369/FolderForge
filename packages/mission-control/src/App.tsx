@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import {
   Boxes,
+  Command,
   Cpu,
   FolderGit2,
   LayoutDashboard,
@@ -11,10 +12,12 @@ import {
   ScrollText,
   Settings as SettingsIcon,
   Share2,
+  Workflow,
   Wrench,
   X,
 } from 'lucide-react';
 import { getToken } from './api';
+import { CommandPalette, triggerOpenCommandPalette } from './CommandPalette';
 import { useApi } from './hooks';
 import { I18nProvider, LocaleSwitch, useI18n } from './i18n';
 import { ToastProvider, cx } from './ui';
@@ -25,6 +28,7 @@ import { ToolsScreen } from './screens/Tools';
 import { TunnelsScreen } from './screens/Tunnels';
 import { WorkspacesScreen } from './screens/Workspaces';
 import { PluginsScreen } from './screens/Plugins';
+import { PipelinesScreen } from './screens/Pipelines';
 import { ApprovalsScreen } from './screens/Approvals';
 import { AuditScreen } from './screens/Audit';
 import { SettingsScreen } from './screens/Settings';
@@ -36,9 +40,10 @@ const NAV = [
   { to: '/tunnels', vi: 'Cổng Tunnels', en: 'Tunnels', code: '04', icon: Share2 },
   { to: '/workspaces', vi: 'Thư mục làm việc', en: 'Workspaces', code: '05', icon: FolderGit2 },
   { to: '/plugins', vi: 'Kho Plugins & MCP', en: 'Plugins', code: '06', icon: Puzzle },
-  { to: '/approvals', vi: 'Phê duyệt', en: 'Approvals', code: '07', icon: ListChecks },
-  { to: '/audit', vi: 'Nhật ký Audit', en: 'Audit', code: '08', icon: ScrollText },
-  { to: '/settings', vi: 'Cài đặt & MCP', en: 'Settings & MCP', code: '09', icon: SettingsIcon },
+  { to: '/pipelines', vi: 'Chuỗi Tự Động & Undo', en: 'Pipelines & Undo', code: '07', icon: Workflow },
+  { to: '/approvals', vi: 'Phê duyệt', en: 'Approvals', code: '08', icon: ListChecks },
+  { to: '/audit', vi: 'Nhật ký Audit', en: 'Audit', code: '09', icon: ScrollText },
+  { to: '/settings', vi: 'Cài đặt & MCP', en: 'Settings & MCP', code: '10', icon: SettingsIcon },
 ] as const;
 
 function Shell() {
@@ -233,16 +238,15 @@ function Shell() {
             </h1>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {pendingApprovals > 0 ? (
               <NavLink
                 to="/approvals"
-                className="inline-flex items-center gap-1.5 rounded-[4px] border border-warn-border bg-warn-surface px-2.5 py-1 font-mono text-[11px] font-semibold text-warn hover:bg-raised transition-colors tabular-nums"
+                className="inline-flex items-center gap-1 rounded-[4px] border border-warn-border bg-warn-surface px-2 sm:px-2.5 py-1 font-mono text-[11px] font-semibold text-warn hover:bg-raised transition-colors tabular-nums"
               >
                 <ListChecks size={12} aria-hidden />
-                <span>
-                  {pendingApprovals} {tx('chờ duyệt', 'pending')}
-                </span>
+                <span>{pendingApprovals}</span>
+                <span className="hidden sm:inline">{tx('chờ duyệt', 'pending')}</span>
               </NavLink>
             ) : null}
 
@@ -252,7 +256,7 @@ function Shell() {
                 'Điều phối đa tác tử AI song song & Bus giác quan không giới hạn',
                 'Parallel AI Agent Concurrency & Unrestricted Sensory Bus',
               )}
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-well px-2.5 py-1 font-mono text-[11px] text-secondary hover:border-border-strong hover:text-fg transition-colors tabular-nums"
+              className="hidden lg:inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-well px-2.5 py-1 font-mono text-[11px] text-secondary hover:border-border-strong hover:text-fg transition-colors tabular-nums"
             >
               <span className="text-accent font-semibold">∞ AI</span>
               <span className="text-muted">·</span>
@@ -269,13 +273,24 @@ function Shell() {
               ) : null}
             </NavLink>
 
+            <button
+              type="button"
+              onClick={() => triggerOpenCommandPalette()}
+              title={tx('Mở Bảng Lệnh Nhanh Toàn Cục (Ctrl+K / ⌘+K)', 'Open Global Command Palette (Ctrl+K / ⌘+K)')}
+              className="inline-flex items-center gap-1.5 rounded-[4px] border border-accent-border/80 bg-accent-surface px-2 sm:px-2.5 py-1 font-mono text-[11px] font-semibold text-accent hover:bg-raised transition-colors cursor-pointer"
+            >
+              <Command size={12} aria-hidden />
+              <span className="hidden md:inline">{tx('Lệnh nhanh', 'Search')}</span>
+              <span className="hidden sm:inline rounded-[3px] bg-well px-1 py-0.2 text-[10px] text-fg">⌘K</span>
+            </button>
+
             <LocaleSwitch />
 
             <NavLink
               to="/settings"
               className={({ isActive }) =>
                 cx(
-                  'rounded-[4px] border px-2.5 sm:px-3 py-1 font-mono text-[11px] transition-colors',
+                  'hidden sm:inline-flex rounded-[4px] border px-2.5 sm:px-3 py-1 font-mono text-[11px] transition-colors',
                   isActive
                     ? 'border-accent-border bg-accent-surface text-accent'
                     : hasToken
@@ -302,12 +317,15 @@ function Shell() {
             <Route path="/tunnels" element={<TunnelsScreen />} />
             <Route path="/workspaces" element={<WorkspacesScreen />} />
             <Route path="/plugins" element={<PluginsScreen />} />
+            <Route path="/pipelines" element={<PipelinesScreen />} />
             <Route path="/approvals" element={<ApprovalsScreen />} />
             <Route path="/audit" element={<AuditScreen />} />
             <Route path="/settings" element={<SettingsScreen />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </div>
+
+        {typeof window !== 'undefined' ? <CommandPalette /> : null}
       </main>
     </div>
   );

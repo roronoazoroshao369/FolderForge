@@ -441,6 +441,10 @@ export function BrainAndReflexStudio(props: BrainAndReflexStudioProps = {}) {
   useEffect(() => {
     if (typeof window === 'undefined' || collapsed) return;
     if (tab === 'brain') {
+      if (brainQuery.trim().length === 0) {
+        void loadMemories('');
+        return;
+      }
       const timer = setTimeout(() => {
         void loadMemories(brainQuery);
       }, 180);

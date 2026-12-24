@@ -143,7 +143,15 @@ function deriveStatus(entry: LiveAuditEntry): string {
 function normalizeEntry(entry: LiveAuditEntry, indexFallback: number, locale: 'vi' | 'en'): NormalizedLiveEvent {
   const rawTs = entry.ts ?? entry.timestamp ?? entry.time ?? entry.createdAt ?? '';
   const type = (entry.type ?? entry.kind ?? 'tool_call').trim() || 'tool_call';
-  const tool = (entry.tool ?? entry.toolName ?? '—').trim() || '—';
+  const detailTool =
+    entry.detail && typeof entry.detail === 'object' && !Array.isArray(entry.detail) && typeof (entry.detail as Record<string, unknown>).tool === 'string'
+      ? ((entry.detail as Record<string, unknown>).tool as string)
+      : undefined;
+  const summaryPrefix =
+    typeof entry.summary === 'string' && /^[a-z0-9_:-]+/i.test(entry.summary.trim())
+      ? (entry.summary.trim().split(/[\s(]/)[0] ?? '').slice(0, 42)
+      : '';
+  const tool = (entry.tool ?? entry.toolName ?? detailTool ?? (type !== 'tool_call' && summaryPrefix ? summaryPrefix : '—')).trim() || '—';
   const risk = (entry.risk ?? 'LOW').trim().toUpperCase() || 'LOW';
   const rawDur = entry.durationMs ?? entry.latencyMs;
   const durationMs = typeof rawDur === 'number' && Number.isFinite(rawDur) ? Math.max(0, Math.round(rawDur)) : null;

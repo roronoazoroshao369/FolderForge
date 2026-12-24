@@ -171,7 +171,14 @@ function matchesToolFilter(tool: ToolRecord, normalizedQuery: string): boolean {
 export function ToolsScreen() {
   const catalog = useApi<ToolsCatalog>('/tools');
   const capabilities = useApi<CapabilityManifest>('/capabilities', 30000);
-  const [filter, setFilter] = useState('');
+  const [filter, setFilter] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return new URLSearchParams(window.location.search).get('q') ?? '';
+    } catch {
+      return '';
+    }
+  });
   const [rescanning, setRescanning] = useState(false);
   const [rescanData, setRescanData] = useState<CapabilityManifest | null>(null);
 
@@ -204,6 +211,22 @@ export function ToolsScreen() {
       onFilterChange={setFilter}
     />
   );
+}
+
+function localizePresetNote(name: string, rawNote: string | undefined, groupsCount: number, locale: 'vi' | 'en'): string {
+  if (locale !== 'vi') {
+    return rawNote ?? `${groupsCount} groups · preset`;
+  }
+  if (name === 'adaptive') {
+    return 'Nhỏ gọn + cổng tìm kiếm ngữ nghĩa (vẫn gọi được 100% công cụ qua call_runtime_tool)';
+  }
+  if (name === 'unrestricted' || name === 'all') {
+    return 'Mở 100% công cụ nội sinh + toàn bộ MCP gắn ngoài không giới hạn';
+  }
+  if (!rawNote) {
+    return `${groupsCount} nhóm chức năng`;
+  }
+  return rawNote;
 }
 
 export function ToolsCatalogView({
@@ -319,7 +342,7 @@ export function ToolsCatalogView({
                   </span>
                 </div>
                 <div className="mt-1 text-xs text-muted">
-                  {p.note ?? tx(`${p.groups.length} nhóm chức năng`, `${p.groups.length} groups · preset`)}
+                  {localizePresetNote(name, p.note, p.groups.length, locale)}
                 </div>
               </div>
             );

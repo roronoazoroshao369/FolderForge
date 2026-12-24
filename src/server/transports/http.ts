@@ -808,41 +808,60 @@ export async function startHttpTransport(
   let requestsServed = 0;
   let statelessInFlight = 0;
 
-  const unregisterTelemetry = registerHttpMcpTelemetryProvider(instanceId, () => {
-    let statefulInFlight = 0;
-    const sessionViews = [...sessions.values()].map((s) => {
-      statefulInFlight += s.activeRequests;
-      return {
-        id: s.id,
-        instanceId,
-        authMode: s.authMode,
-        ...(s.clientName !== undefined ? { clientName: s.clientName } : {}),
-        ...(s.clientVersion !== undefined ? { clientVersion: s.clientVersion } : {}),
-        connectedAt: new Date(s.connectedAt).toISOString(),
-        lastUsedAt: new Date(s.lastUsedAt).toISOString(),
-        activeRequests: s.activeRequests,
-        totalRequests: s.totalRequests,
-      };
-    });
-    return {
-      instanceId,
-      maxBodyBytes: resolveMaxMcpBodyBytes(),
-      activeSessions: sessions.size,
-      inFlightRequests: statefulInFlight + statelessInFlight,
-      sessionsCreated,
-      requestsServed,
-      sessions: sessionViews,
-    };
-  });
-
-  const closeSession = async (id: string, reason: string): Promise<void> => {
+  const closeSession = async (id: string, reason: string): Promise<boolean> => {
     const session = sessions.get(id);
-    if (!session) return;
+    if (!session) return false;
     sessions.delete(id);
     session.managedAuthority?.close();
     await Promise.allSettled([session.transport.close(), session.server.close()]);
     logger.info({ instanceId, sessionId: id, reason }, 'MCP HTTP session closed');
+    return true;
   };
+
+  const closeAllSessions = async (reason: string): Promise<number> => {
+    const ids = [...sessions.keys()];
+    let closed = 0;
+    for (const id of ids) {
+      if (await closeSession(id, reason)) {
+        closed += 1;
+      }
+    }
+    return closed;
+  };
+
+  const unregisterTelemetry = registerHttpMcpTelemetryProvider(
+    instanceId,
+    () => {
+      let statefulInFlight = 0;
+      const sessionViews = [...sessions.values()].map((s) => {
+        statefulInFlight += s.activeRequests;
+        return {
+          id: s.id,
+          instanceId,
+          authMode: s.authMode,
+          ...(s.clientName !== undefined ? { clientName: s.clientName } : {}),
+          ...(s.clientVersion !== undefined ? { clientVersion: s.clientVersion } : {}),
+          connectedAt: new Date(s.connectedAt).toISOString(),
+          lastUsedAt: new Date(s.lastUsedAt).toISOString(),
+          activeRequests: s.activeRequests,
+          totalRequests: s.totalRequests,
+        };
+      });
+      return {
+        instanceId,
+        maxBodyBytes: resolveMaxMcpBodyBytes(),
+        activeSessions: sessions.size,
+        inFlightRequests: statefulInFlight + statelessInFlight,
+        sessionsCreated,
+        requestsServed,
+        sessions: sessionViews,
+      };
+    },
+    {
+      closeSession,
+      closeAllSessions,
+    },
+  );
 
   const sweeper = setInterval(() => {
     const now = Date.now();

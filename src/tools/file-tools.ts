@@ -17,6 +17,7 @@ import { defineTool } from './registry.js';
 import type { ToolContext, ToolDefinition, ToolResult } from '../core/types.js';
 import { simpleDiff } from './diff-util.js';
 import { openWorkspaceRootHandle, supportsWorkspaceRootHandlePlatform, type WorkspaceRootHandle } from '../workspace/workspace-root-handle.js';
+import { captureUndoSnapshot } from '../workspace/undo-vault.js';
 
 const TEXT_LIMIT = 2_000_000;
 // Errors from the descriptor authority checks, rather than an individual
@@ -593,8 +594,20 @@ export function fileTools(): ToolDefinition[] {
           return managedFileEdit(args, ctx, planFileWrite, 'create');
         }
         const abs = ctx.container.policy.path.resolveSafe(String(args.path), ctx.projectRoot);
-        const before = existsSync(abs) ? readFileSync(abs, 'utf8') : '';
+        const existedBefore = existsSync(abs);
+        const before = existedBefore ? readFileSync(abs, 'utf8') : '';
         const plan = planFileWrite(before, args);
+        try {
+          captureUndoSnapshot({
+            projectRoot: ctx.projectRoot,
+            targetAbsPath: abs,
+            kind: existedBefore ? 'overwrite' : 'created',
+            tool: 'file_write',
+            actorId: ctx.principal?.id,
+          });
+        } catch {
+          /* best-effort undo vault capture */
+        }
         mkdirSync(dirname(abs), { recursive: true });
         writeFileSync(abs, plan.after, 'utf8');
         return plan.result;
@@ -624,7 +637,20 @@ export function fileTools(): ToolDefinition[] {
         const bytes = readFileSync(abs);
         if (!isUtf8(bytes)) return nonUtf8Edit();
         const plan = planBlockEdit(bytes.toString('utf8'), args);
-        if (plan.after !== undefined) writeFileSync(abs, plan.after, 'utf8');
+        if (plan.after !== undefined) {
+          try {
+            captureUndoSnapshot({
+              projectRoot: ctx.projectRoot,
+              targetAbsPath: abs,
+              kind: 'overwrite',
+              tool: 'file_edit_block',
+              actorId: ctx.principal?.id,
+            });
+          } catch {
+            /* best-effort undo vault capture */
+          }
+          writeFileSync(abs, plan.after, 'utf8');
+        }
         return plan.result;
       },
     }),
@@ -644,10 +670,22 @@ export function fileTools(): ToolDefinition[] {
           return managedFileEdit(args, ctx, planFilePatch, args.oldText ? 'context' : 'create');
         }
         const abs = ctx.container.policy.path.resolveSafe(String(args.path), ctx.projectRoot);
-        const bytes = existsSync(abs) ? readFileSync(abs) : undefined;
+        const existedBefore = existsSync(abs);
+        const bytes = existedBefore ? readFileSync(abs) : undefined;
         if (args.oldText && bytes && !isUtf8(bytes)) return nonUtf8Edit();
         const plan = planFilePatch(bytes?.toString('utf8') ?? '', args);
         if (plan.after !== undefined) {
+          try {
+            captureUndoSnapshot({
+              projectRoot: ctx.projectRoot,
+              targetAbsPath: abs,
+              kind: existedBefore ? 'overwrite' : 'created',
+              tool: 'file_patch',
+              actorId: ctx.principal?.id,
+            });
+          } catch {
+            /* best-effort undo vault capture */
+          }
           mkdirSync(dirname(abs), { recursive: true });
           writeFileSync(abs, plan.after, 'utf8');
         }
@@ -860,6 +898,17 @@ export function fileTools(): ToolDefinition[] {
         }
         const abs = ctx.container.policy.path.resolveSafe(String(args.path), ctx.projectRoot);
         if (!existsSync(abs)) return { ok: false, error: 'File does not exist.' };
+        try {
+          captureUndoSnapshot({
+            projectRoot: ctx.projectRoot,
+            targetAbsPath: abs,
+            kind: 'delete',
+            tool: 'file_delete',
+            actorId: ctx.principal?.id,
+          });
+        } catch {
+          /* best-effort undo vault capture */
+        }
         unlinkSync(abs);
         return { ok: true, data: { deleted: String(args.path) } };
       },

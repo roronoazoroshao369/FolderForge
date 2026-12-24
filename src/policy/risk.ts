@@ -434,4 +434,7 @@ export const TOOL_RISK: Record<string, RiskLevel> = {
   // Wave 9 Creative PSD/GIMP & Multi-Engine Shader/VFX tools
   psd_gimp_layer_inspect_and_raster: 'MEDIUM',
   shader_and_vfx_author: 'MEDIUM',
+
+  // Wave 10 Aseprite / MagicaVoxel & Game Asset VRAM/PoT Linter
+  universal_asset_linter_and_aseprite: 'MEDIUM',
 };

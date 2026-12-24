@@ -34,6 +34,7 @@ const BILINGUAL_QUERY_SYNONYMS: ReadonlyArray< readonly [RegExp, string] > = [
   [/\b(bấm nút|click chữ|điều khiển giao diện|nhập chữ vào ô|tìm nút trên màn hình|ui\s*action|ground\s*and\s*act|dpi\s*click)\b/iu, 'desktop ground and act click target type accessibility ocr dpi'],
   [/\b(photoshop|psd|psb|gimp|xcf|tách\s*layer|xuất\s*layer|đồ\s*họa\s*2d|chỉnh\s*sửa\s*ảnh|layer\s*mask|blend\s*mode)\b/iu, 'psd gimp layer inspect raster extract flatten 8bps xcf'],
   [/\b(shader|gdshader|glsl|wgsl|hlsl|hiệu\s*ứng\s*chiêu\s*thức|kỹ\s*xảo|cháy\s*nổ|tia\s*sét|chém\s*kiếm|vfx|flipbook|particle)\b/iu, 'shader and vfx author analyze template flipbook spritesheet'],
+  [/\b(aseprite|ase|vox|magicavoxel|voxel|power\s*of\s*two|pot|kiểm\s*tra\s*asset|kiểm\s*tra\s*vram|tách\s*frame|tối\s*ưu\s*texture|srgb)\b/iu, 'universal asset linter and aseprite vox magicavoxel pot vram normal map'],
 ];
 
 function expandBilingualToolQuery(rawQuery: string): string {

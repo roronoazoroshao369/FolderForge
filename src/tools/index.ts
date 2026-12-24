@@ -47,6 +47,7 @@ import {
 } from './embodiment-audio-autonomy-tools.js';
 import { wave8EmbodiedOsTools } from './wave8-embodied-os-tools.js';
 import { wave9CreativeDccTools } from './wave9-creative-dcc-tools.js';
+import { wave10AssetAsepriteTools } from './wave10-asset-aseprite-tools.js';
 import {
   ADAPTIVE_PRESET,
   ADAPTIVE_SURFACE_TOOLS,
@@ -90,6 +91,7 @@ export function buildRegistry(container: Container): ToolRegistry {
     ...embodimentAudioAutonomyTools(),
     ...wave8EmbodiedOsTools(),
     ...wave9CreativeDccTools(),
+    ...wave10AssetAsepriteTools(),
     ...desktopTools(),
     ...browserTools(),
     ...dbTools(),

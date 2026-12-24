@@ -209,6 +209,9 @@ const DEFAULT_DENIED_GLOBS = [
   '**/.folderforge/quickstart-state.json',
   '**/.folderforge/openai-tunnel-config.json',
   '**/.folderforge/openai-tunnel-config.json.*.tmp',
+  '**/.folderforge/undo-vault/**',
+  '**/.folderforge/pipeline-runs.json',
+  '**/.folderforge/pipeline-runs.json.*.tmp',
 ];
 
 export function defaultConfig(projectRoot: string): FolderForgeConfig {

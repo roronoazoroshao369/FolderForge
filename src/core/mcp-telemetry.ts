@@ -20,6 +20,11 @@ export interface HttpMcpTransportTelemetry {
   sessions: ActiveMcpClientSessionView[];
 }
 
+export interface HttpMcpSessionController {
+  closeSession: (sessionId: string, reason: string) => Promise<boolean>;
+  closeAllSessions: (reason: string) => Promise<number>;
+}
+
 export interface McpConcurrencySnapshot {
   unlimitedSessions: true;
   unlimitedTools: true;
@@ -32,8 +37,13 @@ export interface McpConcurrencySnapshot {
   sessions: ActiveMcpClientSessionView[];
 }
 
+interface RegisteredTelemetryEntry {
+  provider: () => HttpMcpTransportTelemetry;
+  controller?: HttpMcpSessionController | undefined;
+}
+
 const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;
-const providers = new Map<string, () => HttpMcpTransportTelemetry>();
+const providers = new Map<string, RegisteredTelemetryEntry>();
 let historicalSessionsCreated = 0;
 let historicalRequestsServed = 0;
 
@@ -51,16 +61,21 @@ export function resolveMaxMcpBodyBytes(env: NodeJS.ProcessEnv = process.env): nu
 export function registerHttpMcpTelemetryProvider(
   instanceId: string,
   provider: () => HttpMcpTransportTelemetry,
+  controller?: HttpMcpSessionController,
 ): () => void {
-  providers.set(instanceId, provider);
+  const entry: RegisteredTelemetryEntry = {
+    provider,
+    ...(controller !== undefined ? { controller } : {}),
+  };
+  providers.set(instanceId, entry);
   let unregistered = false;
   return () => {
     if (unregistered) return;
     unregistered = true;
     const current = providers.get(instanceId);
-    if (current === provider) {
+    if (current === entry) {
       try {
-        const finalSnap = provider();
+        const finalSnap = entry.provider();
         historicalSessionsCreated += finalSnap.sessionsCreated;
         historicalRequestsServed += finalSnap.requestsServed;
       } catch {
@@ -71,6 +86,39 @@ export function registerHttpMcpTelemetryProvider(
   };
 }
 
+export async function disconnectHttpMcpSession(
+  sessionId: string,
+  reason = 'operator_disconnect',
+): Promise<boolean> {
+  const target = sessionId.trim();
+  if (!target) return false;
+  for (const entry of providers.values()) {
+    if (!entry.controller) continue;
+    try {
+      const closed = await entry.controller.closeSession(target, reason);
+      if (closed) return true;
+    } catch {
+      /* continue across transports */
+    }
+  }
+  return false;
+}
+
+export async function disconnectAllHttpMcpSessions(
+  reason = 'operator_panic_stop',
+): Promise<number> {
+  let closedTotal = 0;
+  for (const entry of providers.values()) {
+    if (!entry.controller) continue;
+    try {
+      closedTotal += await entry.controller.closeAllSessions(reason);
+    } catch {
+      /* continue across transports */
+    }
+  }
+  return closedTotal;
+}
+
 export function getActiveHttpMcpSnapshot(): McpConcurrencySnapshot {
   let activeSessions = 0;
   let inFlightRequests = 0;
@@ -79,8 +127,8 @@ export function getActiveHttpMcpSnapshot(): McpConcurrencySnapshot {
   let maxBodyBytes = resolveMaxMcpBodyBytes();
   const allSessions: ActiveMcpClientSessionView[] = [];
 
-  for (const provider of providers.values()) {
-    const snap = provider();
+  for (const entry of providers.values()) {
+    const snap = entry.provider();
     activeSessions += snap.activeSessions;
     inFlightRequests += snap.inFlightRequests;
     liveSessionsCreated += snap.sessionsCreated;

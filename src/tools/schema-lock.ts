@@ -526,6 +526,9 @@ export const FROZEN_TOOLS: readonly FrozenTool[] = [
   { name: 'psd_gimp_layer_inspect_and_raster', mutates: true, risk: 'MEDIUM' },
   { name: 'shader_and_vfx_author', mutates: true, risk: 'MEDIUM' },
 
+  // --- Wave 10: Pure-TypeScript Aseprite (.ase/.aseprite), MagicaVoxel (.vox) & Game Asset VRAM/PoT Linter ---
+  { name: 'universal_asset_linter_and_aseprite', mutates: true, risk: 'MEDIUM' },
+
 ] as const;
 
 /** Set of frozen tool names for O(1) membership checks. */

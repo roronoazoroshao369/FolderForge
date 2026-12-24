@@ -156,20 +156,128 @@ export interface McpHubSnapshot {
 }
 
 type CategoryFilter = 'all' | CreativeMcpCategory;
+type MacroDomainId = 'all' | 'creative-2d-ui' | 'dcc-3d-cad' | 'game-xr-engines' | 'vfx-audio-cloud';
+
+interface StudioBundleCardSpec {
+  id: string;
+  badge: string;
+  title: string;
+  summary: string;
+  presetIds: readonly string[];
+}
+
+interface DccCompanionGuideView {
+  presetId: string;
+  hostAppName: string;
+  probeKind: 'tcp' | 'http' | 'cli-ready';
+  defaultPort?: number | undefined;
+  launchFlagHint?: string | undefined;
+  stepsVi: readonly string[];
+  stepsEn: readonly string[];
+}
+
+interface DccPingResponse {
+  ok: boolean;
+  presetId: string;
+  companion: {
+    reachable: boolean;
+    probeKind: string;
+    latencyMs: number;
+    endpoint: string;
+    statusMessageVi: string;
+    statusMessageEn: string;
+  };
+  guide: DccCompanionGuideView | null;
+  mounted: boolean;
+  adapterEnabled: boolean;
+  adapterReady: boolean;
+  subTools: string[];
+  adapterError?: string | undefined;
+}
+
+const STUDIO_BUNDLES_UI: readonly StudioBundleCardSpec[] = [
+  {
+    id: 'indie-2d-kit',
+    badge: 'INDIE 2D KIT',
+    title: 'Indie 2D & Pixel Studio',
+    summary: 'Aseprite + Tiled + GIMP 3 + Godot 4',
+    presetIds: ['aseprite-mcp', 'tiled-mcp', 'gimp3-mcp', 'godot-editor-mcp'],
+  },
+  {
+    id: 'aaa-3d-ue5-kit',
+    badge: 'AAA 3D & UE5',
+    title: 'AAA 3D, Substance & Unreal 5',
+    summary: 'Blender + Substance Painter + UE5 TCP & Blueprint',
+    presetIds: ['blender-live', 'substance-painter-mcp', 'unreal-mcp', 'unreal-python-blueprint-mcp'],
+  },
+  {
+    id: 'ui-brand-design-kit',
+    badge: 'UI/UX & BRAND',
+    title: 'Adobe, Vector & Figma Kit',
+    summary: 'Photoshop + Illustrator + Figma Dev + Inkscape',
+    presetIds: ['photoshop-mcp', 'illustrator-mcp', 'figma-developer-mcp', 'inkscape-mcp'],
+  },
+  {
+    id: 'vfx-trailer-audio-kit',
+    badge: 'TRAILER & AUDIO',
+    title: 'VFX, Stream & Game Audio',
+    summary: 'DaVinci Resolve + OBS + REAPER + Wwise WAAPI',
+    presetIds: ['davinci-resolve-mcp', 'obs-studio-mcp', 'reaper-daw-mcp', 'wwise-waapi-mcp'],
+  },
+];
+
+const MACRO_DOMAIN_TABS: ReadonlyArray<{
+  id: MacroDomainId;
+  label: string;
+  categories: readonly CreativeMcpCategory[];
+}> = [
+  {
+    id: 'all',
+    label: 'Tất cả (64)',
+    categories: [],
+  },
+  {
+    id: 'creative-2d-ui',
+    label: 'Đồ họa 2D · Adobe · UI/UX',
+    categories: ['adobe-design-ui', '2d-pixel-ui'],
+  },
+  {
+    id: 'dcc-3d-cad',
+    label: '3D DCC · Substance · CAD',
+    categories: ['3d-asset-shader', 'aaa-dcc-cad'],
+  },
+  {
+    id: 'game-xr-engines',
+    label: 'Game Engines · UE5 · XR',
+    categories: ['game-engines', 'engines-metaverse-xr'],
+  },
+  {
+    id: 'vfx-audio-cloud',
+    label: 'VFX · DAW Audio · Cloud/AI',
+    categories: [
+      'vfx-video-daw-audio',
+      'audio-voice-ai',
+      'devops-cloud',
+      'data-bi-db',
+      'productivity-knowledge',
+      'local-llm-vision',
+    ],
+  },
+];
 
 const CATEGORY_TABS: ReadonlyArray<{
   id: CategoryFilter;
   label: string;
 }> = [
-  { id: 'all', label: 'Tất cả (64)' },
+  { id: 'all', label: 'Tất cả nhóm con' },
   { id: 'adobe-design-ui', label: 'Photoshop · Adobe · Figma' },
-  { id: 'aaa-dcc-cad', label: 'Substance · Houdini · Maya · CAD' },
-  { id: 'engines-metaverse-xr', label: 'UE5 Blueprint · Roblox · 2D/XR' },
-  { id: 'vfx-video-daw-audio', label: 'Resolve · AE · OBS · DAW/Wwise' },
-  { id: '3d-asset-shader', label: 'Blender · Voxel · CC0' },
-  { id: 'game-engines', label: 'Game Engines (Unity/UE5/Bevy)' },
   { id: '2d-pixel-ui', label: 'GIMP · Krita · Aseprite · Tiled' },
-  { id: 'audio-voice-ai', label: 'Audio · Voice · ComfyUI' },
+  { id: '3d-asset-shader', label: 'Blender · Voxel · CC0' },
+  { id: 'aaa-dcc-cad', label: 'Substance · Houdini · Maya · CAD' },
+  { id: 'game-engines', label: 'Unity · UE5 TCP · Bevy' },
+  { id: 'engines-metaverse-xr', label: 'UE5 Blueprint · Roblox · Godot' },
+  { id: 'vfx-video-daw-audio', label: 'Resolve · AE · OBS · DAW/Wwise' },
+  { id: 'audio-voice-ai', label: 'ComfyUI · Kokoro Voice' },
   { id: 'devops-cloud', label: 'DevOps & Cloud' },
   { id: 'data-bi-db', label: 'Data & Database' },
   { id: 'productivity-knowledge', label: 'Productivity & Docs' },
@@ -364,9 +472,21 @@ function PluginsScreenBody({
   const action = useAction();
 
   // Creative MCP Hub UI states
+  const [macroDomain, setMacroDomain] = useState<MacroDomainId>('all');
   const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>('all');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [onlyDetectedOnHost, setOnlyDetectedOnHost] = useState(false);
+  const [searchQuery, setSearchQuery] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return new URLSearchParams(window.location.search).get('q') ?? '';
+    } catch {
+      return '';
+    }
+  });
   const [busyMcpId, setBusyMcpId] = useState<string | null>(null);
+  const [bundleBusyId, setBundleBusyId] = useState<string | null>(null);
+  const [pingingId, setPingingId] = useState<string | null>(null);
+  const [pingResults, setPingResults] = useState<Record<string, DccPingResponse>>({});
   const [hubActionError, setHubActionError] = useState<string | null>(null);
   const [openConfigPresetId, setOpenConfigPresetId] = useState<string | null>(null);
   const [presetDrafts, setPresetDrafts] = useState<Record<string, PresetDraftConfig>>({});
@@ -459,9 +579,18 @@ function PluginsScreenBody({
   const filteredPresets = useMemo(() => {
     if (!presets) return null;
     const q = searchQuery.trim().toLowerCase();
+    const activeDomainSpec = MACRO_DOMAIN_TABS.find((d) => d.id === macroDomain);
     return presets.filter((preset) => {
+      if (macroDomain !== 'all' && activeDomainSpec && !activeDomainSpec.categories.includes(preset.category)) {
+        return false;
+      }
       if (selectedCategory !== 'all' && preset.category !== selectedCategory) {
         return false;
+      }
+      if (onlyDetectedOnHost) {
+        const liveCap = preset.hostCapabilityId ? capabilityMap.get(preset.hostCapabilityId) : undefined;
+        const detected = Boolean(liveCap?.available || preset.hostDetection?.available);
+        if (!detected) return false;
       }
       if (!q) return true;
       const haystack = [
@@ -475,7 +604,48 @@ function PluginsScreenBody({
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [presets, selectedCategory, searchQuery]);
+  }, [presets, macroDomain, selectedCategory, onlyDetectedOnHost, capabilityMap, searchQuery]);
+
+  const handleMountBundle = async (bundle: StudioBundleCardSpec) => {
+    setBundleBusyId(bundle.id);
+    setHubActionError(null);
+    try {
+      const res = await api<{ mountedIds?: string[] }>('/mcp-hub/mount-bundle', {
+        method: 'POST',
+        body: { bundleId: bundle.id },
+      });
+      hub?.reload();
+      toast(
+        'success',
+        `Đã gắn trọn bộ ${bundle.title} (${res.mountedIds?.length ?? bundle.presetIds.length} MCP · Facade BM25)!`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setHubActionError(msg);
+      toast('error', msg);
+    } finally {
+      setBundleBusyId(null);
+    }
+  };
+
+  const handlePingPreset = async (preset: PublicCreativeMcpPreset) => {
+    setPingingId(preset.id);
+    try {
+      const res = await api<DccPingResponse>('/mcp-hub/ping', {
+        method: 'POST',
+        body: { presetId: preset.id },
+      });
+      setPingResults((prev) => ({ ...prev, [preset.id]: res }));
+      toast(
+        res.companion.reachable ? 'success' : 'info',
+        res.companion.statusMessageVi,
+      );
+    } catch (err) {
+      toast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setPingingId(null);
+    }
+  };
 
   const getDraftForPreset = (preset: PublicCreativeMcpPreset): PresetDraftConfig => {
     const existing = presetDrafts[preset.id];
@@ -738,52 +908,140 @@ function PluginsScreenBody({
             </div>
           </Banner>
 
-          {/* Filter Tabs + Search Input */}
-          <div className="grid gap-2.5 lg:grid-cols-[minmax(0,1fr)_280px] items-center min-w-0">
-            <div
-              role="tablist"
-              aria-label="Phân loại Creative & Game MCP"
-              className="flex flex-wrap items-center gap-1.5 min-w-0"
-            >
-              {CATEGORY_TABS.map((tab) => {
-                const active = selectedCategory === tab.id;
-                const count =
-                  presets === null
-                    ? null
-                    : tab.id === 'all'
-                      ? presets.length
-                      : presets.filter((p) => p.category === tab.id).length;
+          {/* 1-Click Studio Stack Bundles */}
+          <div className="grid gap-2 rounded-[6px] border border-accent-border/70 bg-panel p-3 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-accent">
+                Combo Studio 1-Chạm (Gắn trọn gói 4 MCP chuyên ngành chỉ với 1 nhấp)
+              </span>
+              <span className="font-mono text-[11px] text-muted">
+                8 slots Facade · Giữ an toàn trần &lt;=100 tools
+              </span>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+              {STUDIO_BUNDLES_UI.map((bundle) => {
+                const allMounted = bundle.presetIds.every((pid) => Boolean(mountedById.get(pid)?.enabled));
                 return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setSelectedCategory(tab.id)}
-                    className={cx(
-                      'inline-flex items-center gap-1.5 rounded-[4px] border px-2.5 py-1.5 text-xs font-medium cursor-pointer transition-colors',
-                      active
-                        ? 'border-accent-border bg-accent-surface text-accent'
-                        : 'border-border bg-well text-muted hover:text-fg hover:bg-raised',
-                    )}
+                  <div
+                    key={bundle.id}
+                    className="flex flex-col justify-between gap-2 rounded-[6px] border border-border bg-well p-2.5 min-w-0"
                   >
-                    <span>{tab.label}</span>
-                    {count !== null ? (
-                      <span className="rounded-[4px] border border-border-soft bg-panel px-1.5 py-0.2 font-mono text-[10px] text-fg">
-                        {count}
-                      </span>
-                    ) : null}
-                  </button>
+                    <div>
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="rounded-[3px] bg-accent-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent">
+                          {bundle.badge}
+                        </span>
+                        {allMounted ? (
+                          <span className="font-mono text-[10px] text-accent">✓ Đã gắn đủ</span>
+                        ) : null}
+                      </div>
+                      <div className="mt-1 text-xs font-semibold text-fg">{bundle.title}</div>
+                      <div className="text-[11px] text-muted">{bundle.summary}</div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant={allMounted ? 'subtle' : 'primary'}
+                      busy={bundleBusyId === bundle.id}
+                      onClick={() => void handleMountBundle(bundle)}
+                    >
+                      <span>{allMounted ? 'Làm mới trọn bộ' : '⚡ Gắn trọn gói (4 MCP)'}</span>
+                    </Button>
+                  </div>
                 );
               })}
             </div>
-            <div className="min-w-0">
-              <SearchInput
-                value={searchQuery}
-                onChange={setSearchQuery}
-                placeholder="Tìm Photoshop, Blender, Unreal, GIMP, Substance, Houdini, Figma, DaVinci, REAPER…"
-              />
+          </div>
+
+          {/* Clean 2-Tier Macro Domain Filter + Host Toggle + Search */}
+          <div className="grid gap-2.5 min-w-0">
+            <div className="grid gap-2.5 lg:grid-cols-[minmax(0,1fr)_300px] items-center min-w-0">
+              <div
+                role="tablist"
+                aria-label="Phân loại Creative & Game MCP"
+                className="flex flex-wrap items-center gap-1.5 min-w-0"
+              >
+                {MACRO_DOMAIN_TABS.map((domain) => {
+                  const active = macroDomain === domain.id;
+                  const count =
+                    presets === null
+                      ? null
+                      : domain.id === 'all'
+                        ? presets.length
+                        : presets.filter((p) => domain.categories.includes(p.category)).length;
+                  return (
+                    <button
+                      key={domain.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => {
+                        setMacroDomain(domain.id);
+                        setSelectedCategory('all');
+                      }}
+                      className={cx(
+                        'inline-flex items-center gap-1.5 rounded-[4px] border px-2.5 py-1.5 text-xs font-medium cursor-pointer transition-colors',
+                        active
+                          ? 'border-accent-border bg-accent-surface text-accent'
+                          : 'border-border bg-well text-secondary hover:text-fg hover:bg-raised',
+                      )}
+                    >
+                      <span>{domain.label}</span>
+                      {count !== null ? (
+                        <span className="rounded-[4px] border border-border-soft bg-panel px-1.5 py-0.2 font-mono text-[10px] text-fg">
+                          {count}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => setOnlyDetectedOnHost((v) => !v)}
+                  className={cx(
+                    'inline-flex items-center gap-1.5 rounded-[4px] border px-2.5 py-1.5 text-xs font-medium cursor-pointer transition-colors',
+                    onlyDetectedOnHost
+                      ? 'border-accent-border bg-accent-deep text-accent'
+                      : 'border-border bg-panel text-muted hover:text-fg',
+                  )}
+                >
+                  <span>🟢 Chỉ App có trên máy</span>
+                </button>
+              </div>
+              <div className="min-w-0">
+                <SearchInput
+                  value={searchQuery}
+                  onChange={setSearchQuery}
+                  placeholder="Tìm Photoshop, Blender, Unreal, GIMP, Substance, Houdini, Figma, DaVinci, REAPER…"
+                />
+              </div>
             </div>
+
+            {macroDomain !== 'all' ? (
+              <div className="flex flex-wrap items-center gap-1.5 pl-1">
+                {CATEGORY_TABS.filter((tab) => {
+                  if (tab.id === 'all') return true;
+                  const spec = MACRO_DOMAIN_TABS.find((d) => d.id === macroDomain);
+                  return Boolean(spec?.categories.includes(tab.id));
+                }).map((tab) => {
+                  const active = selectedCategory === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setSelectedCategory(tab.id)}
+                      className={cx(
+                        'rounded-[4px] border px-2 py-1 font-mono text-[11px] cursor-pointer transition-colors',
+                        active
+                          ? 'border-accent-border bg-accent-surface text-accent font-semibold'
+                          : 'border-border-soft bg-well text-muted hover:text-fg',
+                      )}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
 
           {/* Preset Grid */}
@@ -799,7 +1057,7 @@ function PluginsScreenBody({
             <EmptyState
               icon={<Puzzle size={22} />}
               title="Không tìm thấy preset phù hợp bộ lọc"
-              hint="Thử chuyển về tab Tất cả hoặc xóa từ khóa tìm kiếm."
+              hint="Thử chuyển về tab Tất cả hoặc tắt bộ lọc Chỉ App có trên máy."
             />
           ) : (
             <div className="grid gap-3 md:grid-cols-2 min-w-0">
@@ -814,6 +1072,8 @@ function PluginsScreenBody({
                 );
                 const detectedVersion = liveCap?.version ?? preset.hostDetection?.version;
                 const isBusy = busyMcpId === preset.id;
+                const isPinging = pingingId === preset.id;
+                const pingInfo = pingResults[preset.id];
                 const isConfigOpen = openConfigPresetId === preset.id;
                 const draft = getDraftForPreset(preset);
                 const activeEndpointOrCmd =
@@ -903,6 +1163,54 @@ function PluginsScreenBody({
                       </div>
                     </div>
 
+                    {/* Live DCC Companion Doctor & Sub-Tools Ping Result */}
+                    {pingInfo ? (
+                      <div
+                        className={cx(
+                          'grid gap-2 rounded-[6px] border p-3 text-xs animate-fade-in min-w-0',
+                          pingInfo.companion.reachable
+                            ? 'border-accent-border bg-accent-surface'
+                            : 'border-warn-border bg-warn-surface',
+                        )}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span
+                            className={cx(
+                              'font-semibold',
+                              pingInfo.companion.reachable ? 'text-accent' : 'text-warn',
+                            )}
+                          >
+                            {pingInfo.companion.reachable ? '🟢 Kết nối Cầu nối Sẵn sàng' : '🟡 Cần bật Plugin trong Phần mềm'}
+                          </span>
+                          <Code className="text-[10px]">
+                            {pingInfo.companion.endpoint} · {pingInfo.companion.latencyMs}ms
+                          </Code>
+                        </div>
+                        <p className="m-0 text-fg leading-relaxed">
+                          {pingInfo.companion.statusMessageVi}
+                        </p>
+                        {pingInfo.guide ? (
+                          <ol className="m-0 pl-4 grid gap-1 text-[11px] text-secondary">
+                            {pingInfo.guide.stepsVi.map((st) => (
+                              <li key={st}>{st}</li>
+                            ))}
+                          </ol>
+                        ) : null}
+                        {pingInfo.subTools.length > 0 ? (
+                          <div className="flex flex-wrap gap-1 pt-1 border-t border-border-soft">
+                            <span className="font-mono text-[10px] text-accent">
+                              Sub-tools ({pingInfo.subTools.length}):
+                            </span>
+                            {pingInfo.subTools.slice(0, 8).map((tName) => (
+                              <Code key={tName} className="text-[10px]">
+                                {tName}
+                              </Code>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+
                     {/* Inline Endpoint / Env Config Disclosure */}
                     {isConfigOpen ? (
                       <div className="grid gap-2.5 rounded-[4px] border border-border bg-panel p-3 animate-fade-in min-w-0">
@@ -973,6 +1281,14 @@ function PluginsScreenBody({
                         {preset.transport.toUpperCase()} · {preset.id}
                       </span>
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="subtle"
+                          busy={isPinging}
+                          onClick={() => void handlePingPreset(preset)}
+                        >
+                          <span>Test Ping / Hướng dẫn</span>
+                        </Button>
                         <Button
                           size="sm"
                           variant="subtle"
