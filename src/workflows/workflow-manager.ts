@@ -322,6 +322,9 @@ function contentEvidence(
     if (block.kind === 'image') {
       return { kind: 'image', mimeType: block.mimeType, bytesApprox: Math.floor(block.data.length * 0.75) };
     }
+    if (block.kind === 'audio') {
+      return { kind: 'audio', mimeType: block.mimeType, bytesApprox: Math.floor(block.data.length * 0.75) };
+    }
     if (block.kind === 'resource') {
       return {
         kind: 'resource',

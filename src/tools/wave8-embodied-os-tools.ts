@@ -23,6 +23,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  type Stats,
   writeFileSync,
 } from 'node:fs';
 import {
@@ -458,7 +459,7 @@ function collectPackableEntries(
   const seenArchiveNames = new Set<string>();
   let totalBytes = 0;
 
-  const addFileEntry = (absFile: string, archiveRelPosix: string, st: ReturnType<typeof lstatSync>): void => {
+  const addFileEntry = (absFile: string, archiveRelPosix: string, st: Stats): void => {
     assertNotAborted(ctx.control?.signal);
     if (absFile === excludeArchiveAbs) return;
     const cleanName = sanitizeArchiveEntryPath(archiveRelPosix);

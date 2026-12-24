@@ -5360,7 +5360,7 @@ async function handle(
       type: "dashboard_action",
       summary: `autonomy_schedule_cancelled:${id} (principal ${principal.id})`,
     });
-    return sendJson(res, 200, { ok: true, id, ...cancelled });
+    return sendJson(res, 200, { id, ...cancelled });
   }
 
   sendJson(res, 404, { error: "not_found", path });

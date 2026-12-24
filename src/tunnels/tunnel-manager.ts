@@ -883,7 +883,7 @@ export class TunnelManager {
         throw error;
       } finally {
         this.provisioning.delete(record.id);
-        if (record.state === 'stopping' && record.sessionId === undefined) {
+        if ((record.state as TunnelState) === 'stopping' && record.sessionId === undefined) {
           record.state = 'stopped';
           this.touch(record);
         }
@@ -1005,7 +1005,7 @@ export class TunnelManager {
       throw error;
     } finally {
       this.provisioning.delete(record.id);
-      if (record.state === 'stopping' && record.sessionId === undefined) {
+      if ((record.state as TunnelState) === 'stopping' && record.sessionId === undefined) {
         record.state = 'stopped';
         this.touch(record);
       }

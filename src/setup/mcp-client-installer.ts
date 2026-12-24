@@ -209,7 +209,9 @@ const CLAUDE_STDIO_BRIDGE_FILENAME = 'folderforge-http-stdio-bridge.mjs';
 const BACKUP_SUFFIX = '.folderforge.bak';
 const FOLDERFORGE_VERSION = '3.2.4';
 
-function getPathApi(platform: NodeJS.Platform): path.PlatformPath {
+type PlatformPathApi = Pick<typeof path.posix, 'join' | 'dirname'>;
+
+function getPathApi(platform: NodeJS.Platform): PlatformPathApi {
   return platform === 'win32' ? path.win32 : path.posix;
 }
 
@@ -217,7 +219,7 @@ function resolveHostContext(ctx?: HostEnvContext): {
   platform: NodeJS.Platform;
   homeDir: string;
   env: NodeJS.ProcessEnv;
-  pathApi: path.PlatformPath;
+  pathApi: PlatformPathApi;
 } {
   const platform: NodeJS.Platform = ctx?.platform ?? process.platform;
   const homeDir: string =
@@ -885,7 +887,7 @@ function atomicWriteFile(
   filePath: string,
   content: string | Buffer,
   platform: NodeJS.Platform,
-  pathApi: path.PlatformPath,
+  pathApi: PlatformPathApi,
 ): void {
   const parentDir = pathApi.dirname(filePath);
   mkdirSync(parentDir, { recursive: true });

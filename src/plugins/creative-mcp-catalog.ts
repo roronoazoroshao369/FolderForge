@@ -130,18 +130,20 @@ export interface UpsertMountedMcpInput {
 
 export interface McpHubAdapterStatusLike {
   readonly name: string;
-  readonly enabled?: boolean;
-  readonly started?: boolean;
-  readonly ready?: boolean;
-  readonly degraded?: boolean;
-  readonly facade?: boolean;
+  readonly enabled?: boolean | undefined;
+  readonly started?: boolean | undefined;
+  readonly ready?: boolean | undefined;
+  readonly degraded?: boolean | undefined;
+  readonly facade?: boolean | undefined;
   readonly state: string;
-  readonly pid?: number;
-  readonly lastReadyAt?: string;
-  readonly lastFailureAt?: string;
+  readonly pid?: number | undefined;
+  readonly lastReadyAt?: string | undefined;
+  readonly lastFailureAt?: string | undefined;
   readonly diagnostic?: {
-    readonly message?: string;
-  } | null;
+    readonly message?: string | undefined;
+    readonly spawnError?: string | undefined;
+    readonly stderrTail?: string | undefined;
+  } | null | undefined;
 }
 
 export interface McpHubCapabilityLike {

@@ -2600,13 +2600,13 @@ function parseInkGraph(
 
     const stitchMatch = /^=\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\))?\s*$/.exec(trimmed);
     if (stitchMatch && stitchMatch[1] && currentKnot) {
-      const stitchId = `${currentKnot}.${stitchMatch[1]}`;
+      const stitchId: string = `${currentKnot}.${stitchMatch[1]}`;
       // In Ink, if a knot immediately opens with a stitch without body statements, entering the knot falls into the first stitch.
       if (currentNodeId === currentKnot && !knotHadDirectContent) {
         ensureNode(currentKnot, lineNum).outgoing.add(stitchId);
       }
       currentNodeId = stitchId;
-      ensureNode(currentNodeId, lineNum);
+      ensureNode(stitchId, lineNum);
       continue;
     }
 

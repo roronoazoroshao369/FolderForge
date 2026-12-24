@@ -74,7 +74,10 @@ export function terminalTools(): ToolDefinition[] {
         const preparedCommand = prepareCrossPlatformShellCommand(selectedShell, command);
 
         const started = Date.now();
-        if (args.detachedBackground === true && ctx.config.terminal.sandbox.mode === 'process') {
+        if (
+          args.detachedBackground === true &&
+          (ctx.config.terminal.sandbox?.mode ?? 'process') === 'process'
+        ) {
           const bgSession = ctx.container.processes.start(preparedCommand, cwd, selectedShell);
           ctx.container.audit.record({
             type: 'process_event',

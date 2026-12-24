@@ -41,7 +41,7 @@ export function loadPersistedTunnels(projectRoot: string): PersistedTunnelEntry[
     const entries: PersistedTunnelEntry[] = [];
     for (const item of raw.tunnels) {
       if (!item || typeof item !== 'object') continue;
-      const rec = item as Record<string, unknown>;
+      const rec = item as unknown as Record<string, unknown>;
       const id = typeof rec['id'] === 'string' ? rec['id'].trim() : '';
       const targetPort = typeof rec['targetPort'] === 'number' ? rec['targetPort'] : NaN;
       if (!id || !Number.isInteger(targetPort) || targetPort < 1024 || targetPort > 65535) continue;

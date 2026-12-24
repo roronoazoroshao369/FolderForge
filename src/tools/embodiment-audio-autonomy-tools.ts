@@ -1882,8 +1882,10 @@ export function embodimentAudioAutonomyTools(deps: EmbodimentToolsDeps = {}): To
     (deps.pythonBin ?? env['PYTHON_BIN'] ?? (platform === 'win32' ? 'python' : 'python3')).trim() ||
     'python3';
   const tmpRoot = deps.tmpRoot ?? tmpdir();
-  const setIntervalImpl = deps.setIntervalFn ?? globalThis.setInterval;
-  const clearIntervalImpl = deps.clearIntervalFn ?? globalThis.clearInterval;
+  const setIntervalImpl: (callback: () => void, ms: number) => ReturnType<typeof setInterval> =
+    deps.setIntervalFn ?? ((callback, ms) => setInterval(callback, ms));
+  const clearIntervalImpl: (handle: ReturnType<typeof setInterval>) => void =
+    deps.clearIntervalFn ?? ((handle) => clearInterval(handle));
 
   return [
     // =========================================================================

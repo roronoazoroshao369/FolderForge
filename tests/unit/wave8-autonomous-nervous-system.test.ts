@@ -1036,6 +1036,18 @@ describe('FolderForge Wave 8 — Autonomous Nervous System & Universal Hub', () 
       const auditEventsSrc = readFileSync(join(repoRoot, 'src', 'audit', 'event-types.ts'), 'utf8');
       expect(auditEventsSrc).toContain('"mcp_web_bridge_materialized"');
       expect(auditEventsSrc).toContain('"mcp_client_auto_install"');
+
+      const installerSrc = readFileSync(join(repoRoot, 'src', 'setup', 'mcp-client-installer.ts'), 'utf8');
+      expect(installerSrc).not.toContain('path.PlatformPath');
+
+      const wave8ToolsSrc = readFileSync(join(repoRoot, 'src', 'tools', 'wave8-embodied-os-tools.ts'), 'utf8');
+      expect(wave8ToolsSrc).not.toContain('ReturnType<typeof lstatSync>');
+
+      const workflowSrc = readFileSync(join(repoRoot, 'src', 'workflows', 'workflow-manager.ts'), 'utf8');
+      expect(workflowSrc).toContain("block.kind === 'audio'");
+
+      const catalogSrc = readFileSync(join(repoRoot, 'src', 'plugins', 'creative-mcp-catalog.ts'), 'utf8');
+      expect(catalogSrc).toContain('readonly spawnError?: string | undefined');
     });
   });
 });
