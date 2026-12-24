@@ -22,6 +22,8 @@ export type CapabilityCategory =
   | 'display'
   | 'compute';
 
+export type CapabilityEntry = HostCapabilityEntry;
+
 export interface HostCapabilityEntry {
   id:
     | 'playwright'

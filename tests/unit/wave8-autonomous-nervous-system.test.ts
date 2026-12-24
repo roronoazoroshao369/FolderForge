@@ -163,7 +163,7 @@ describe('FolderForge Wave 8 — Autonomous Nervous System & Universal Hub', () 
     it('emits SSE : keepalive comments on open streams and auto-recovers stale mcp-session-id on Web AI surfaces for read-only calls while rejecting mutating stale calls', async () => {
       const root = makeTempDir('ff-wave8-http-recover-');
       const config = loadConfig({ projectRoot: root });
-      config.policy.mode = 'danger';
+      config.policy.defaultMode = 'danger';
       const policy = new PolicyEngine(config);
       const audit = new AuditLog(root, config.audit);
       const registry = new ToolRegistry({
@@ -408,8 +408,7 @@ describe('FolderForge Wave 8 — Autonomous Nervous System & Universal Hub', () 
       const ctx: ToolContext = {
         config,
         projectRoot: root,
-        policy: container.policy,
-        audit: container.audit,
+        container,
       };
 
       const createRes = await scheduleTool!.handler(
@@ -486,14 +485,13 @@ describe('FolderForge Wave 8 — Autonomous Nervous System & Universal Hub', () 
     it('executes archive_bundle zip/targz pack+unpack, rejects Zip-Slip traversal, and performs SHA-256 chunked staging roundtrip', async () => {
       const root = makeTempDir('ff-wave8-archive-');
       const config = loadConfig({ projectRoot: root });
-      config.policy.mode = 'danger';
+      config.policy.defaultMode = 'danger';
       const container = new Container(config);
       const archiveTool = wave8EmbodiedOsTools().find((t) => t.name === 'archive_bundle')!;
       const ctx: ToolContext = {
         config,
         projectRoot: root,
-        policy: container.policy,
-        audit: container.audit,
+        container,
       };
 
       mkdirSync(join(root, 'src-pkg', 'nested'), { recursive: true });
@@ -635,7 +633,7 @@ describe('FolderForge Wave 8 — Autonomous Nervous System & Universal Hub', () 
     it('grounds UI elements with Vietnamese diacritic-insensitive matching, 2x HiDPI scaling, and OCR fallback in desktop_ground_and_act', async () => {
       const root = makeTempDir('ff-wave8-desktop-ground-');
       const config = loadConfig({ projectRoot: root });
-      config.policy.mode = 'danger';
+      config.policy.defaultMode = 'danger';
       const container = new Container(config);
 
       const recordedActions: Array<Record<string, unknown>> = [];
@@ -687,8 +685,7 @@ describe('FolderForge Wave 8 — Autonomous Nervous System & Universal Hub', () 
       const ctx: ToolContext = {
         config,
         projectRoot: root,
-        policy: container.policy,
-        audit: container.audit,
+        container,
       };
 
       // 1. Diacritic-insensitive Accessibility match ("phe duyet nhanh" -> "Phê duyệt nhanh")
@@ -811,7 +808,7 @@ describe('FolderForge Wave 8 — Autonomous Nervous System & Universal Hub', () 
     it('serves live SSE /events, governed /tools/invoke, CSRF-safe one-time /approvals/quick/:token, /brain/memories, and /autonomy/schedules', async () => {
       const root = makeTempDir('ff-wave8-dashboard-e2e-');
       const config = loadConfig({ projectRoot: root });
-      config.policy.mode = 'safe';
+      config.policy.defaultMode = 'safe';
       const container = new Container(config);
       const registry = buildRegistry(container);
 
@@ -1017,6 +1014,28 @@ describe('FolderForge Wave 8 — Autonomous Nervous System & Universal Hub', () 
       expect(universalRes.status).toBe(200);
       const universalJson = (await universalRes.json()) as { summary: { totalPresets: number } };
       expect(universalJson.summary.totalPresets).toBe(32);
+    });
+
+    it('enforces TypeScript 6.0.3 strict build contracts across Mission Control UI and backend module exports', () => {
+      const candidateRoot = join(import.meta.dirname, '..', '..');
+      const repoRoot = existsSync(join(candidateRoot, 'package.json')) ? candidateRoot : process.cwd();
+      const uiSrc = readFileSync(join(repoRoot, 'packages', 'mission-control', 'src', 'ui.tsx'), 'utf8');
+      expect(uiSrc).toMatch(/export\s+function\s+Code\([^)]*title\?:\s*string/);
+      expect(uiSrc).toContain('break-words');
+
+      const launcherSrc = readFileSync(
+        join(repoRoot, 'packages', 'mission-control', 'src', 'OneClickMcpLauncher.tsx'),
+        'utf8',
+      );
+      expect(launcherSrc).not.toContain('CallableApi & ObjectMethodApi');
+      expect(launcherSrc).not.toContain('CallableToast & ObjectToast');
+
+      const capSrc = readFileSync(join(repoRoot, 'src', 'doctor', 'capability-manifest.ts'), 'utf8');
+      expect(capSrc).toContain('export type CapabilityEntry = HostCapabilityEntry;');
+
+      const auditEventsSrc = readFileSync(join(repoRoot, 'src', 'audit', 'event-types.ts'), 'utf8');
+      expect(auditEventsSrc).toContain('"mcp_web_bridge_materialized"');
+      expect(auditEventsSrc).toContain('"mcp_client_auto_install"');
     });
   });
 });

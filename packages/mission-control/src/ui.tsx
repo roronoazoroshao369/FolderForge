@@ -9,9 +9,9 @@ export function cx(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(' ');
 }
 
-export function Code(props: { children: ReactNode; className?: string }) {
+export function Code(props: { children: ReactNode; className?: string; title?: string }) {
   return (
-    <code className={cx('font-mono text-xs text-blue break-words', props.className)}>
+    <code title={props.title} className={cx('font-mono text-xs text-blue break-words', props.className)}>
       {props.children}
     </code>
   );

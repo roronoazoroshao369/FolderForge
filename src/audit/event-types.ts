@@ -14,7 +14,12 @@ export type AuditEventType =
   | "server_start"
   | "dashboard_action"
   | "share_session"
-  | "audit_repair";
+  | "audit_repair"
+  | "mcp_web_bridge_materialized"
+  | "mcp_client_auto_install"
+  | "provision_event"
+  | "tunnel_event"
+  | "workspace_route";
 
 export interface AuditEvent {
   ts: string;

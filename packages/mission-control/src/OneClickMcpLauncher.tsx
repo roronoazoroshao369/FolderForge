@@ -94,26 +94,6 @@ export interface OneClickMcpLauncherProps {
   copiedKey?: string | null | undefined;
 }
 
-type CallableApi = <T = unknown>(
-  path: string,
-  init?: {
-    method?: string;
-    body?: unknown;
-    sensitive?: boolean;
-    headers?: Record<string, string>;
-  },
-) => Promise<T>;
-
-type ObjectMethodApi = {
-  get?: <T = unknown>(path: string) => Promise<T>;
-  post?: <T = unknown>(path: string, body?: unknown) => Promise<T>;
-};
-
-type CallableToast = (kind: 'success' | 'error', message: string) => void;
-type ObjectToast = {
-  push?: (message: string, tone?: 'ok' | 'err' | 'info') => void;
-};
-
 const FALLBACK_CLIENTS: ReadonlyArray<McpClientStatusItem> = [
   {
     id: 'claude-desktop',
@@ -188,25 +168,11 @@ const FALLBACK_CLIENTS: ReadonlyArray<McpClientStatusItem> = [
 ];
 
 async function requestGet<T>(path: string): Promise<T> {
-  const client = api as unknown as CallableApi & ObjectMethodApi;
-  if (typeof client === 'function') {
-    return client<T>(path, { sensitive: true });
-  }
-  if (typeof client.get === 'function') {
-    return client.get<T>(path);
-  }
-  throw new Error('Không thể khởi tạo kết nối API tới máy chủ Mission Control.');
+  return api<T>(path, { sensitive: true });
 }
 
 async function requestPost<T>(path: string, body: Record<string, unknown>): Promise<T> {
-  const client = api as unknown as CallableApi & ObjectMethodApi;
-  if (typeof client === 'function') {
-    return client<T>(path, { method: 'POST', sensitive: true, body });
-  }
-  if (typeof client.post === 'function') {
-    return client.post<T>(path, body);
-  }
-  throw new Error('Không thể gửi yêu cầu cấu hình tới máy chủ Mission Control.');
+  return api<T>(path, { method: 'POST', sensitive: true, body });
 }
 
 async function downloadAuthenticatedFile(path: string, fallbackFilename: string): Promise<void> {
@@ -338,14 +304,7 @@ export function OneClickMcpLauncher(props: OneClickMcpLauncherProps): JSX.Elemen
         props.onNotify(message, tone);
         return;
       }
-      const rawToast = toast as unknown as CallableToast & ObjectToast;
-      if (typeof rawToast === 'function') {
-        rawToast(tone === 'err' ? 'error' : 'success', message);
-        return;
-      }
-      if (rawToast && typeof rawToast.push === 'function') {
-        rawToast.push(message, tone);
-      }
+      toast(tone === 'err' ? 'error' : 'success', message);
     },
     [props.onNotify, toast],
   );
