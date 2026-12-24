@@ -2,16 +2,31 @@ import { execa } from 'execa';
 import { defineTool } from './registry.js';
 import type { ToolDefinition } from '../core/types.js';
 import { SHELL_EXEC_OUTPUT_SCHEMA } from './output-schemas.js';
-import { shellCommandArgs, shellSpawnOptions } from '../core/shell.js';
+import {
+  prepareCrossPlatformShellCommand,
+  resolvePreferredShell,
+  shellCommandArgs,
+  shellSpawnOptions,
+  type PreferredShellKind,
+} from '../core/shell.js';
 import { armTreeKillTimeout } from '../core/process-tree.js';
 import { buildSandboxedShellLaunch, removeSandboxContainer } from '../sandbox/launcher.js';
 import type { ChildProcess } from 'node:child_process';
+
+const VALID_SHELL_KINDS = new Set<PreferredShellKind>([
+  'default',
+  'powershell',
+  'pwsh',
+  'bash',
+  'cmd',
+]);
 
 export function terminalTools(): ToolDefinition[] {
   return [
     defineTool({
       name: 'shell_exec',
-      description: 'Run a single shell command in the workspace with timeout, blocklist, and output limits.',
+      description:
+        'Run a single shell command in the workspace with timeout, blocklist, output limits, optional cross-OS shell selection (powershell/pwsh/bash/cmd with UTF-8 & npm.cmd safety on Windows), and optional non-blocking detachedBackground mode.',
       group: 'terminal',
       mutates: true,
       inputSchema: {
@@ -20,6 +35,17 @@ export function terminalTools(): ToolDefinition[] {
           command: { type: 'string' },
           cwd: { type: 'string' },
           timeoutMs: { type: 'number' },
+          shellKind: {
+            type: 'string',
+            enum: ['default', 'powershell', 'pwsh', 'bash', 'cmd'],
+            description:
+              'Optional shell dialect override. Use "powershell" on Windows for clean UTF-8 & automatic npm.cmd/npx.cmd ExecutionPolicy safety.',
+          },
+          detachedBackground: {
+            type: 'boolean',
+            description:
+              'When true, starts the command as a managed background process session without holding shell_exec stdout/stderr pipes open.',
+          },
         },
         required: ['command'],
       },
@@ -36,20 +62,53 @@ export function terminalTools(): ToolDefinition[] {
           : ctx.projectRoot;
         const timeout = Number(args.timeoutMs ?? ctx.config.terminal.defaultTimeoutMs);
         const maxBytes = ctx.config.terminal.maxOutputBytes;
+        const rawShellKind = typeof args.shellKind === 'string' ? args.shellKind : undefined;
+        const shellKind: PreferredShellKind | undefined =
+          rawShellKind && VALID_SHELL_KINDS.has(rawShellKind as PreferredShellKind)
+            ? (rawShellKind as PreferredShellKind)
+            : undefined;
+        const selectedShell = resolvePreferredShell(
+          shellKind,
+          ctx.config.terminal.shell,
+        );
+        const preparedCommand = prepareCrossPlatformShellCommand(selectedShell, command);
 
         const started = Date.now();
+        if (args.detachedBackground === true && ctx.config.terminal.sandbox.mode === 'process') {
+          const bgSession = ctx.container.processes.start(preparedCommand, cwd, selectedShell);
+          ctx.container.audit.record({
+            type: 'process_event',
+            summary: `detached shell_exec ${bgSession.sessionId}: ${command}`,
+          });
+          return {
+            ok: true,
+            data: {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                detached: true,
+                sessionId: bgSession.sessionId,
+                pid: bgSession.pid ?? null,
+                status: bgSession.status,
+              }),
+              stderr: '',
+              durationMs: Date.now() - started,
+              risk: effectiveRisk,
+            },
+          };
+        }
+
         try {
           const launch = buildSandboxedShellLaunch(
             ctx.config.terminal.sandbox,
-            ctx.config.terminal.shell,
+            selectedShell,
             ctx.projectRoot,
             cwd,
-            command,
+            preparedCommand,
           );
           const processMode = launch.sandboxMode === 'process';
           const child = execa(
             launch.command,
-            processMode ? shellCommandArgs(ctx.config.terminal.shell, command) : launch.args,
+            processMode ? shellCommandArgs(selectedShell, preparedCommand) : launch.args,
             {
               cwd: launch.cwd,
               reject: false,
@@ -58,7 +117,7 @@ export function terminalTools(): ToolDefinition[] {
               // Detached on POSIX so a timeout can reap the whole process
               // group, not just the direct shell child (proposal 008).
               ...(process.platform !== 'win32' ? { detached: true as const } : {}),
-              ...(processMode ? shellSpawnOptions(ctx.config.terminal.shell) : {}),
+              ...(processMode ? shellSpawnOptions(selectedShell) : {}),
             }
           );
           // A natural timeout must reap the whole tree: execa's own timeout

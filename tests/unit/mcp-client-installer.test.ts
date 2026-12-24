@@ -112,7 +112,7 @@ function parseZipEntriesFromBuffer(zipBuf: Buffer): Map<string, Buffer> {
 }
 
 describe('mcp-client-installer', () => {
-  describe('resolveMcpClientConfigPath (win32, darwin, linux across all 7 clients)', () => {
+  describe('resolveMcpClientConfigPath (win32, darwin, linux across all 11 clients)', () => {
     it('resolves deterministic Windows paths with default APPDATA fallback and explicit APPDATA', () => {
       const winDefaultCtx: HostEnvContext = {
         platform: 'win32',
@@ -129,6 +129,12 @@ describe('mcp-client-installer', () => {
         'claude-code': 'C:\\Users\\Alice\\.claude.json',
         'gemini-cli': 'C:\\Users\\Alice\\.gemini\\settings.json',
         'codex-cli': 'C:\\Users\\Alice\\.codex\\config.toml',
+        cline:
+          'C:\\Users\\Alice\\AppData\\Roaming\\Code\\User\\globalStorage\\saoudrizwan.claude-dev\\settings\\cline_mcp_settings.json',
+        'roo-code':
+          'C:\\Users\\Alice\\AppData\\Roaming\\Code\\User\\globalStorage\\rooveterinaryinc.roo-cline\\settings\\mcp_settings.json',
+        zed: 'C:\\Users\\Alice\\AppData\\Roaming\\Zed\\settings.json',
+        antigravity: 'C:\\Users\\Alice\\.gemini\\antigravity\\mcp_config.json',
       };
 
       for (const clientId of ALL_LOCAL_MCP_CLIENT_IDS) {
@@ -148,9 +154,12 @@ describe('mcp-client-installer', () => {
       expect(resolveMcpClientConfigPath('vscode', winCustomEnvCtx)).toBe(
         'D:\\RoamingProfiles\\Alice\\Code\\User\\mcp.json',
       );
+      expect(resolveMcpClientConfigPath('zed', winCustomEnvCtx)).toBe(
+        'D:\\RoamingProfiles\\Alice\\Zed\\settings.json',
+      );
     });
 
-    it('resolves deterministic macOS paths for all 7 clients', () => {
+    it('resolves deterministic macOS paths for all 11 clients', () => {
       const macCtx: HostEnvContext = {
         platform: 'darwin',
         homeDir: '/Users/alice',
@@ -166,6 +175,12 @@ describe('mcp-client-installer', () => {
         'claude-code': '/Users/alice/.claude.json',
         'gemini-cli': '/Users/alice/.gemini/settings.json',
         'codex-cli': '/Users/alice/.codex/config.toml',
+        cline:
+          '/Users/alice/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json',
+        'roo-code':
+          '/Users/alice/Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json',
+        zed: '/Users/alice/.config/zed/settings.json',
+        antigravity: '/Users/alice/.gemini/antigravity/mcp_config.json',
       };
 
       for (const clientId of ALL_LOCAL_MCP_CLIENT_IDS) {
@@ -191,6 +206,12 @@ describe('mcp-client-installer', () => {
         'claude-code': '/home/alice/.claude.json',
         'gemini-cli': '/home/alice/.gemini/settings.json',
         'codex-cli': '/home/alice/.codex/config.toml',
+        cline:
+          '/home/alice/.config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json',
+        'roo-code':
+          '/home/alice/.config/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json',
+        zed: '/home/alice/.config/zed/settings.json',
+        antigravity: '/home/alice/.gemini/antigravity/mcp_config.json',
       };
 
       for (const clientId of ALL_LOCAL_MCP_CLIENT_IDS) {
@@ -209,6 +230,9 @@ describe('mcp-client-installer', () => {
       );
       expect(resolveMcpClientConfigPath('vscode', linuxXdgCtx)).toBe(
         '/home/alice/.custom-xdg/Code/User/mcp.json',
+      );
+      expect(resolveMcpClientConfigPath('zed', linuxXdgCtx)).toBe(
+        '/home/alice/.custom-xdg/zed/settings.json',
       );
     });
   });
@@ -282,7 +306,7 @@ describe('mcp-client-installer', () => {
   });
 
   describe('inspectLocalMcpClients & autoInstallLocalMcpClients safe merge + .folderforge.bak', () => {
-    it('preserves existing JSON & TOML keys (including quoted TOML headers), writes .folderforge.bak backups, and configures all 7 clients cleanly', () => {
+    it('preserves existing JSON & TOML keys (including quoted TOML headers), writes .folderforge.bak backups, and configures all 11 clients cleanly', () => {
       const tempHome = mkdtempSync(path.join(tmpdir(), 'ff-mcp-installer-'));
       try {
         const ctx: HostEnvContext = {
@@ -333,7 +357,7 @@ describe('mcp-client-installer', () => {
 
         // Inspect before install
         const beforeStatuses = inspectLocalMcpClients(SAMPLE_TARGET, ctx);
-        expect(beforeStatuses).toHaveLength(7);
+        expect(beforeStatuses).toHaveLength(11);
         const codexBefore = beforeStatuses.find((s) => s.id === 'codex-cli');
         expect(codexBefore?.configFileExists).toBe(true);
         expect(codexBefore?.alreadyConfigured).toBe(false);
@@ -345,7 +369,7 @@ describe('mcp-client-installer', () => {
         const defaultResults = autoInstallLocalMcpClients(SAMPLE_TARGET, {
           ctx,
         });
-        expect(defaultResults).toHaveLength(7);
+        expect(defaultResults).toHaveLength(11);
 
         const vscodeRes = defaultResults.find((r) => r.id === 'vscode');
         expect(vscodeRes?.ok).toBe(true);
@@ -401,9 +425,17 @@ describe('mcp-client-installer', () => {
           `[mcp_servers.folderforge]\nurl = "${SAMPLE_TARGET.mcpUrl}"`,
         );
 
-        // Explicitly install remaining clients (claude-desktop, windsurf, gemini-cli)
+        // Explicitly install remaining clients (claude-desktop, windsurf, gemini-cli, cline, roo-code, zed, antigravity)
         const explicitResults = autoInstallLocalMcpClients(SAMPLE_TARGET, {
-          clients: ['claude-desktop', 'windsurf', 'gemini-cli'],
+          clients: [
+            'claude-desktop',
+            'windsurf',
+            'gemini-cli',
+            'cline',
+            'roo-code',
+            'zed',
+            'antigravity',
+          ],
           createIfMissing: true,
           ctx,
         });
@@ -429,6 +461,20 @@ describe('mcp-client-installer', () => {
           SAMPLE_TARGET.mcpUrl,
         );
 
+        // Check Zed uses context_servers container
+        const zedPath = resolveMcpClientConfigPath('zed', ctx);
+        const zedCfg = JSON.parse(
+          readFileSync(zedPath, 'utf8'),
+        ) as Record<string, Record<string, Record<string, unknown>>>;
+        expect(zedCfg['context_servers']?.['folderforge']).toBeDefined();
+
+        // Check Antigravity uses mcpServers container
+        const antigravityPath = resolveMcpClientConfigPath('antigravity', ctx);
+        const antigravityCfg = JSON.parse(
+          readFileSync(antigravityPath, 'utf8'),
+        ) as Record<string, Record<string, Record<string, unknown>>>;
+        expect(antigravityCfg['mcpServers']?.['folderforge']).toBeDefined();
+
         // Check Claude Desktop bridge script exists and passes node --check
         const claudeDesktopPath = resolveMcpClientConfigPath(
           'claude-desktop',
@@ -446,8 +492,9 @@ describe('mcp-client-installer', () => {
           expect(mode).toBe(0o600);
         }
 
-        // Verify inspectLocalMcpClients now reports all 7 clients as alreadyConfigured
+        // Verify inspectLocalMcpClients now reports all 11 clients as alreadyConfigured
         const afterStatuses = inspectLocalMcpClients(SAMPLE_TARGET, ctx);
+        expect(afterStatuses).toHaveLength(11);
         expect(afterStatuses.every((s) => s.alreadyConfigured)).toBe(true);
       } finally {
         rmSync(tempHome, { recursive: true, force: true });

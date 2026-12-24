@@ -20,6 +20,10 @@ export type McpClientId =
   | 'cursor'
   | 'vscode'
   | 'windsurf'
+  | 'cline'
+  | 'roo-code'
+  | 'zed'
+  | 'antigravity'
   | 'claude-code'
   | 'gemini-cli'
   | 'codex-cli';

@@ -1,8 +1,12 @@
 import { useMemo, useState } from 'react';
 import {
+  BookOpen,
   Box,
+  Brain,
   Check,
+  Cloud,
   Cpu,
+  Database,
   ExternalLink,
   Gamepad2,
   Layers,
@@ -43,7 +47,11 @@ export type CreativeMcpCategory =
   | '3d-asset-shader'
   | 'game-engines'
   | '2d-pixel-ui'
-  | 'audio-voice-ai';
+  | 'audio-voice-ai'
+  | 'devops-cloud'
+  | 'data-bi-db'
+  | 'productivity-knowledge'
+  | 'local-llm-vision';
 
 export type CreativeMcpTransport = 'stdio' | 'http' | 'sse';
 
@@ -149,7 +157,11 @@ const CATEGORY_TABS: ReadonlyArray<{
   id: CategoryFilter;
   label: string;
 }> = [
-  { id: 'all', label: 'Tất cả' },
+  { id: 'all', label: 'Tất cả (32)' },
+  { id: 'devops-cloud', label: 'DevOps & Cloud' },
+  { id: 'data-bi-db', label: 'Data & Database' },
+  { id: 'productivity-knowledge', label: 'Productivity & Docs' },
+  { id: 'local-llm-vision', label: 'Local AI & Vision' },
   { id: '3d-asset-shader', label: '3D · Voxel · Shader' },
   { id: 'game-engines', label: 'Game Engines (Unity/UE5/Bevy)' },
   { id: '2d-pixel-ui', label: '2D · Pixel · Tilemap · UI' },
@@ -171,6 +183,8 @@ const CREATIVE_CAPABILITY_IDS = new Set<string>([
   'tiled',
   'krita',
   'comfyui',
+  'docker',
+  'ollama',
 ]);
 
 function categoryIcon(category: CreativeMcpCategory) {
@@ -183,6 +197,14 @@ function categoryIcon(category: CreativeMcpCategory) {
       return <Palette size={14} className="text-warn shrink-0" aria-hidden />;
     case 'audio-voice-ai':
       return <Volume2 size={14} className="text-accent shrink-0" aria-hidden />;
+    case 'devops-cloud':
+      return <Cloud size={14} className="text-blue shrink-0" aria-hidden />;
+    case 'data-bi-db':
+      return <Database size={14} className="text-accent shrink-0" aria-hidden />;
+    case 'productivity-knowledge':
+      return <BookOpen size={14} className="text-warn shrink-0" aria-hidden />;
+    case 'local-llm-vision':
+      return <Brain size={14} className="text-accent shrink-0" aria-hidden />;
   }
 }
 
@@ -274,7 +296,7 @@ function CreativeMcpHubBrowserPolls(props: {
     capabilities: ReturnType<typeof useApi<CapabilityManifest>>,
   ) => JSX.Element;
 }) {
-  const hub = useApi<McpHubSnapshot>('/mcp-hub/catalog');
+  const hub = useApi<McpHubSnapshot>('/mcp-hub/catalog?universal=1');
   const capabilities = useApi<CapabilityManifest>('/capabilities');
   return props.render(hub, capabilities);
 }

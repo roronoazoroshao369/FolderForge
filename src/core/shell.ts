@@ -114,3 +114,82 @@ export function quoteShellArg(
 
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
+
+export type PreferredShellKind = 'default' | 'powershell' | 'pwsh' | 'bash' | 'cmd';
+
+/**
+ * Resolve an optional caller-requested shell kind (`powershell`, `pwsh`, `bash`, `cmd`)
+ * to an executable shell binary on the current platform while preserving configured defaults.
+ */
+export function resolvePreferredShell(
+  shellKind: PreferredShellKind | undefined,
+  configuredShell: string,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (!shellKind || shellKind === 'default') {
+    return resolveExistingShell(configuredShell, platform, env).shell;
+  }
+  if (shellKind === 'cmd') {
+    return platform === 'win32' ? (env.ComSpec ?? env.COMSPEC ?? 'cmd.exe') : resolveExistingShell(configuredShell, platform, env).shell;
+  }
+  if (shellKind === 'powershell' || shellKind === 'pwsh') {
+    if (platform === 'win32') {
+      if (shellKind === 'pwsh') {
+        const pwshCandidates = [
+          'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
+          'C:\\Program Files (x86)\\PowerShell\\7\\pwsh.exe',
+        ];
+        for (const cand of pwshCandidates) {
+          if (existsSync(cand)) return cand;
+        }
+      }
+      const sysRoot = env.SystemRoot ?? env.SYSTEMROOT ?? 'C:\\Windows';
+      const ps5 = `${sysRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+      return existsSync(ps5) ? ps5 : 'powershell.exe';
+    }
+    if (existsSync('/usr/bin/pwsh')) return '/usr/bin/pwsh';
+    if (existsSync('/usr/local/bin/pwsh')) return '/usr/local/bin/pwsh';
+    return resolveExistingShell(configuredShell, platform, env).shell;
+  }
+  // shellKind === 'bash'
+  if (platform !== 'win32') {
+    if (existsSync('/bin/bash')) return '/bin/bash';
+    if (existsSync('/usr/bin/bash')) return '/usr/bin/bash';
+    return resolveExistingShell(configuredShell, platform, env).shell;
+  }
+  const gitBashCandidates = [
+    'C:\\Program Files\\Git\\bin\\bash.exe',
+    'C:\\Program Files (x86)\\Git\\bin\\bash.exe',
+  ];
+  for (const cand of gitBashCandidates) {
+    if (existsSync(cand)) return cand;
+  }
+  return resolveExistingShell(configuredShell, platform, env).shell;
+}
+
+/**
+ * Normalize PowerShell invocations on Windows so UTF-8 Vietnamese/Unicode output never
+ * garbles and bare `npm`/`npx`/`pnpm`/`yarn` tokens bypass `.ps1` ExecutionPolicy blocks.
+ */
+export function prepareCrossPlatformShellCommand(
+  shell: string,
+  command: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const name = shellName(shell);
+  const isPs =
+    name === 'powershell' ||
+    name === 'powershell.exe' ||
+    name === 'pwsh' ||
+    name === 'pwsh.exe';
+  if (platform !== 'win32' || !isPs) {
+    return command;
+  }
+  const normalizedPkgBins = command.replace(
+    /(^|[;&|(\s])(npm|npx|pnpm|yarn)(?=\s|$)/gm,
+    '$1$2.cmd',
+  );
+  return `[Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ${normalizedPkgBins}`;
+}
+

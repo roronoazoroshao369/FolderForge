@@ -30,6 +30,8 @@ const BILINGUAL_QUERY_SYNONYMS: ReadonlyArray< readonly [RegExp, string] > = [
   [/\b(thu âm|ghi âm|nghe micro|chuyển giọng nói thành chữ|nhận diện giọng nói|stt|whisper|transcribe|microphone)\b/iu, 'audio listen record stt transcribe whisper speech'],
   [/\b(thông báo|báo hiệu|hẹn giờ|chạy định kỳ|canh thư mục|cron|schedule|watcher|notify|toast)\b/iu, 'os notify autonomy schedule timer watch'],
   [/\b(trí nhớ dài hạn|tìm kiếm ký ức|ghi nhớ xuyên dự án|semantic\s*memory|brain|fts5|recall)\b/iu, 'memory semantic search remember brain recall'],
+  [/\b(nén file|giải nén|đóng gói|tệp nén|chia mảnh|zip|tar\.gz|tgz|archive|bundle|unpack|extract|chunk)\b/iu, 'archive bundle zip targz pack unpack chunk base64'],
+  [/\b(bấm nút|click chữ|điều khiển giao diện|nhập chữ vào ô|tìm nút trên màn hình|ui\s*action|ground\s*and\s*act|dpi\s*click)\b/iu, 'desktop ground and act click target type accessibility ocr dpi'],
 ];
 
 function expandBilingualToolQuery(rawQuery: string): string {

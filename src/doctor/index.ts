@@ -1,18 +1,24 @@
 import { spawnSync } from 'node:child_process';
 import {
   accessSync,
+  chmodSync,
   constants,
   existsSync,
   lstatSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   statSync,
+  unlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse as parseYaml } from 'yaml';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { discoverOsRoots } from '../core/os-root.js';
 import { defaultConfig, loadConfig } from '../runtime/config.js';
 import type { AdapterDef, FolderForgeConfig } from '../core/types.js';
 import { readFolderForgeVersion } from '../core/version.js';
@@ -1626,3 +1632,301 @@ export async function executeDoctorCli(argv: string[], cwd = process.cwd()): Pro
     report,
   };
 }
+
+export interface DoctorHealAction {
+  id: string;
+  action:
+    | 'removed_stale_lock'
+    | 'hardened_permissions'
+    | 'reconciled_os_root_scope'
+    | 'pruned_expired_approvals'
+    | 'cleared_corrupt_build_stamp';
+  target: string;
+  detail: string;
+}
+
+export interface DoctorHealOptions extends DoctorOptions {
+  /** Also ensure discovered OS roots (`C:\`, `D:\..`, or `/`) are present in `.folderforge/config.yaml` when config exists. */
+  reconcileOsRoot?: boolean;
+  /** Optional live runtime callback to add OS roots into in-memory allowedDirectories immediately. */
+  onReconcileAllowedDirs?: (addedRoots: string[]) => void;
+}
+
+export interface DoctorHealReport {
+  ok: boolean;
+  projectRoot: string;
+  healedAt: string;
+  healedCount: number;
+  healed: DoctorHealAction[];
+  osRoots: string[];
+  report: DoctorReport;
+}
+
+function isPidAliveSafe(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return code === 'EPERM';
+  }
+}
+
+/**
+ * Self-Healing Doctor (`POST /doctor/heal`): safely repairs orphaned `.lock` files
+ * whose owner PID is dead or older than stale threshold, hardens `.folderforge`
+ * `0700`/`0600` permissions, prunes expired pending approvals, clears corrupted
+ * quickstart build stamps, and optionally reconciles OS-Root `allowedDirectories`
+ * (`C:\` + attached drives on Windows; `/` on macOS/Linux) for upgraded workspaces.
+ */
+export async function healDoctorIssues(options: DoctorHealOptions = {}): Promise<DoctorHealReport> {
+  const projectRoot = resolve(options.projectRoot ?? process.cwd());
+  const now = options.now ?? Date.now();
+  const healed: DoctorHealAction[] = [];
+  const stateDir = join(projectRoot, '.folderforge');
+  const osRoots = discoverOsRoots(process.platform, options.env ?? process.env, projectRoot);
+
+  if (existsSync(stateDir)) {
+    // 1. Harden state directory & sensitive JSON/JSONL file permissions on POSIX
+    if (process.platform !== 'win32') {
+      try {
+        const dirMode = statSync(stateDir).mode & 0o777;
+        if (dirMode !== 0o700) {
+          chmodSync(stateDir, 0o700);
+          healed.push({
+            id: 'permissions.state_dir',
+            action: 'hardened_permissions',
+            target: stateDir,
+            detail: `Updated directory mode from 0o${dirMode.toString(8)} to 0o700.`,
+          });
+        }
+      } catch {
+        /* ignore synthetic filesystem errors */
+      }
+
+      const sensitiveFiles = [
+        'quickstart-auth.json',
+        'cloudflare.json',
+        'cloudflare-connector.json',
+        'tunnels.json',
+        'mcp-hub.json',
+        'approvals.jsonl',
+        'autonomy-schedules.json',
+        'autonomy-events.json',
+      ];
+      for (const name of sensitiveFiles) {
+        const fp = join(stateDir, name);
+        if (!existsSync(fp)) continue;
+        try {
+          const st = lstatSync(fp);
+          if (st.isFile() && (st.mode & 0o777) !== 0o600) {
+            chmodSync(fp, 0o600);
+            healed.push({
+              id: `permissions.${name}`,
+              action: 'hardened_permissions',
+              target: fp,
+              detail: 'Hardened sensitive state file permissions to 0o600.',
+            });
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+
+    // 2. Sweep stale `.lock` files across `.folderforge` (and `.folderforge/audit`)
+    const lockDirs = [stateDir, join(stateDir, 'audit')];
+    for (const dir of lockDirs) {
+      if (!existsSync(dir)) continue;
+      let entries: string[] = [];
+      try {
+        entries = readdirSync(dir);
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (!entry.endsWith('.lock')) continue;
+        const lockPath = join(dir, entry);
+        try {
+          const st = lstatSync(lockPath);
+          if (!st.isFile()) continue;
+          const ageMs = now - st.mtimeMs;
+          let ownerDead = false;
+          try {
+            const raw = readFileSync(lockPath, 'utf8').trim();
+            if (raw.startsWith('{')) {
+              const parsed = JSON.parse(raw) as { pid?: unknown };
+              if (typeof parsed.pid === 'number' && !isPidAliveSafe(parsed.pid)) {
+                ownerDead = true;
+              }
+            } else if (/^\d+$/.test(raw)) {
+              const pid = Number(raw);
+              if (!isPidAliveSafe(pid)) ownerDead = true;
+            }
+          } catch {
+            /* fallback to age check */
+          }
+          if (ownerDead || ageMs > 60_000) {
+            unlinkSync(lockPath);
+            healed.push({
+              id: `lock.${entry}`,
+              action: 'removed_stale_lock',
+              target: lockPath,
+              detail: ownerDead
+                ? 'Removed orphaned lock held by a terminated process.'
+                : `Removed stale lock older than ${Math.round(ageMs / 1000)}s.`,
+            });
+          }
+        } catch {
+          /* ignore concurrent removal */
+        }
+      }
+    }
+
+    // 3. Expire stale pending approvals in `.folderforge/approvals.jsonl` (> 24h old without valid future expiresAt)
+    const approvalsPath = join(stateDir, 'approvals.jsonl');
+    if (existsSync(approvalsPath)) {
+      try {
+        const lines = readFileSync(approvalsPath, 'utf8')
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean);
+        let expiredCount = 0;
+        const updatedLines = lines.map((line) => {
+          try {
+            const rec = JSON.parse(line) as Record<string, unknown>;
+            if (rec['state'] === 'pending') {
+              const expiresAt = typeof rec['expiresAt'] === 'number' ? rec['expiresAt'] : undefined;
+              const createdAt = typeof rec['createdAt'] === 'number' ? rec['createdAt'] : 0;
+              if ((expiresAt !== undefined && now >= expiresAt) || (expiresAt === undefined && now - createdAt > 86_400_000)) {
+                expiredCount += 1;
+                return JSON.stringify({ ...rec, state: 'expired', resolvedAt: now });
+              }
+            }
+          } catch {
+            /* preserve line */
+          }
+          return line;
+        });
+        if (expiredCount > 0) {
+          const tmp = `${approvalsPath}.${process.pid}.heal.tmp`;
+          writeFileSync(tmp, `${updatedLines.join('\n')}\n`, { encoding: 'utf8', mode: 0o600 });
+          renameSync(tmp, approvalsPath);
+          healed.push({
+            id: 'state.approvals',
+            action: 'pruned_expired_approvals',
+            target: approvalsPath,
+            detail: `Marked ${expiredCount} stale pending approval record(s) as expired.`,
+          });
+        }
+      } catch {
+        /* non-fatal */
+      }
+    }
+  }
+
+  // 4. Clear corrupt quickstart build stamp if present
+  const stampPath = join(projectRoot, 'dist', '.quickstart-build-stamp.json');
+  if (existsSync(stampPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(stampPath, 'utf8')) as { sourceHash?: unknown };
+      if (typeof parsed?.sourceHash !== 'string' || parsed.sourceHash.length < 32) {
+        unlinkSync(stampPath);
+        healed.push({
+          id: 'quickstart.stamp',
+          action: 'cleared_corrupt_build_stamp',
+          target: stampPath,
+          detail: 'Removed invalid quickstart build stamp so next launch rebuilds cleanly.',
+        });
+      }
+    } catch {
+      try {
+        unlinkSync(stampPath);
+        healed.push({
+          id: 'quickstart.stamp',
+          action: 'cleared_corrupt_build_stamp',
+          target: stampPath,
+          detail: 'Removed unreadable quickstart build stamp JSON.',
+        });
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  // 5. Reconcile OS-Root (`C:\` + attached drives or `/`) into existing workspace config when requested
+  if (options.reconcileOsRoot !== false) {
+    const configCandidates = [
+      join(projectRoot, 'folderforge.yaml'),
+      join(projectRoot, 'folderforge.yml'),
+      join(stateDir, 'config.yaml'),
+    ];
+    const existingCfgPath = configCandidates.find((p) => existsSync(p));
+    if (existingCfgPath) {
+      try {
+        const parsed = parseYaml(readFileSync(existingCfgPath, 'utf8')) as Record<string, unknown> | null;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const ws =
+            parsed['workspace'] && typeof parsed['workspace'] === 'object' && !Array.isArray(parsed['workspace'])
+              ? (parsed['workspace'] as Record<string, unknown>)
+              : {};
+          const currentAllowed = Array.isArray(ws['allowedDirectories'])
+            ? ws['allowedDirectories'].filter((x): x is string => typeof x === 'string')
+            : [];
+          const normalizedSet = new Set(
+            currentAllowed.map((d) => (process.platform === 'win32' ? d.toLowerCase() : d)),
+          );
+          const added: string[] = [];
+          for (const root of osRoots) {
+            const key = process.platform === 'win32' ? root.toLowerCase() : root;
+            if (!normalizedSet.has(key)) {
+              normalizedSet.add(key);
+              added.push(root);
+            }
+          }
+          if (added.length > 0) {
+            const nextCfg = {
+              ...parsed,
+              workspace: {
+                ...ws,
+                allowedDirectories: [...currentAllowed, ...added],
+              },
+            };
+            const tmp = `${existingCfgPath}.${process.pid}.heal.tmp`;
+            writeFileSync(tmp, stringifyYaml(nextCfg), { encoding: 'utf8', mode: 0o600 });
+            renameSync(tmp, existingCfgPath);
+            healed.push({
+              id: 'workspace.os_root_scope',
+              action: 'reconciled_os_root_scope',
+              target: existingCfgPath,
+              detail: `Added OS root scope (${added.join(', ')}) to allowedDirectories.`,
+            });
+          }
+        }
+      } catch {
+        /* do not touch malformed YAML; doctor reports config.validation */
+      }
+    }
+    if (options.onReconcileAllowedDirs && osRoots.length > 0) {
+      options.onReconcileAllowedDirs(osRoots);
+    }
+  }
+
+  const report = await runDoctor({
+    ...options,
+    projectRoot,
+    now,
+  });
+
+  return {
+    ok: report.ok,
+    projectRoot,
+    healedAt: new Date(now).toISOString(),
+    healedCount: healed.length,
+    healed,
+    osRoots,
+    report,
+  };
+}
+

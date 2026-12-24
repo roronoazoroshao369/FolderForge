@@ -90,7 +90,48 @@ function runNpmStep(label, args, cwd = ROOT) {
 }
 
 function computeSourceFingerprint() {
+  const metaCachePath = join(ROOT, 'dist', '.quickstart-source-meta.json');
+  let prevMeta = {};
+  if (existsSync(metaCachePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(metaCachePath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && parsed.files && typeof parsed.files === 'object') {
+        prevMeta = parsed.files;
+      }
+    } catch {
+      prevMeta = {};
+    }
+  }
+
+  const nextMeta = {};
+  let cacheDirty = false;
   const hash = createHash('sha256');
+
+  const digestOneFile = (relKey, fullPath) => {
+    const st = statSync(fullPath);
+    const mtimeMs = Math.trunc(st.mtimeMs);
+    const size = st.size;
+    const cached = prevMeta[relKey];
+    let fileDigest;
+    if (
+      cached &&
+      cached.mtimeMs === mtimeMs &&
+      cached.size === size &&
+      typeof cached.sha256 === 'string' &&
+      cached.sha256.length === 64
+    ) {
+      fileDigest = cached.sha256;
+    } else {
+      fileDigest = createHash('sha256').update(readFileSync(fullPath)).digest('hex');
+      cacheDirty = true;
+    }
+    nextMeta[relKey] = { mtimeMs, size, sha256: fileDigest };
+    hash.update(relKey);
+    hash.update('\0');
+    hash.update(fileDigest);
+    hash.update('\0');
+  };
+
   const walk = (dir) => {
     if (!existsSync(dir)) return;
     const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
@@ -100,10 +141,7 @@ function computeSourceFingerprint() {
       if (entry.isDirectory()) {
         walk(full);
       } else if (/\.(?:ts|tsx|css|html|json|mjs)$/.test(entry.name)) {
-        hash.update(relative(ROOT, full).replace(/\\/g, '/'));
-        hash.update('\0');
-        hash.update(readFileSync(full));
-        hash.update('\0');
+        digestOneFile(relative(ROOT, full).replace(/\\/g, '/'), full);
       }
     }
   };
@@ -113,12 +151,23 @@ function computeSourceFingerprint() {
   for (const file of ['package.json', 'tsconfig.json', 'packages/mission-control/index.html', 'packages/mission-control/package.json']) {
     const full = join(ROOT, file);
     if (existsSync(full)) {
-      hash.update(file);
-      hash.update('\0');
-      hash.update(readFileSync(full));
-      hash.update('\0');
+      digestOneFile(file, full);
     }
   }
+
+  if (cacheDirty || Object.keys(prevMeta).length !== Object.keys(nextMeta).length) {
+    try {
+      mkdirSync(join(ROOT, 'dist'), { recursive: true });
+      writeFileSync(
+        metaCachePath,
+        JSON.stringify({ schemaVersion: 1, files: nextMeta }) + '\n',
+        'utf8',
+      );
+    } catch {
+      /* non-fatal if dist is read-only */
+    }
+  }
+
   return hash.digest('hex');
 }
 

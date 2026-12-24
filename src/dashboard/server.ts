@@ -17,7 +17,7 @@ import {
   readSync,
   statSync,
 } from "node:fs";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve, sep } from "node:path";
@@ -43,7 +43,7 @@ import type { ToolRegistry } from "../tools/registry.js";
 import type { PolicyMode, ToolPrincipal } from "../core/types.js";
 import { adminPrincipalFromCredential } from "../core/principal.js";
 import { canonicalCandidatePath, isPathWithin } from "../core/path-identity.js";
-import { ApprovalResolutionError } from "../policy/approvals.js";
+import { ApprovalResolutionError, type ApprovalRequest } from "../policy/approvals.js";
 import {
   CLOUDFLARE_CREATE_TOKEN_DEEPLINK,
   makeCloudflareClient,
@@ -81,7 +81,12 @@ import {
 } from "../tunnels/tunnel-reachability.js";
 import { logger } from "../core/logger.js";
 import { MISSION_CONTROL_OPERATOR_ROLE } from "../operator/mission-control.js";
-import { GROUP_PRESETS, resolveActiveTools } from "../tools/index.js";
+import {
+  cancelAutonomyScheduleDirect,
+  getAutonomyDashboardSnapshot,
+  GROUP_PRESETS,
+  resolveActiveTools,
+} from "../tools/index.js";
 import { paginate } from "../tools/pagination.js";
 import { readFolderForgeVersion } from "../core/version.js";
 import { getActiveHttpMcpSnapshot } from "../core/mcp-telemetry.js";
@@ -91,6 +96,7 @@ import {
   type CapabilityEntry,
   type CapabilityManifest,
 } from "../doctor/capability-manifest.js";
+import { healDoctorIssues, runDoctor } from "../doctor/index.js";
 import { discoverOsRoots, resolveOsRoot } from "../core/os-root.js";
 import { buildAdapterToolsFor, buildFacadeTools } from "../tools/adapter-tools.js";
 import {
@@ -115,11 +121,69 @@ import {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CAPABILITIES_CACHE_TTL_MS = 30_000;
+const SSE_KEEPALIVE_MS = 20_000;
+const EPHEMERAL_QUICK_APPROVAL_KEY = randomBytes(32);
+
 let capabilitiesCache: {
   manifest: CapabilityManifest;
   creative: CapabilityEntry[];
   expiresAt: number;
 } | null = null;
+
+function deriveQuickApprovalSecret(opts: DashboardOptions, projectRoot: string): Buffer {
+  const seed = opts.token && opts.token.length > 0
+    ? `token:${opts.token}`
+    : `ephemeral:${EPHEMERAL_QUICK_APPROVAL_KEY.toString("hex")}:${projectRoot}`;
+  return createHmac("sha256", seed)
+    .update("folderforge:quick-approval-secret:v1")
+    .digest();
+}
+
+function mintQuickApprovalToken(item: ApprovalRequest, secret: Buffer): string {
+  const sig = createHmac("sha256", secret)
+    .update(`folderforge:quick-approve:v1:${item.id}:${item.expiresAt}:${item.argsFingerprint ?? ""}`)
+    .digest("base64url");
+  return `${item.id}.${item.expiresAt}.${sig}`;
+}
+
+function verifyQuickApprovalToken(
+  rawToken: string,
+  container: Container,
+  secret: Buffer,
+): { ok: true; approval: ApprovalRequest } | { ok: false; status: number; message: string } {
+  const parts = rawToken.split(".");
+  if (parts.length !== 3) {
+    return { ok: false, status: 400, message: "Malformed quick-approval token." };
+  }
+  const [approvalId, rawExpires, presentedSig] = parts;
+  const expiresAt = Number(rawExpires);
+  if (!approvalId || !presentedSig || !Number.isSafeInteger(expiresAt)) {
+    return { ok: false, status: 400, message: "Malformed quick-approval token fields." };
+  }
+  const approval = container.policy.approvals.get(approvalId);
+  if (!approval) {
+    return { ok: false, status: 404, message: "Approval request not found." };
+  }
+  const expectedSig = createHmac("sha256", secret)
+    .update(`folderforge:quick-approve:v1:${approval.id}:${approval.expiresAt}:${approval.argsFingerprint ?? ""}`)
+    .digest("base64url");
+  if (expiresAt !== approval.expiresAt || !timingSafeEqualStr(presentedSig, expectedSig)) {
+    return { ok: false, status: 403, message: "Invalid quick-approval signature." };
+  }
+  if (Date.now() >= approval.expiresAt || approval.state === "expired") {
+    return { ok: false, status: 410, message: "This approval request has expired." };
+  }
+  return { ok: true, approval };
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
 
 export interface DashboardOptions {
   /** Enabled only by the host-owned SSH helper runtime; absent by default. */
@@ -321,6 +385,7 @@ export function startDashboard(
     throw new Error("Dashboard bound to a non-loopback host requires a token");
   }
 
+  const quickApprovalSecret = deriveQuickApprovalSecret(opts, container.projectRoot());
   const sshOperatorWebSessions = opts.sshOperatorBroker
     ? new SshOperatorWebSessions(opts.sshOperatorBroker) : null;
   const server = createServer((req, res) => {
@@ -332,6 +397,14 @@ export function startDashboard(
     if (req.method === 'GET' &&
         /^\/app\/assets\/[a-zA-Z0-9][a-zA-Z0-9._-]*\.(?:js|css|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|otf|wasm)$/.test(requestPath)) {
       serveMissionControlApp(res, requestPath);
+      return;
+    }
+    const quickApprovalMatch = /^\/approvals\/quick\/([A-Za-z0-9._-]{12,256})$/.exec(requestPath);
+    if (quickApprovalMatch && (req.method === 'GET' || req.method === 'POST')) {
+      handleQuickApprovalRoute(req, res, container, quickApprovalMatch[1]!, quickApprovalSecret).catch((err) => {
+        logger.error({ err: String(err) }, "Quick approval route failed");
+        if (!res.headersSent) sendJson(res, 500, { error: "internal_error", message: String(err) });
+      });
       return;
     }
     const credential = extractDashboardCredential(req);
@@ -377,7 +450,7 @@ export function startDashboard(
       return;
     }
     const principal = dashboardPrincipal(req, credential, requireAuth);
-    handle(req, res, container, registry, principal, opts, sshOperatorWebSessions).catch((err) => {
+    handle(req, res, container, registry, principal, opts, sshOperatorWebSessions, quickApprovalSecret).catch((err) => {
       logger.error({ err: String(err) }, "Dashboard request failed");
       sendJson(res, 500, { error: "internal_error", message: String(err) });
     });
@@ -1098,10 +1171,58 @@ async function handle(
   principal: ToolPrincipal,
   opts: DashboardOptions,
   sshOperatorWebSessions: SshOperatorWebSessions | null,
+  quickApprovalSecret: Buffer,
 ): Promise<void> {
   const method = req.method ?? "GET";
   const url = new URL(req.url ?? "/", "http://localhost");
   const path = url.pathname;
+
+  if (method === "GET" && path === "/events") {
+    res.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    });
+    const initialEntries = redactDashboardSensitive({
+      entries: container.audit.recent(25),
+    });
+    res.write(`event: snapshot\ndata: ${JSON.stringify(initialEntries)}\n\n`);
+
+    const unsubscribe = container.audit.subscribe((ev) => {
+      if (res.writableEnded || res.destroyed) return;
+      try {
+        res.write(`event: audit\ndata: ${JSON.stringify(redactDashboardSensitive(ev))}\n\n`);
+      } catch {
+        /* client disconnected */
+      }
+    });
+
+    const keepaliveTimer = setInterval(() => {
+      if (res.writableEnded || res.destroyed) return;
+      try {
+        res.write(": keepalive\n\n");
+      } catch {
+        /* ignore */
+      }
+    }, SSE_KEEPALIVE_MS);
+    if (typeof keepaliveTimer.unref === "function") {
+      keepaliveTimer.unref();
+    }
+
+    let cleaned = false;
+    const cleanupSse = () => {
+      if (cleaned) return;
+      cleaned = true;
+      clearInterval(keepaliveTimer);
+      unsubscribe();
+    };
+    req.once("close", cleanupSse);
+    res.once("close", cleanupSse);
+    res.once("error", cleanupSse);
+    return;
+  }
+
   // Accessible without the optional VS Code extension, but deliberately not
   // available to an unauthenticated, PORTS-forwarded browser session.
   if (method === 'GET' && path === '/fleet/owner-capability') {
@@ -1623,6 +1744,7 @@ async function handle(
         total: registry.listAll().length,
       },
       mcpRuntime: getActiveHttpMcpSnapshot(),
+      pendingApprovals: container.policy.approvals.pending().length,
     });
   }
 
@@ -2079,6 +2201,7 @@ async function handle(
       mutates: tool.mutates,
       title: tool.annotations?.title ?? tool.name,
       description: tool.description,
+      inputSchema: tool.inputSchema,
     }));
     const presets: Record<
       string,
@@ -2107,6 +2230,74 @@ async function handle(
     return sendJson(res, 200, { tools, presets });
   }
 
+  if (method === "POST" && path === "/tools/invoke") {
+    const body = await readJsonBody(req);
+    const rawName = typeof body?.name === "string" ? body.name.trim() : "";
+    if (!rawName) {
+      return sendJson(res, 400, {
+        ok: false,
+        status: "error",
+        error: "Tool name (string) is required.",
+      });
+    }
+    const rawArgs =
+      body?.arguments && typeof body.arguments === "object" && !Array.isArray(body.arguments)
+        ? (body.arguments as Record<string, unknown>)
+        : body?.args && typeof body.args === "object" && !Array.isArray(body.args)
+          ? (body.args as Record<string, unknown>)
+          : {};
+    const classified = registry.classifyCall(rawName, rawArgs);
+    if (!classified) {
+      return sendJson(res, 404, {
+        ok: false,
+        status: "error",
+        tool: rawName,
+        error: `Unknown tool: ${rawName}`,
+      });
+    }
+    if (classified.mutates && container.missionControl.isWriteFreezeActive()) {
+      return sendJson(res, 409, {
+        ok: false,
+        status: "blocked",
+        blocked: true,
+        tool: rawName,
+        error: "Mission Control write freeze is active.",
+      });
+    }
+    const startedMs = Date.now();
+    const playgroundPrincipal: ToolPrincipal = {
+      id: `playground:${principal.id}`,
+      role: "agent",
+      projectId: container.projectRoot(),
+      sessionId: `playground-session:${principal.id}`,
+    };
+    const result = await registry.callAgent(rawName, rawArgs, {
+      principal: playgroundPrincipal,
+    });
+    const durationMs = Math.max(1, Date.now() - startedMs);
+    const approvalRequired = Boolean(result.approvalId);
+    const statusLabel = result.ok
+      ? "ok"
+      : approvalRequired
+        ? "awaiting_approval"
+        : "error";
+    return sendJson(
+      res,
+      200,
+      redactDashboardSensitive({
+        ok: result.ok,
+        status: statusLabel,
+        durationMs,
+        tool: rawName,
+        risk: classified.risk,
+        approvalRequired,
+        ...(result.approvalId ? { approvalId: result.approvalId } : {}),
+        ...(result.error ? { error: result.error } : {}),
+        result: result.ok ? result.data ?? result : result,
+      }),
+    );
+  }
+
   const getCachedCapabilities = async (refresh: boolean) => {
     const now = Date.now();
     if (!refresh && capabilitiesCache && capabilitiesCache.expiresAt > now) {
@@ -2129,12 +2320,16 @@ async function handle(
     const refresh =
       url.searchParams.get("refresh") === "1" ||
       url.searchParams.get("refresh") === "true";
+    const includeUniversal =
+      url.searchParams.get("universal") === "1" ||
+      url.searchParams.get("universal") === "true";
     const caps = await getCachedCapabilities(refresh);
     const mergedCaps = [...caps.manifest.capabilities, ...caps.creative];
     const snapshot = publicMcpHubSnapshot(
       container.projectRoot(),
       container.adapters.status(),
       mergedCaps,
+      { includeUniversal },
     );
     return sendJson(res, 200, snapshot);
   }
@@ -2240,11 +2435,16 @@ async function handle(
         summary: `mcp_hub_mounted:${record.id} (${record.transport}; facade=${String(record.facade)}; principal ${principal.id})`,
       });
 
+      const includeUniversal =
+        body.universal === true ||
+        url.searchParams.get("universal") === "1" ||
+        url.searchParams.get("universal") === "true";
       const caps = await getCachedCapabilities(false);
       const snapshot = publicMcpHubSnapshot(
         root,
         container.adapters.status(),
         [...caps.manifest.capabilities, ...caps.creative],
+        { includeUniversal },
       );
       const publicEntry = snapshot.mounted.find((m) => m.id === record.id);
       return sendJson(res, 200, {
@@ -2283,11 +2483,16 @@ async function handle(
       type: "dashboard_action",
       summary: `mcp_hub_unmounted:${id} (removed=${String(removed)}; principal ${principal.id})`,
     });
+    const includeUniversal =
+      body?.universal === true ||
+      url.searchParams.get("universal") === "1" ||
+      url.searchParams.get("universal") === "true";
     const caps = await getCachedCapabilities(false);
     const snapshot = publicMcpHubSnapshot(
       root,
       container.adapters.status(),
       [...caps.manifest.capabilities, ...caps.creative],
+      { includeUniversal },
     );
     return sendJson(res, 200, { ok: true, id, removed, snapshot });
   }
@@ -4678,9 +4883,17 @@ async function handle(
   }
 
   if (method === "GET" && path === "/approvals") {
+    const serializeItem = (item: ApprovalRequest) =>
+      redactDashboardSensitive({
+        ...item,
+        status: item.state,
+        ...(item.state === "pending"
+          ? { quickDecisionPath: `/approvals/quick/${mintQuickApprovalToken(item, quickApprovalSecret)}` }
+          : {}),
+      });
     return sendJson(res, 200, {
-      pending: container.policy.approvals.pending(),
-      all: container.policy.approvals.all(),
+      pending: container.policy.approvals.pending().map(serializeItem),
+      all: container.policy.approvals.all().map(serializeItem),
     });
   }
 
@@ -4881,7 +5094,615 @@ async function handle(
     return sendJson(res, 200, { mode });
   }
 
+  // --- Wave 8: Self-Healing Doctor (`GET /doctor`, `POST /doctor/heal`) ---
+  if (method === "GET" && path === "/doctor") {
+    const root = container.projectRoot();
+    // Avoid probing our own active ports as "occupied" false failures inside live runtime
+    const report = await runDoctor({
+      projectRoot: root,
+      portProbe: async () => ({ ok: true, evidence: "active in-process listener" }),
+    });
+    const osRoot = resolve(resolveOsRoot());
+    const allowedNorm = container.config.workspace.allowedDirectories.map((d) =>
+      process.platform === "win32" ? resolve(d).toLowerCase() : resolve(d),
+    );
+    const osRootNorm = process.platform === "win32" ? osRoot.toLowerCase() : osRoot;
+    const osRootOk = allowedNorm.includes(osRootNorm);
+    const summary = {
+      pass: report.findings.filter((f) => f.status === "pass").length,
+      warn: report.findings.filter((f) => f.status === "warn").length,
+      fail: report.findings.filter((f) => f.status === "fail").length,
+    };
+    return sendJson(res, 200, {
+      ...report,
+      summary,
+      osRootScope: {
+        root: osRoot,
+        ok: osRootOk,
+        allowedDirectories: container.config.workspace.allowedDirectories,
+      },
+      findings: report.findings.map((f) => ({
+        ...f,
+        title: f.summary,
+        detail: f.evidence,
+      })),
+    });
+  }
+
+  if (method === "POST" && path === "/doctor/heal") {
+    if (container.missionControl.isWriteFreezeActive()) {
+      return sendJson(res, 409, {
+        error: "write_freeze_active",
+        message: "Mission Control write freeze is active.",
+      });
+    }
+    const root = container.projectRoot();
+    const healResult = await healDoctorIssues({
+      projectRoot: root,
+      portProbe: async () => ({ ok: true, evidence: "active in-process listener" }),
+      onReconcileAllowedDirs: (osRoots) => {
+        const current = container.config.workspace.allowedDirectories;
+        const seen = new Set(
+          current.map((d) => (process.platform === "win32" ? resolve(d).toLowerCase() : resolve(d))),
+        );
+        for (const r of osRoots) {
+          const norm = process.platform === "win32" ? resolve(r).toLowerCase() : resolve(r);
+          if (!seen.has(norm)) {
+            seen.add(norm);
+            current.push(resolve(r));
+          }
+        }
+      },
+    });
+    container.audit.record({
+      type: "dashboard_action",
+      summary: `doctor_self_heal (healed=${healResult.healedCount}; principal ${principal.id})`,
+      detail: {
+        actorId: principal.id,
+        healedCount: healResult.healedCount,
+        actions: healResult.healed.map((h) => h.id),
+      },
+    });
+    const osRoot = resolve(resolveOsRoot());
+    const allowedNorm = container.config.workspace.allowedDirectories.map((d) =>
+      process.platform === "win32" ? resolve(d).toLowerCase() : resolve(d),
+    );
+    const osRootNorm = process.platform === "win32" ? osRoot.toLowerCase() : osRoot;
+    const osRootOk = allowedNorm.includes(osRootNorm);
+    const summary = {
+      pass: healResult.report.findings.filter((f) => f.status === "pass").length,
+      warn: healResult.report.findings.filter((f) => f.status === "warn").length,
+      fail: healResult.report.findings.filter((f) => f.status === "fail").length,
+    };
+    return sendJson(res, 200, {
+      ok: healResult.ok,
+      healedAt: healResult.healedAt,
+      healedCount: healResult.healedCount,
+      healed: healResult.healed.map((item) => `[${item.id}] ${item.detail}`),
+      actions: healResult.healed,
+      summary,
+      osRootScope: {
+        root: osRoot,
+        ok: osRootOk,
+        allowedDirectories: container.config.workspace.allowedDirectories,
+      },
+      findings: healResult.report.findings.map((f) => ({
+        ...f,
+        title: f.summary,
+        detail: f.evidence,
+      })),
+    });
+  }
+
+  // --- Wave 8: Semantic Brain Studio (`/brain/memories`) ---
+  if (method === "GET" && path === "/brain/memories") {
+    const q = (url.searchParams.get("q") ?? "").trim();
+    const limit = clampInt(url.searchParams.get("limit"), 30, 1, 50);
+    const scope = url.searchParams.get("scope") === "current" ? "current" : "all";
+    const result = await runOperatorTool(
+      registry,
+      container,
+      principal,
+      "memory_semantic_search",
+      q.length > 0
+        ? { action: "search", query: q, limit, projectScope: scope }
+        : { action: "list", limit, projectScope: scope },
+    );
+    if (!result.ok) {
+      return sendJson(res, 409, result);
+    }
+    const dataObj =
+      result.data && typeof result.data === "object"
+        ? (result.data as Record<string, unknown>)
+        : {};
+    return sendJson(
+      res,
+      200,
+      redactDashboardSensitive({
+        ok: true,
+        engine: dataObj["engine"] ?? "node:sqlite-fts5",
+        memories: Array.isArray(dataObj["results"]) ? dataObj["results"] : [],
+      }),
+    );
+  }
+
+  if (method === "POST" && path === "/brain/memories") {
+    if (container.missionControl.isWriteFreezeActive()) {
+      return sendJson(res, 409, {
+        error: "write_freeze_active",
+        message: "Mission Control write freeze is active.",
+      });
+    }
+    const body = await readJsonBody(req);
+    const key = typeof body?.key === "string" ? body.key.trim() : "";
+    const content = typeof body?.content === "string" ? body.content.trim() : "";
+    if (!key || !content) {
+      return sendJson(res, 400, {
+        error: "invalid_memory",
+        message: "Both key and content are required.",
+      });
+    }
+    const tags = Array.isArray(body?.tags)
+      ? body.tags.filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+      : undefined;
+    const result = await runOperatorTool(
+      registry,
+      container,
+      principal,
+      "memory_semantic_search",
+      {
+        action: "remember",
+        key,
+        content,
+        ...(tags && tags.length > 0 ? { tags } : {}),
+      },
+    );
+    return sendJson(res, result.ok ? 200 : 409, redactDashboardSensitive(result));
+  }
+
+  const brainDeleteMatch = /^\/brain\/memories\/(.+)$/.exec(path);
+  if (method === "DELETE" && (brainDeleteMatch || path === "/brain/memories")) {
+    if (container.missionControl.isWriteFreezeActive()) {
+      return sendJson(res, 409, {
+        error: "write_freeze_active",
+        message: "Mission Control write freeze is active.",
+      });
+    }
+    const key = brainDeleteMatch?.[1]
+      ? decodeURIComponent(brainDeleteMatch[1])
+      : (url.searchParams.get("key") ?? "").trim();
+    if (!key) {
+      return sendJson(res, 400, {
+        error: "invalid_memory_key",
+        message: "Memory key is required.",
+      });
+    }
+    const result = await runOperatorTool(
+      registry,
+      container,
+      principal,
+      "memory_semantic_search",
+      { action: "forget", key },
+    );
+    return sendJson(res, result.ok ? 200 : 409, result);
+  }
+
+  // --- Wave 8: Autonomy Reflex Studio (`/autonomy/schedules`) ---
+  if (method === "GET" && path === "/autonomy/schedules") {
+    const snapshot = getAutonomyDashboardSnapshot(container.projectRoot());
+    return sendJson(res, 200, redactDashboardSensitive(snapshot));
+  }
+
+  if (method === "POST" && path === "/autonomy/schedules") {
+    if (container.missionControl.isWriteFreezeActive()) {
+      return sendJson(res, 409, {
+        error: "write_freeze_active",
+        message: "Mission Control write freeze is active.",
+      });
+    }
+    const body = await readJsonBody(req);
+    const rawAction =
+      body?.action === "watch_path" || body?.kind === "watch"
+        ? "watch_path"
+        : "create_timer";
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
+    if (!name) {
+      return sendJson(res, 400, {
+        error: "invalid_schedule",
+        message: "Schedule name is required.",
+      });
+    }
+    const toolArgs: Record<string, unknown> = {
+      action: rawAction,
+      name,
+      ...(typeof body?.intervalSec === "number" ? { intervalSec: body.intervalSec } : {}),
+      ...(typeof body?.maxRuns === "number" ? { maxRuns: body.maxRuns } : {}),
+      ...(typeof body?.watchTargetPath === "string" && body.watchTargetPath.trim()
+        ? { watchTargetPath: body.watchTargetPath.trim() }
+        : {}),
+      ...(typeof body?.noteOrCommandHint === "string" && body.noteOrCommandHint.trim()
+        ? { noteOrCommandHint: body.noteOrCommandHint.trim() }
+        : {}),
+      ...(typeof body?.notifyDesktop === "boolean" ? { notifyDesktop: body.notifyDesktop } : {}),
+    };
+    const result = await runOperatorTool(
+      registry,
+      container,
+      principal,
+      "autonomy_schedule",
+      toolArgs,
+    );
+    return sendJson(res, result.ok ? 200 : 409, redactDashboardSensitive(result));
+  }
+
+  const autonomyDeleteMatch = /^\/autonomy\/schedules\/([^/]+)$/.exec(path);
+  if (method === "DELETE" && (autonomyDeleteMatch || path === "/autonomy/schedules")) {
+    if (container.missionControl.isWriteFreezeActive()) {
+      return sendJson(res, 409, {
+        error: "write_freeze_active",
+        message: "Mission Control write freeze is active.",
+      });
+    }
+    const id = autonomyDeleteMatch?.[1]
+      ? decodeURIComponent(autonomyDeleteMatch[1])
+      : (url.searchParams.get("id") ?? "").trim();
+    if (!id) {
+      return sendJson(res, 400, {
+        error: "invalid_schedule_id",
+        message: "Schedule id is required.",
+      });
+    }
+    const cancelled = cancelAutonomyScheduleDirect(container.projectRoot(), id);
+    if (!cancelled.ok) {
+      return sendJson(res, 404, { error: "schedule_not_found", id });
+    }
+    container.audit.record({
+      type: "dashboard_action",
+      summary: `autonomy_schedule_cancelled:${id} (principal ${principal.id})`,
+    });
+    return sendJson(res, 200, { ok: true, id, ...cancelled });
+  }
+
   sendJson(res, 404, { error: "not_found", path });
+}
+
+async function readFormOrJsonBody(
+  req: IncomingMessage,
+): Promise<Record<string, unknown>> {
+  return new Promise((resolveBody) => {
+    let raw = "";
+    req.on("data", (chunk) => {
+      raw += chunk;
+      if (raw.length > 64_000) req.destroy();
+    });
+    req.on("end", () => {
+      const trimmed = raw.trim();
+      if (!trimmed) return resolveBody({});
+      const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+      if (contentType.includes("application/x-www-form-urlencoded")) {
+        const params = new URLSearchParams(trimmed);
+        const out: Record<string, string> = {};
+        for (const [k, v] of params.entries()) out[k] = v;
+        return resolveBody(out);
+      }
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return resolveBody(parsed as Record<string, unknown>);
+        }
+      } catch {
+        const params = new URLSearchParams(trimmed);
+        const out: Record<string, string> = {};
+        for (const [k, v] of params.entries()) out[k] = v;
+        return resolveBody(out);
+      }
+      return resolveBody({});
+    });
+    req.on("error", () => resolveBody({}));
+  });
+}
+
+function renderQuickApprovalHtml(params: {
+  title: string;
+  statusBanner?: { tone: "ok" | "warn" | "danger"; text: string };
+  approval?: ApprovalRequest;
+  postActionPath?: string;
+}): string {
+  const { title, statusBanner, approval, postActionPath } = params;
+  const safeArgs = approval
+    ? escapeHtml(JSON.stringify(redactDashboardSensitive(approval.args ?? {}), null, 2))
+    : "";
+  const minsRemaining = approval
+    ? Math.max(0, Math.ceil((approval.expiresAt - Date.now()) / 60_000))
+    : 0;
+  const bannerColor =
+    statusBanner?.tone === "ok"
+      ? "border-color:#1f7a53;background:#0e261d;color:#3be29a;"
+      : statusBanner?.tone === "danger"
+        ? "border-color:#7f2730;background:#281115;color:#f87171;"
+        : "border-color:#785719;background:#261d0c;color:#fbbf24;";
+
+  return `<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escapeHtml(title)} — FolderForge Quick Approval</title>
+  <style>
+    :root { color-scheme: dark; font-family: Inter, system-ui, -apple-system, sans-serif; }
+    body { margin: 0; min-height: 100vh; background: #0a0d12; color: #e7ecf3; display: grid; place-items: center; padding: 14px; box-sizing: border-box; overflow-x: hidden; }
+    main { width: 100%; max-width: 520px; min-width: 0; background: #11161f; border: 1px solid #242d3d; border-top: 2px solid #3be29a; border-radius: 10px; padding: 18px; box-sizing: border-box; box-shadow: 0 18px 42px rgba(0,0,0,0.45); }
+    .eyebrow { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; color: #3be29a; margin-bottom: 6px; }
+    h1 { margin: 0 0 12px; font-size: 18px; line-height: 1.35; overflow-wrap: anywhere; }
+    .banner { border: 1px solid; border-radius: 6px; padding: 10px 12px; font-size: 13px; margin-bottom: 14px; overflow-wrap: anywhere; ${bannerColor} }
+    .meta { display: grid; gap: 8px; min-width: 0; background: #0c1017; border: 1px solid #1d2533; border-radius: 6px; padding: 12px; font-size: 13px; margin-bottom: 14px; }
+    .row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
+    .label { color: #8b96a9; font-size: 12px; flex-shrink: 0; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #161d29; padding: 2px 6px; border-radius: 4px; color: #3be29a; font-size: 12px; overflow-wrap: anywhere; max-width: 100%; }
+    pre { margin: 0 0 16px; min-width: 0; max-width: 100%; max-height: 200px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #0c1017; border: 1px solid #1d2533; border-radius: 6px; padding: 12px; font-size: 12px; color: #d6deeb; box-sizing: border-box; }
+    form { display: grid; gap: 10px; min-width: 0; }
+    button { width: 100%; min-height: 44px; border-radius: 6px; font-weight: 600; font-size: 14px; cursor: pointer; border: 1px solid transparent; padding: 10px 12px; box-sizing: border-box; }
+    .btn-approve { background: #3be29a; color: #06130d; }
+    .btn-session { background: #162231; border-color: #2c425e; color: #93c5fd; }
+    .btn-deny { background: #2a1216; border-color: #6b232c; color: #fca5a5; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="eyebrow">FolderForge · Tactical Quick Gate</div>
+    <h1>${escapeHtml(title)}</h1>
+    ${statusBanner ? `<div class="banner" role="status">${escapeHtml(statusBanner.text)}</div>` : ""}
+    ${
+      approval
+        ? `<div class="meta">
+      <div class="row"><span class="label">Request ID</span><code>${escapeHtml(approval.id)}</code></div>
+      <div class="row"><span class="label">Tool</span><code>${escapeHtml(approval.tool)}</code></div>
+      <div class="row"><span class="label">Risk / State</span><code>${escapeHtml(approval.risk)} · ${escapeHtml(approval.state)}</code></div>
+      <div class="row"><span class="label">Requester</span><code>${escapeHtml(approval.requesterId)}</code></div>
+      <div class="row"><span class="label">TTL Remaining</span><code>${minsRemaining} min</code></div>
+      ${approval.reason ? `<div><span class="label">Reason:</span> ${escapeHtml(approval.reason)}</div>` : ""}
+    </div>
+    <div class="label" style="margin-bottom:6px;">Sanitized Arguments (JSON):</div>
+    <pre>${safeArgs}</pre>`
+        : ""
+    }
+    ${
+      approval && approval.state === "pending" && postActionPath
+        ? `<form method="POST" action="${escapeHtml(postActionPath)}">
+      <button type="submit" name="decision" value="approve_once" class="btn-approve">✓ Chấp thuận 1 lần (Approve Once)</button>
+      <button type="submit" name="decision" value="approve_session" class="btn-session">⚡ Cho phép cả phiên (Allow Session)</button>
+      <button type="submit" name="decision" value="deny" class="btn-deny">✕ Từ chối (Deny)</button>
+    </form>`
+        : ""
+    }
+  </main>
+</body>
+</html>`;
+}
+
+const QUICK_APPROVAL_HTML_HEADERS = {
+  "content-type": "text/html; charset=utf-8",
+  "cache-control": "no-store",
+  "referrer-policy": "no-referrer",
+  "x-frame-options": "DENY",
+  "content-security-policy":
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+} as const;
+
+function isCrossSiteQuickApprovalPost(req: IncomingMessage): boolean {
+  const secFetchSite = String(req.headers["sec-fetch-site"] ?? "").trim().toLowerCase();
+  if (secFetchSite === "cross-site") return true;
+  const origin = req.headers.origin;
+  if (typeof origin === "string" && origin.trim().length > 0) {
+    const host = String(req.headers.host ?? "").trim().toLowerCase();
+    try {
+      const parsedOrigin = new URL(origin);
+      if (!host || parsedOrigin.host.toLowerCase() !== host) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function handleQuickApprovalRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  container: Container,
+  rawToken: string,
+  secret: Buffer,
+): Promise<void> {
+  const wantsJson = String(req.headers.accept ?? "").includes("application/json");
+  if (req.method === "POST" && isCrossSiteQuickApprovalPost(req)) {
+    if (wantsJson) {
+      sendJson(res, 403, {
+        ok: false,
+        error: "cross_site_forbidden",
+        message: "Cross-site quick-approval POST requests are forbidden.",
+      });
+      return;
+    }
+    res.writeHead(403, QUICK_APPROVAL_HTML_HEADERS);
+    res.end(
+      renderQuickApprovalHtml({
+        title: "Từ chối yêu cầu chéo miền (CSRF Guard)",
+        statusBanner: {
+          tone: "danger",
+          text: "Yêu cầu phê duyệt từ trang web bên ngoài đã bị chặn để bảo vệ an toàn.",
+        },
+      }),
+    );
+    return;
+  }
+
+  const verified = verifyQuickApprovalToken(rawToken, container, secret);
+  if (!verified.ok) {
+    if (wantsJson) {
+      sendJson(res, verified.status, { ok: false, error: "quick_approval_invalid", message: verified.message });
+      return;
+    }
+    res.writeHead(verified.status, QUICK_APPROVAL_HTML_HEADERS);
+    res.end(
+      renderQuickApprovalHtml({
+        title: "Liên kết phê duyệt không hợp lệ hoặc đã hết hạn",
+        statusBanner: { tone: "danger", text: verified.message },
+      }),
+    );
+    return;
+  }
+
+  const { approval } = verified;
+  const actionPath = `/approvals/quick/${encodeURIComponent(rawToken)}`;
+
+  if (req.method === "GET") {
+    // Strictly side-effect free (CSRF-safe against link previewers / prefetchers)
+    if (wantsJson) {
+      sendJson(
+        res,
+        200,
+        redactDashboardSensitive({
+          ok: true,
+          approval: { ...approval, status: approval.state },
+        }),
+      );
+      return;
+    }
+    const alreadyResolved = approval.state !== "pending";
+    res.writeHead(200, QUICK_APPROVAL_HTML_HEADERS);
+    res.end(
+      renderQuickApprovalHtml({
+        title: alreadyResolved
+          ? `Yêu cầu đã được xử lý (${approval.state})`
+          : "Xác nhận thao tác AI rủi ro cao",
+        ...(alreadyResolved
+          ? {
+              statusBanner: {
+                tone: approval.state === "approved" ? "ok" : "warn",
+                text: `Trạng thái hiện tại: ${approval.state.toUpperCase()}`,
+              },
+            }
+          : {}),
+        approval,
+        postActionPath: actionPath,
+      }),
+    );
+    return;
+  }
+
+  // POST decision
+  if (container.missionControl.isWriteFreezeActive()) {
+    if (wantsJson) {
+      sendJson(res, 409, { ok: false, error: "write_freeze_active", message: "Write freeze is active." });
+      return;
+    }
+    res.writeHead(409, QUICK_APPROVAL_HTML_HEADERS);
+    res.end(
+      renderQuickApprovalHtml({
+        title: "Đang khóa ghi (Write Freeze)",
+        statusBanner: { tone: "danger", text: "Mission Control write freeze is active." },
+        approval,
+      }),
+    );
+    return;
+  }
+
+  if (approval.state !== "pending") {
+    if (wantsJson) {
+      sendJson(res, 409, {
+        ok: false,
+        error: "already_resolved",
+        state: approval.state,
+        message: `Approval ${approval.id} was already ${approval.state}.`,
+      });
+      return;
+    }
+    res.writeHead(409, QUICK_APPROVAL_HTML_HEADERS);
+    res.end(
+      renderQuickApprovalHtml({
+        title: "Yêu cầu đã được giải quyết trước đó",
+        statusBanner: {
+          tone: "warn",
+          text: `Liên kết dùng 1 lần này đã hoàn tất (${approval.state}).`,
+        },
+        approval,
+      }),
+    );
+    return;
+  }
+
+  const body = await readFormOrJsonBody(req);
+  const rawDecision = String(body.decision ?? "").trim();
+  const decision =
+    rawDecision === "approve"
+      ? body.scope === "session"
+        ? "approve_session"
+        : "approve_once"
+      : rawDecision;
+  if (decision !== "approve_once" && decision !== "approve_session" && decision !== "deny") {
+    if (wantsJson) {
+      sendJson(res, 400, {
+        ok: false,
+        error: "invalid_decision",
+        message: "Expected decision in approve_once | approve_session | deny.",
+      });
+      return;
+    }
+    res.writeHead(400, QUICK_APPROVAL_HTML_HEADERS);
+    res.end(
+      renderQuickApprovalHtml({
+        title: "Lựa chọn không hợp lệ",
+        statusBanner: { tone: "danger", text: "Vui lòng chọn Chấp thuận hoặc Từ chối." },
+        approval,
+        postActionPath: actionPath,
+      }),
+    );
+    return;
+  }
+
+  const approverId = "operator:quick-hmac";
+  const updated =
+    decision === "deny"
+      ? container.policy.approvals.deny(approval.id, approverId)
+      : container.policy.approvals.approve(
+          approval.id,
+          decision === "approve_session" ? "session" : "once",
+          approverId,
+        );
+
+  if (!updated) {
+    sendJson(res, 404, { ok: false, error: "approval_not_found" });
+    return;
+  }
+
+  container.audit.record({
+    type: "approval_resolved",
+    tool: updated.tool,
+    risk: updated.risk,
+    summary: `quick_${decision} (${updated.state})`,
+    detail: { approvalId: updated.id, approverId, scope: updated.scope },
+  });
+
+  if (wantsJson) {
+    sendJson(res, 200, redactDashboardSensitive({ ok: true, approval: { ...updated, status: updated.state } }));
+    return;
+  }
+
+  res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+  res.end(
+    renderQuickApprovalHtml({
+      title: updated.state === "approved" ? "Đã phê duyệt thành công!" : "Đã từ chối yêu cầu",
+      statusBanner: {
+        tone: updated.state === "approved" ? "ok" : "danger",
+        text:
+          updated.state === "approved"
+            ? updated.scope === "session"
+              ? "Đã cấp quyền cho cả phiên làm việc hiện tại. Bạn có thể quay lại cửa sổ chat AI."
+              : "Đã cấp quyền thực thi 1 lần. Bạn có thể quay lại cửa sổ chat AI."
+            : "Đã từ chối thực thi lệnh này.",
+      },
+      approval: updated,
+    }),
+  );
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {

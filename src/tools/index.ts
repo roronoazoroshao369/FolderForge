@@ -38,16 +38,27 @@ import { creativeGame2dTools } from './creative-game-2d-tools.js';
 import { gameAudioAndDesignTools } from './game-audio-and-design-tools.js';
 import { sensoryVisionWebOfficeTools } from './sensory-vision-web-office-tools.js';
 import {
+  cancelAutonomyScheduleDirect,
   disposeAllAutonomySchedules,
+  disposeAllBrainSqliteDbs,
   embodimentAudioAutonomyTools,
+  getAutonomyDashboardSnapshot,
+  rehydrateAutonomySchedules,
 } from './embodiment-audio-autonomy-tools.js';
+import { wave8EmbodiedOsTools } from './wave8-embodied-os-tools.js';
 import {
   ADAPTIVE_PRESET,
   ADAPTIVE_SURFACE_TOOLS,
   buildGatewayTools,
 } from './adaptive-surface.js';
 
-export { disposeAllAutonomySchedules };
+export {
+  cancelAutonomyScheduleDirect,
+  disposeAllAutonomySchedules,
+  disposeAllBrainSqliteDbs,
+  getAutonomyDashboardSnapshot,
+  rehydrateAutonomySchedules,
+};
 
 /**
  * Build the full tool registry with every group registered.
@@ -76,6 +87,7 @@ export function buildRegistry(container: Container): ToolRegistry {
     ...gameAudioAndDesignTools(),
     ...sensoryVisionWebOfficeTools(),
     ...embodimentAudioAutonomyTools(),
+    ...wave8EmbodiedOsTools(),
     ...desktopTools(),
     ...browserTools(),
     ...dbTools(),

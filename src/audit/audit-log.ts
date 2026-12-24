@@ -38,6 +38,7 @@ export class AuditLog {
   private readonly maxBuffer = 500;
   private readonly config: AuditConfig;
   private readonly store: AuditStore;
+  private readonly listeners = new Set<(event: AuditEvent) => void>();
 
   constructor(
     projectRoot: string,
@@ -49,6 +50,14 @@ export class AuditLog {
     this.store =
       store ?? new FileAuditStore(projectRoot, { fileSystem });
     this.preflight();
+  }
+
+  /** Subscribe to live governed audit events as they occur (returns unsubscribe). */
+  subscribe(listener: (event: AuditEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   requiresDurability(context: AuditRequirementContext = {}): boolean {
@@ -109,6 +118,15 @@ export class AuditLog {
   private remember(event: AuditEvent): void {
     this.buffer.push(event);
     if (this.buffer.length > this.maxBuffer) this.buffer.shift();
+    if (this.listeners.size > 0) {
+      for (const listener of [...this.listeners]) {
+        try {
+          listener(event);
+        } catch {
+          // Never allow an observability subscriber to disrupt governed tool execution.
+        }
+      }
+    }
   }
 
   private handleFailure(

@@ -17,7 +17,9 @@ import type { ManagedAuthorityGuard } from "./server/managed-authority.js";
 import { stopManagedProcessTrees } from "./runtime/shutdown.js";
 import {
   buildRegistry,
+  disposeAllAutonomySchedules,
   registerAdapterTools,
+  rehydrateAutonomySchedules,
   resolveActiveTools,
 } from "./tools/index.js";
 import { createMcpServer } from "./server/mcp-server.js";
@@ -759,6 +761,7 @@ async function main(): Promise<void> {
     // This also cancels a listen that has not completed yet.
     let results: PromiseSettledResult<void>[];
     try {
+      disposeAllAutonomySchedules();
       dashboardServer?.close();
       dashboardServer?.closeAllConnections();
       stopHostRevocationMonitor();
@@ -822,6 +825,34 @@ async function main(): Promise<void> {
     );
   }
   assertManagedAttachment(container.projectRoot());
+
+  // Rehydrate persisted autonomy timers and fs.watch monitors across restarts.
+  try {
+    const rehydrated = rehydrateAutonomySchedules(container.projectRoot(), {
+      onReflexEvent: (ev) => {
+        container.audit.record({
+          type: "task_event",
+          tool: "autonomy_schedule",
+          summary: `reflex_fired:${ev.scheduleName} (${ev.kind} #${ev.runNumber})`,
+          detail: {
+            scheduleId: ev.scheduleId,
+            kind: ev.kind,
+            runNumber: ev.runNumber,
+            ...(ev.fsEventType ? { fsEventType: ev.fsEventType } : {}),
+            ...(ev.changedFilename ? { changedFilename: ev.changedFilename } : {}),
+          },
+        });
+      },
+    });
+    if (rehydrated.rehydratedCount > 0) {
+      logger.info(rehydrated, "Rehydrated persisted autonomy schedules");
+    }
+  } catch (err) {
+    logger.warn(
+      { err: err instanceof Error ? err.message : String(err) },
+      "Autonomy schedule rehydration skipped",
+    );
+  }
 
   const makeServer = (
     principal: ToolPrincipal = STDIO_AGENT_PRINCIPAL,
@@ -905,6 +936,7 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info({ signal }, "Shutting down FolderForge");
+    disposeAllAutonomySchedules();
     stopHostRevocationMonitor();
     await Promise.allSettled([
       ...(sshOperatorRuntime ? [sshOperatorRuntime.close()] : []),
@@ -962,6 +994,26 @@ async function main(): Promise<void> {
     await startHttpTransport(makeServer, {
       workspaceBinding: { root: config.workspace.defaultProject, currentRoot: () => container.projectRoot() },
       protocolMode: config.server.mcpProtocol?.mode ?? 'legacy',
+      canAutoRecoverToolCall: (toolName, toolArgs) => {
+        const checkRecoverable = (
+          name: string,
+          args: Record<string, unknown>,
+          depth: number,
+        ): boolean => {
+          if (depth > 3 || !name) return false;
+          if (name === "call_runtime_tool") {
+            const innerName = typeof args["name"] === "string" ? args["name"] : "";
+            const innerArgs =
+              args["arguments"] && typeof args["arguments"] === "object" && !Array.isArray(args["arguments"])
+                ? (args["arguments"] as Record<string, unknown>)
+                : {};
+            return checkRecoverable(innerName, innerArgs, depth + 1);
+          }
+          const cls = registry.classifyCall(name, args);
+          return Boolean(cls && !cls.mutates && cls.risk === "LOW");
+        };
+        return checkRecoverable(toolName, toolArgs, 0);
+      },
       ...(managedClient ? { managedAuthority: (principal: ToolPrincipal, digest: string) => managedClient.authorize(principal, digest) } : {}),
       modernServerFactory: (principal, guard, options) => createModernMcpServer(registry, {
         name: config.server.name,

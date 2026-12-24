@@ -518,6 +518,10 @@ export const FROZEN_TOOLS: readonly FrozenTool[] = [
   { name: 'autonomy_schedule', mutates: true, risk: 'MEDIUM' },
   { name: 'memory_semantic_search', mutates: false, risk: 'LOW' },
 
+  // --- Wave 8: Autonomous Nervous System & Embodied OS Tools ---
+  { name: 'archive_bundle', mutates: true, risk: 'MEDIUM' },
+  { name: 'desktop_ground_and_act', mutates: true, risk: 'HIGH' },
+
 ] as const;
 
 /** Set of frozen tool names for O(1) membership checks. */

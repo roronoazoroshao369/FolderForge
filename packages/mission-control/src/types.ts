@@ -161,18 +161,30 @@ export interface ApprovalRecord {
   toolName?: string;
   risk?: string;
   status?: string;
+  state?: string;
   summary?: string;
   reason?: string;
+  requesterId?: string;
+  args?: Record<string, unknown>;
+  createdAt?: number;
+  expiresAt?: number;
+  scope?: 'once' | 'session';
+  quickDecisionPath?: string;
 }
 
 export interface AuditRecord {
+  id?: string;
   ts?: string;
   timestamp?: string;
   time?: string;
   type?: string;
+  tool?: string;
+  durationMs?: number;
   summary?: string;
   status?: string;
   risk?: string;
+  args?: unknown;
+  detail?: unknown;
 }
 
 export interface ToolRecord {
@@ -182,6 +194,7 @@ export interface ToolRecord {
   mutates: boolean;
   title?: string;
   description?: string;
+  inputSchema?: Record<string, unknown>;
 }
 
 export interface ToolsCatalog {
@@ -219,6 +232,7 @@ export interface StatusSnapshot {
   server?: { name?: string; transport?: string; version?: string };
   tools?: { active?: number; total?: number };
   mcpRuntime?: McpConcurrencySnapshot;
+  pendingApprovals?: number;
 }
 
 /** Response shape of POST /fs/browse. */

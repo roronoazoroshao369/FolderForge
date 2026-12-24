@@ -956,7 +956,7 @@ async function persistAndDispatchNotification(params: {
 // Autonomous Biological Clock & File-Watcher Registry (`autonomy_schedule`)
 // ---------------------------------------------------------------------------
 
-interface AutonomyScheduleDefinition {
+export interface AutonomyScheduleDefinition {
   id: string;
   name: string;
   kind: 'timer' | 'watch';
@@ -972,7 +972,7 @@ interface AutonomyScheduleDefinition {
   cancelledAt?: string;
 }
 
-interface AutonomyReflexEvent {
+export interface AutonomyReflexEvent {
   eventId: string;
   scheduleId: string;
   scheduleName: string;
@@ -1014,6 +1014,7 @@ export function disposeAllAutonomySchedules(): number {
     activeAutonomyRegistry.delete(key);
     count += 1;
   }
+  disposeAllBrainSqliteDbs();
   return count;
 }
 
@@ -1049,6 +1050,205 @@ function saveAutonomyEvents(projectRoot: string, events: AutonomyReflexEvent[]):
   writeFileAtomic(eventsFilePath(projectRoot), `${JSON.stringify(bounded, null, 2)}\n`, {
     mode: 0o600,
   });
+}
+
+function emitReflexFireInternal(
+  projectRoot: string,
+  scheduleId: string,
+  extra?: {
+    fsEventType?: string;
+    changedFilename?: string;
+    onReflexEvent?: (ev: AutonomyReflexEvent) => void;
+  },
+): void {
+  try {
+    const schedules = loadSchedules(projectRoot);
+    const target = schedules.find((s) => s.id === scheduleId);
+    if (!target || target.status !== 'active') {
+      return;
+    }
+
+    target.runCount += 1;
+    const nowIso = new Date().toISOString();
+    target.lastFiredAt = nowIso;
+
+    const events = loadAutonomyEvents(projectRoot);
+    const eventEntry: AutonomyReflexEvent = {
+      eventId: randomUUID(),
+      scheduleId: target.id,
+      scheduleName: target.name,
+      kind: target.kind,
+      firedAt: nowIso,
+      runNumber: target.runCount,
+      ...(target.noteOrCommandHint !== undefined
+        ? { noteOrCommandHint: target.noteOrCommandHint }
+        : {}),
+      ...(extra?.fsEventType !== undefined ? { fsEventType: extra.fsEventType } : {}),
+      ...(extra?.changedFilename !== undefined
+        ? { changedFilename: extra.changedFilename }
+        : {}),
+      polled: false,
+    };
+    events.push(eventEntry);
+    saveAutonomyEvents(projectRoot, events);
+
+    if (target.runCount >= target.maxRuns) {
+      target.status = 'completed';
+      const regKey = makeScheduleRegistryKey(projectRoot, scheduleId);
+      const active = activeAutonomyRegistry.get(regKey);
+      if (active) {
+        try {
+          active.dispose();
+        } catch {
+          // Ignore handle cleanup error.
+        }
+        activeAutonomyRegistry.delete(regKey);
+      }
+    }
+
+    saveSchedules(projectRoot, schedules);
+    extra?.onReflexEvent?.(eventEntry);
+  } catch {
+    // Guard background setInterval / fs.watch callback against transient Windows EPERM/EBUSY locks.
+  }
+}
+
+/**
+ * Rehydrates persisted `status: 'active'` timers and file watchers from
+ * `.folderforge/autonomy-schedules.json` when FolderForge starts up so scheduled
+ * reflexes survive host and terminal restarts cleanly.
+ */
+export function rehydrateAutonomySchedules(
+  projectRoot: string,
+  options?: { onReflexEvent?: (ev: AutonomyReflexEvent) => void },
+): { rehydratedCount: number; skippedCount: number } {
+  let rehydratedCount = 0;
+  let skippedCount = 0;
+  const schedules = loadSchedules(projectRoot);
+  for (const sched of schedules) {
+    if (sched.status !== 'active' || sched.runCount >= sched.maxRuns) {
+      continue;
+    }
+    const regKey = makeScheduleRegistryKey(projectRoot, sched.id);
+    if (activeAutonomyRegistry.has(regKey)) {
+      continue;
+    }
+    if (sched.kind === 'timer' && typeof sched.intervalSec === 'number' && sched.intervalSec >= 5) {
+      const timerHandle = setInterval(() => {
+        emitReflexFireInternal(projectRoot, sched.id, {
+          ...(options?.onReflexEvent !== undefined ? { onReflexEvent: options.onReflexEvent } : {}),
+        });
+      }, Math.round(sched.intervalSec * 1000));
+      if (typeof timerHandle.unref === 'function') {
+        timerHandle.unref();
+      }
+      activeAutonomyRegistry.set(regKey, {
+        key: regKey,
+        projectRoot,
+        scheduleId: sched.id,
+        kind: 'timer',
+        dispose: () => {
+          clearInterval(timerHandle);
+        },
+      });
+      rehydratedCount += 1;
+      continue;
+    }
+    if (sched.kind === 'watch' && typeof sched.watchTargetPath === 'string' && sched.watchTargetPath.length > 0) {
+      const absTarget = isAbsolute(sched.watchTargetPath)
+        ? sched.watchTargetPath
+        : resolve(projectRoot, sched.watchTargetPath);
+      if (!existsSync(absTarget)) {
+        skippedCount += 1;
+        continue;
+      }
+      try {
+        let lastFp = '';
+        let lastMs = 0;
+        const watcher: FSWatcher = fsWatch(absTarget, { persistent: false }, (eventType, filename) => {
+          const nameStr =
+            typeof filename === 'string'
+              ? filename
+              : filename !== null && filename !== undefined
+                ? String(filename)
+                : '';
+          const nowMs = Date.now();
+          const fp = `${eventType}:${nameStr}`;
+          if (fp === lastFp && nowMs - lastMs < 20) return;
+          lastFp = fp;
+          lastMs = nowMs;
+          emitReflexFireInternal(projectRoot, sched.id, {
+            fsEventType: eventType,
+            ...(nameStr.length > 0 ? { changedFilename: nameStr } : {}),
+            ...(options?.onReflexEvent !== undefined ? { onReflexEvent: options.onReflexEvent } : {}),
+          });
+        });
+        watcher.on('error', () => undefined);
+        if (typeof watcher.unref === 'function') {
+          watcher.unref();
+        }
+        activeAutonomyRegistry.set(regKey, {
+          key: regKey,
+          projectRoot,
+          scheduleId: sched.id,
+          kind: 'watch',
+          dispose: () => {
+            watcher.close();
+          },
+        });
+        rehydratedCount += 1;
+      } catch {
+        skippedCount += 1;
+      }
+      continue;
+    }
+    skippedCount += 1;
+  }
+  return { rehydratedCount, skippedCount };
+}
+
+export function getAutonomyDashboardSnapshot(projectRoot: string): {
+  schedules: Array<AutonomyScheduleDefinition & { activeInMemory: boolean }>;
+  events: AutonomyReflexEvent[];
+  activeCount: number;
+} {
+  const schedules = loadSchedules(projectRoot).map((s) => ({
+    ...s,
+    activeInMemory: activeAutonomyRegistry.has(makeScheduleRegistryKey(projectRoot, s.id)),
+  }));
+  const events = loadAutonomyEvents(projectRoot).slice(-50).reverse();
+  return {
+    schedules,
+    events,
+    activeCount: schedules.filter((s) => s.activeInMemory).length,
+  };
+}
+
+export function cancelAutonomyScheduleDirect(
+  projectRoot: string,
+  scheduleId: string,
+): { ok: boolean; cancelled: boolean } {
+  const regKey = makeScheduleRegistryKey(projectRoot, scheduleId);
+  const active = activeAutonomyRegistry.get(regKey);
+  if (active) {
+    try {
+      active.dispose();
+    } catch {
+      /* ignore */
+    }
+    activeAutonomyRegistry.delete(regKey);
+  }
+  const schedules = loadSchedules(projectRoot);
+  const target = schedules.find((s) => s.id === scheduleId);
+  if (!target && !active) {
+    return { ok: false, cancelled: false };
+  }
+  if (target) {
+    target.status = 'cancelled';
+    target.cancelledAt = new Date().toISOString();
+    saveSchedules(projectRoot, schedules);
+  }
+  return { ok: true, cancelled: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -1259,8 +1459,61 @@ function computeLexicalBm25Boost(
   return Number(score.toFixed(4));
 }
 
+const cachedBrainSqliteDbs = new Map<string, SqliteDatabaseSyncLike>();
+
+export function disposeAllBrainSqliteDbs(): number {
+  let closed = 0;
+  for (const [key, db] of cachedBrainSqliteDbs.entries()) {
+    try {
+      db.close();
+    } catch {
+      /* ignore */
+    }
+    cachedBrainSqliteDbs.delete(key);
+    closed += 1;
+  }
+  return closed;
+}
+
+function getOrOpenBrainSqliteDb(
+  sqliteMod: SqliteModuleLike,
+  brainDbPath: string,
+): SqliteDatabaseSyncLike {
+  const normKey = resolve(brainDbPath);
+  const existing = cachedBrainSqliteDbs.get(normKey);
+  if (existing) {
+    if (existsSync(normKey)) {
+      return existing;
+    }
+    try {
+      existing.close();
+    } catch {
+      /* ignore */
+    }
+    cachedBrainSqliteDbs.delete(normKey);
+  }
+  if (cachedBrainSqliteDbs.size >= 6) {
+    const oldestKey = cachedBrainSqliteDbs.keys().next().value;
+    if (typeof oldestKey === 'string') {
+      const oldestDb = cachedBrainSqliteDbs.get(oldestKey);
+      try {
+        oldestDb?.close();
+      } catch {
+        /* ignore */
+      }
+      cachedBrainSqliteDbs.delete(oldestKey);
+    }
+  }
+  const db = new sqliteMod.DatabaseSync(normKey);
+  initSqliteSchema(db);
+  cachedBrainSqliteDbs.set(normKey, db);
+  return db;
+}
+
 function initSqliteSchema(db: SqliteDatabaseSyncLike): void {
   db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS memory_meta (
       doc_id TEXT PRIMARY KEY,
@@ -1484,7 +1737,7 @@ const autonomyScheduleInputSchema = z.strictObject({
 });
 
 const memorySemanticSearchInputSchema = z.strictObject({
-  action: z.enum(['search', 'remember', 'forget', 'stats']).optional(),
+  action: z.enum(['search', 'remember', 'forget', 'stats', 'list']).optional(),
   query: z.string().min(1).max(2000).optional(),
   key: z.string().min(1).max(256).optional(),
   content: z.string().min(1).max(100_000).optional(),
@@ -3101,192 +3354,147 @@ export function embodimentAudioAutonomyTools(deps: EmbodimentToolsDeps = {}): To
           // Engine Path A: Native `node:sqlite` FTS5 + Metadata Table
           // -------------------------------------------------------------------
           if (sqliteMod !== null) {
-            let db: SqliteDatabaseSyncLike | null = null;
-            try {
-              db = new sqliteMod.DatabaseSync(brainDbPath);
-              initSqliteSchema(db);
+            const db = getOrOpenBrainSqliteDb(sqliteMod, brainDbPath);
 
-              if (action === 'remember') {
-                const { key, content } = parsed.data;
-                if (!key || !content) {
-                  return {
-                    ok: false,
-                    error: 'memory_semantic_search "remember" requires both key and content.',
-                  };
-                }
-                const tags = parsed.data.tags ?? [];
-                const nowIso = new Date().toISOString();
-                const sha256 = createHash('sha256')
-                  .update(`${key}\n${content}\n${tags.join(',')}`, 'utf8')
-                  .digest('hex');
-                const expandedTerms = expandBilingualSemanticTokens(
-                  `${key} ${content} ${tags.join(' ')}`,
-                ).join(' ');
-
-                upsertSqliteRecord(db, {
-                  docId: `${currentNormRoot}::mem::${key}`,
-                  key,
-                  content,
-                  tags,
-                  expandedTerms,
-                  projectRoot: currentNormRoot,
-                  source: 'remember',
-                  contentSha256: sha256,
-                  updatedAt: nowIso,
-                });
-
-                return {
-                  ok: true,
-                  data: {
-                    action: 'remember',
-                    engine: 'node:sqlite-fts5',
-                    key,
-                    tags,
-                    projectRoot: currentNormRoot,
-                    updatedAt: nowIso,
-                  },
-                };
-              }
-
-              if (action === 'forget') {
-                const { key } = parsed.data;
-                if (!key) {
-                  return {
-                    ok: false,
-                    error: 'memory_semantic_search "forget" requires key.',
-                  };
-                }
-
-                const targetRows =
-                  projectScope === 'current'
-                    ? db
-                        .prepare(
-                          'SELECT doc_id, fts_rowid FROM memory_meta WHERE key = ? AND project_root = ?',
-                        )
-                        .all(key, currentNormRoot)
-                    : db
-                        .prepare('SELECT doc_id, fts_rowid FROM memory_meta WHERE key = ?')
-                        .all(key);
-
-                for (const row of targetRows) {
-                  db.prepare('DELETE FROM memory_fts WHERE rowid = ?').run(
-                    Number(row['fts_rowid'] ?? 0),
-                  );
-                  db.prepare('DELETE FROM memory_meta WHERE doc_id = ?').run(
-                    String(row['doc_id'] ?? ''),
-                  );
-                }
-
-                return {
-                  ok: true,
-                  data: {
-                    action: 'forget',
-                    engine: 'node:sqlite-fts5',
-                    key,
-                    projectScope,
-                    deletedCount: targetRows.length,
-                    removed: targetRows.length > 0,
-                  },
-                };
-              }
-
-              // Auto-index <ctx.projectRoot>/.folderforge/memory/*.md before stats/search
-              syncMarkdownToSqlite(db, ctx.projectRoot);
-
-              if (action === 'stats') {
-                const totalRow = db
-                  .prepare('SELECT COUNT(*) AS cnt FROM memory_meta')
-                  .get();
-                const currentRow = db
-                  .prepare('SELECT COUNT(*) AS cnt FROM memory_meta WHERE project_root = ?')
-                  .get(currentNormRoot);
-                const projRow = db
-                  .prepare('SELECT COUNT(DISTINCT project_root) AS cnt FROM memory_meta')
-                  .get();
-                const mdRow = db
-                  .prepare(
-                    "SELECT COUNT(*) AS cnt FROM memory_meta WHERE source = 'markdown_file'",
-                  )
-                  .get();
-
-                return {
-                  ok: true,
-                  data: {
-                    action: 'stats',
-                    engine: 'node:sqlite-fts5',
-                    dbPath: brainDbPath,
-                    totalEntries: Number(totalRow?.['cnt'] ?? 0),
-                    currentProjectEntries: Number(currentRow?.['cnt'] ?? 0),
-                    distinctProjects: Number(projRow?.['cnt'] ?? 0),
-                    markdownIndexedEntries: Number(mdRow?.['cnt'] ?? 0),
-                  },
-                };
-              }
-
-              // action === 'search'
-              const query = parsed.data.query?.trim() ?? '';
-              if (!query) {
+            if (action === 'remember') {
+              const { key, content } = parsed.data;
+              if (!key || !content) {
                 return {
                   ok: false,
-                  error: 'memory_semantic_search "search" requires a non-empty query.',
+                  error: 'memory_semantic_search "remember" requires both key and content.',
                 };
               }
+              const tags = parsed.data.tags ?? [];
+              const nowIso = new Date().toISOString();
+              const sha256 = createHash('sha256')
+                .update(`${key}\n${content}\n${tags.join(',')}`, 'utf8')
+                .digest('hex');
+              const expandedTerms = expandBilingualSemanticTokens(
+                `${key} ${content} ${tags.join(' ')}`,
+              ).join(' ');
 
-              const matchExpr = buildSafeFts5MatchExpression(query);
-              if (!matchExpr) {
+              upsertSqliteRecord(db, {
+                docId: `${currentNormRoot}::mem::${key}`,
+                key,
+                content,
+                tags,
+                expandedTerms,
+                projectRoot: currentNormRoot,
+                source: 'remember',
+                contentSha256: sha256,
+                updatedAt: nowIso,
+              });
+
+              return {
+                ok: true,
+                data: {
+                  action: 'remember',
+                  engine: 'node:sqlite-fts5',
+                  key,
+                  tags,
+                  projectRoot: currentNormRoot,
+                  updatedAt: nowIso,
+                },
+              };
+            }
+
+            if (action === 'forget') {
+              const { key } = parsed.data;
+              if (!key) {
                 return {
-                  ok: true,
-                  data: {
-                    action: 'search',
-                    engine: 'node:sqlite-fts5',
-                    query,
-                    projectScope,
-                    results: [] as SemanticSearchHit[],
-                  },
+                  ok: false,
+                  error: 'memory_semantic_search "forget" requires key.',
                 };
               }
 
-              const rawRows =
+              const targetRows =
                 projectScope === 'current'
                   ? db
                       .prepare(
-                        `SELECT
-                          m.key AS key,
-                          m.content AS content,
-                          m.tags_json AS tags_json,
-                          m.expanded_terms AS expanded_terms,
-                          m.project_root AS project_root,
-                          m.source AS source,
-                          m.updated_at AS updated_at,
-                          bm25(memory_fts, 3.0, 2.0, 2.5, 0.2, 0.1) AS fts_rank
-                        FROM memory_fts
-                        JOIN memory_meta m ON m.fts_rowid = memory_fts.rowid
-                        WHERE memory_fts MATCH ? AND m.project_root = ?
-                        ORDER BY fts_rank ASC
-                        LIMIT ?`,
+                        'SELECT doc_id, fts_rowid FROM memory_meta WHERE key = ? AND project_root = ?',
                       )
-                      .all(matchExpr, currentNormRoot, limit * 3)
+                      .all(key, currentNormRoot)
+                  : db
+                      .prepare('SELECT doc_id, fts_rowid FROM memory_meta WHERE key = ?')
+                      .all(key);
+
+              for (const row of targetRows) {
+                db.prepare('DELETE FROM memory_fts WHERE rowid = ?').run(
+                  Number(row['fts_rowid'] ?? 0),
+                );
+                db.prepare('DELETE FROM memory_meta WHERE doc_id = ?').run(
+                  String(row['doc_id'] ?? ''),
+                );
+              }
+
+              return {
+                ok: true,
+                data: {
+                  action: 'forget',
+                  engine: 'node:sqlite-fts5',
+                  key,
+                  projectScope,
+                  deletedCount: targetRows.length,
+                  removed: targetRows.length > 0,
+                },
+              };
+            }
+
+            // Auto-index <ctx.projectRoot>/.folderforge/memory/*.md before stats/list/search
+            syncMarkdownToSqlite(db, ctx.projectRoot);
+
+            if (action === 'stats') {
+              const totalRow = db
+                .prepare('SELECT COUNT(*) AS cnt FROM memory_meta')
+                .get();
+              const currentRow = db
+                .prepare('SELECT COUNT(*) AS cnt FROM memory_meta WHERE project_root = ?')
+                .get(currentNormRoot);
+              const projRow = db
+                .prepare('SELECT COUNT(DISTINCT project_root) AS cnt FROM memory_meta')
+                .get();
+              const mdRow = db
+                .prepare(
+                  "SELECT COUNT(*) AS cnt FROM memory_meta WHERE source = 'markdown_file'",
+                )
+                .get();
+
+              return {
+                ok: true,
+                data: {
+                  action: 'stats',
+                  engine: 'node:sqlite-fts5',
+                  dbPath: brainDbPath,
+                  totalEntries: Number(totalRow?.['cnt'] ?? 0),
+                  currentProjectEntries: Number(currentRow?.['cnt'] ?? 0),
+                  distinctProjects: Number(projRow?.['cnt'] ?? 0),
+                  markdownIndexedEntries: Number(mdRow?.['cnt'] ?? 0),
+                },
+              };
+            }
+
+            if (action === 'list') {
+              const listRows =
+                projectScope === 'current'
+                  ? db
+                      .prepare(
+                        `SELECT key, content, tags_json, project_root, source, updated_at
+                         FROM memory_meta
+                         WHERE project_root = ?
+                         ORDER BY updated_at DESC
+                         LIMIT ?`,
+                      )
+                      .all(currentNormRoot, limit)
                   : db
                       .prepare(
-                        `SELECT
-                          m.key AS key,
-                          m.content AS content,
-                          m.tags_json AS tags_json,
-                          m.expanded_terms AS expanded_terms,
-                          m.project_root AS project_root,
-                          m.source AS source,
-                          m.updated_at AS updated_at,
-                          bm25(memory_fts, 3.0, 2.0, 2.5, 0.2, 0.1) AS fts_rank
-                        FROM memory_fts
-                        JOIN memory_meta m ON m.fts_rowid = memory_fts.rowid
-                        WHERE memory_fts MATCH ?
-                        ORDER BY fts_rank ASC
-                        LIMIT ?`,
+                        `SELECT key, content, tags_json, project_root, source, updated_at
+                         FROM memory_meta
+                         ORDER BY updated_at DESC
+                         LIMIT ?`,
                       )
-                      .all(matchExpr, limit * 3);
+                      .all(limit);
 
-              const queryExpandedTokens = expandBilingualSemanticTokens(query);
-              const hits: SemanticSearchHit[] = rawRows.map((r) => {
+              const items: SemanticSearchHit[] = listRows.map((r) => {
                 let parsedTags: string[] = [];
                 try {
                   const arr = JSON.parse(String(r['tags_json'] ?? '[]')) as unknown;
@@ -3296,39 +3504,42 @@ export function embodimentAudioAutonomyTools(deps: EmbodimentToolsDeps = {}): To
                 } catch {
                   parsedTags = [];
                 }
-
-                const ftsScore = Math.abs(Number(r['fts_rank'] ?? 0));
-                const keyStr = String(r['key'] ?? '');
-                const contentStr = String(r['content'] ?? '');
-                const expandedStr = String(r['expanded_terms'] ?? '');
-                const lexicalBoost = computeLexicalBm25Boost(
-                  queryExpandedTokens,
-                  {
-                    key: keyStr,
-                    content: contentStr,
-                    tags: parsedTags,
-                    expandedTerms: expandedStr,
-                  },
-                  64,
-                );
-                const combinedScore = Number((ftsScore * 10 + lexicalBoost).toFixed(4));
                 const rawSrc = String(r['source'] ?? 'remember');
                 const source: 'remember' | 'markdown_file' =
                   rawSrc === 'markdown_file' ? 'markdown_file' : 'remember';
-
                 return {
-                  key: keyStr,
-                  content: contentStr,
+                  key: String(r['key'] ?? ''),
+                  content: String(r['content'] ?? ''),
                   tags: parsedTags,
                   projectRoot: String(r['project_root'] ?? ''),
                   source,
                   updatedAt: String(r['updated_at'] ?? ''),
-                  score: combinedScore,
+                  score: 1,
                 };
               });
 
-              hits.sort((a, b) => b.score - a.score);
+              return {
+                ok: true,
+                data: {
+                  action: 'list',
+                  engine: 'node:sqlite-fts5',
+                  projectScope,
+                  results: items,
+                },
+              };
+            }
 
+            // action === 'search'
+            const query = parsed.data.query?.trim() ?? '';
+            if (!query) {
+              return {
+                ok: false,
+                error: 'memory_semantic_search "search" requires a non-empty query.',
+              };
+            }
+
+            const matchExpr = buildSafeFts5MatchExpression(query);
+            if (!matchExpr) {
               return {
                 ok: true,
                 data: {
@@ -3336,18 +3547,104 @@ export function embodimentAudioAutonomyTools(deps: EmbodimentToolsDeps = {}): To
                   engine: 'node:sqlite-fts5',
                   query,
                   projectScope,
-                  results: hits.slice(0, limit),
+                  results: [] as SemanticSearchHit[],
                 },
               };
-            } finally {
-              if (db !== null) {
-                try {
-                  db.close();
-                } catch {
-                  // Ignore close error.
-                }
-              }
             }
+
+            const rawRows =
+              projectScope === 'current'
+                ? db
+                    .prepare(
+                      `SELECT
+                        m.key AS key,
+                        m.content AS content,
+                        m.tags_json AS tags_json,
+                        m.expanded_terms AS expanded_terms,
+                        m.project_root AS project_root,
+                        m.source AS source,
+                        m.updated_at AS updated_at,
+                        bm25(memory_fts, 3.0, 2.0, 2.5, 0.2, 0.1) AS fts_rank
+                      FROM memory_fts
+                      JOIN memory_meta m ON m.fts_rowid = memory_fts.rowid
+                      WHERE memory_fts MATCH ? AND m.project_root = ?
+                      ORDER BY fts_rank ASC
+                      LIMIT ?`,
+                    )
+                    .all(matchExpr, currentNormRoot, limit * 3)
+                : db
+                    .prepare(
+                      `SELECT
+                        m.key AS key,
+                        m.content AS content,
+                        m.tags_json AS tags_json,
+                        m.expanded_terms AS expanded_terms,
+                        m.project_root AS project_root,
+                        m.source AS source,
+                        m.updated_at AS updated_at,
+                        bm25(memory_fts, 3.0, 2.0, 2.5, 0.2, 0.1) AS fts_rank
+                      FROM memory_fts
+                      JOIN memory_meta m ON m.fts_rowid = memory_fts.rowid
+                      WHERE memory_fts MATCH ?
+                      ORDER BY fts_rank ASC
+                      LIMIT ?`,
+                    )
+                    .all(matchExpr, limit * 3);
+
+            const queryExpandedTokens = expandBilingualSemanticTokens(query);
+            const hits: SemanticSearchHit[] = rawRows.map((r) => {
+              let parsedTags: string[] = [];
+              try {
+                const arr = JSON.parse(String(r['tags_json'] ?? '[]')) as unknown;
+                if (Array.isArray(arr)) {
+                  parsedTags = arr.map((item) => String(item));
+                }
+              } catch {
+                parsedTags = [];
+              }
+
+              const ftsScore = Math.abs(Number(r['fts_rank'] ?? 0));
+              const keyStr = String(r['key'] ?? '');
+              const contentStr = String(r['content'] ?? '');
+              const expandedStr = String(r['expanded_terms'] ?? '');
+              const lexicalBoost = computeLexicalBm25Boost(
+                queryExpandedTokens,
+                {
+                  key: keyStr,
+                  content: contentStr,
+                  tags: parsedTags,
+                  expandedTerms: expandedStr,
+                },
+                64,
+              );
+              const combinedScore = Number((ftsScore * 10 + lexicalBoost).toFixed(4));
+              const rawSrc = String(r['source'] ?? 'remember');
+              const source: 'remember' | 'markdown_file' =
+                rawSrc === 'markdown_file' ? 'markdown_file' : 'remember';
+
+              return {
+                key: keyStr,
+                content: contentStr,
+                tags: parsedTags,
+                projectRoot: String(r['project_root'] ?? ''),
+                source,
+                updatedAt: String(r['updated_at'] ?? ''),
+                score: combinedScore,
+              };
+            });
+
+            hits.sort((a, b) => b.score - a.score);
+
+            return {
+              ok: true,
+              data: {
+                action: 'search',
+                engine: 'node:sqlite-fts5',
+                query,
+                projectScope,
+                results: hits.slice(0, limit),
+              },
+            };
           }
 
           // -------------------------------------------------------------------
@@ -3452,6 +3749,32 @@ export function embodimentAudioAutonomyTools(deps: EmbodimentToolsDeps = {}): To
                   .length,
                 distinctProjects,
                 markdownIndexedEntries: allList.filter((r) => r.source === 'markdown_file').length,
+              },
+            };
+          }
+
+          if (action === 'list') {
+            const scopedList =
+              projectScope === 'current'
+                ? allList.filter((r) => r.projectRoot === currentNormRoot)
+                : [...allList];
+            scopedList.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            const items: SemanticSearchHit[] = scopedList.slice(0, limit).map((rec) => ({
+              key: rec.key,
+              content: rec.content,
+              tags: rec.tags,
+              projectRoot: rec.projectRoot,
+              source: rec.source,
+              updatedAt: rec.updatedAt,
+              score: 1,
+            }));
+            return {
+              ok: true,
+              data: {
+                action: 'list',
+                engine: 'pure-ts-jsonl-bm25',
+                projectScope,
+                results: items,
               },
             };
           }

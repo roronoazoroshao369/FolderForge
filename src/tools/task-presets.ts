@@ -170,5 +170,7 @@ export const TASK_PRESETS: Readonly<Record<string, readonly string[]>> = {
     'os_notify',
     'autonomy_schedule',
     'memory_semantic_search',
+    'archive_bundle',
+    'desktop_ground_and_act',
   ],
 };

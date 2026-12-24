@@ -21,7 +21,11 @@ export type LocalMcpClientId =
   | 'windsurf'
   | 'claude-code'
   | 'gemini-cli'
-  | 'codex-cli';
+  | 'codex-cli'
+  | 'cline'
+  | 'roo-code'
+  | 'zed'
+  | 'antigravity';
 
 export const ALL_LOCAL_MCP_CLIENT_IDS: readonly LocalMcpClientId[] = [
   'claude-desktop',
@@ -31,6 +35,10 @@ export const ALL_LOCAL_MCP_CLIENT_IDS: readonly LocalMcpClientId[] = [
   'claude-code',
   'gemini-cli',
   'codex-cli',
+  'cline',
+  'roo-code',
+  'zed',
+  'antigravity',
 ] as const;
 
 export interface McpBuiltinOAuthMetadata {
@@ -169,6 +177,30 @@ const CLIENT_DESCRIPTORS: Record<LocalMcpClientId, ClientDescriptor> = {
     id: 'codex-cli',
     label: 'OpenAI Codex CLI',
     kind: 'cli',
+    supportsNativeDeeplink: false,
+  },
+  cline: {
+    id: 'cline',
+    label: 'Cline (VS Code Agent)',
+    kind: 'desktop-ide',
+    supportsNativeDeeplink: false,
+  },
+  'roo-code': {
+    id: 'roo-code',
+    label: 'Roo Code (VS Code Agent)',
+    kind: 'desktop-ide',
+    supportsNativeDeeplink: false,
+  },
+  zed: {
+    id: 'zed',
+    label: 'Zed Editor',
+    kind: 'desktop-ide',
+    supportsNativeDeeplink: false,
+  },
+  antigravity: {
+    id: 'antigravity',
+    label: 'Google Antigravity IDE',
+    kind: 'desktop-ide',
     supportsNativeDeeplink: false,
   },
 };
@@ -333,6 +365,59 @@ export function resolveMcpClientConfigPath(
 
     case 'codex-cli':
       return pathApi.join(homeDir, '.codex', 'config.toml');
+
+    case 'cline':
+    case 'roo-code': {
+      const extStorageSubpath =
+        clientId === 'cline'
+          ? ['saoudrizwan.claude-dev', 'settings', 'cline_mcp_settings.json']
+          : ['rooveterinaryinc.roo-cline', 'settings', 'mcp_settings.json'];
+      if (platform === 'win32') {
+        const appData =
+          nonEmptyEnv(env, 'APPDATA') ?? pathApi.join(homeDir, 'AppData', 'Roaming');
+        return pathApi.join(
+          appData,
+          'Code',
+          'User',
+          'globalStorage',
+          ...extStorageSubpath,
+        );
+      }
+      if (platform === 'darwin') {
+        return pathApi.join(
+          homeDir,
+          'Library',
+          'Application Support',
+          'Code',
+          'User',
+          'globalStorage',
+          ...extStorageSubpath,
+        );
+      }
+      const xdgConfig =
+        nonEmptyEnv(env, 'XDG_CONFIG_HOME') ?? pathApi.join(homeDir, '.config');
+      return pathApi.join(
+        xdgConfig,
+        'Code',
+        'User',
+        'globalStorage',
+        ...extStorageSubpath,
+      );
+    }
+
+    case 'zed': {
+      if (platform === 'win32') {
+        const appData =
+          nonEmptyEnv(env, 'APPDATA') ?? pathApi.join(homeDir, 'AppData', 'Roaming');
+        return pathApi.join(appData, 'Zed', 'settings.json');
+      }
+      const xdgConfig =
+        nonEmptyEnv(env, 'XDG_CONFIG_HOME') ?? pathApi.join(homeDir, '.config');
+      return pathApi.join(xdgConfig, 'zed', 'settings.json');
+    }
+
+    case 'antigravity':
+      return pathApi.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json');
   }
 }
 
@@ -682,7 +767,12 @@ function readExistingClientServerInfo(
     }
 
     const root = parseJsonObjectLenient(raw);
-    const containerKey = clientId === 'vscode' ? 'servers' : 'mcpServers';
+    const containerKey =
+      clientId === 'vscode'
+        ? 'servers'
+        : clientId === 'zed'
+          ? 'context_servers'
+          : 'mcpServers';
     const container = root[containerKey];
     if (!isPlainObject(container)) {
       return { exists: false };
@@ -700,7 +790,7 @@ function readExistingClientServerInfo(
       } else if (typeof entry['url'] === 'string') {
         detectedUrl = entry['url'];
       }
-    } else if (clientId === 'windsurf') {
+    } else if (clientId === 'windsurf' || clientId === 'antigravity') {
       if (typeof entry['serverUrl'] === 'string') {
         detectedUrl = entry['serverUrl'];
       } else if (typeof entry['url'] === 'string') {
@@ -742,7 +832,7 @@ function readExistingClientServerInfo(
 }
 
 /**
- * Inspects all 7 local MCP clients on the host (or simulated `ctx`) without mutating disk.
+ * Inspects all 11 local MCP clients on the host (or simulated `ctx`) without mutating disk.
  */
 export function inspectLocalMcpClients(
   target: McpConnectionTarget,
@@ -761,7 +851,7 @@ export function inspectLocalMcpClients(
     const existing = readExistingClientServerInfo(clientId, configPath, serverName);
 
     const expectedUrl =
-      clientId === 'gemini-cli'
+      clientId === 'gemini-cli' || clientId === 'antigravity'
         ? (target.geminiMcpUrl ?? target.mcpUrl)
         : target.mcpUrl;
     const alreadyConfigured =
@@ -845,7 +935,7 @@ function buildJsonClientUpdatedContent(
   hadExistingEntry: boolean;
   bridgeScript?: { path: string; content: string };
 } {
-  const { platform, pathApi } = resolveHostContext(ctx);
+  const { pathApi } = resolveHostContext(ctx);
   const serverName = normalizeServerName(target.serverName);
   const bearer =
     target.bearerToken !== undefined && target.bearerToken.trim().length > 0
@@ -854,7 +944,12 @@ function buildJsonClientUpdatedContent(
   const authHeaders =
     bearer !== undefined ? { headers: { Authorization: `Bearer ${bearer}` } } : {};
 
-  const containerKey = clientId === 'vscode' ? 'servers' : 'mcpServers';
+  const containerKey =
+    clientId === 'vscode'
+      ? 'servers'
+      : clientId === 'zed'
+        ? 'context_servers'
+        : 'mcpServers';
   const prevContainerRaw = existingObj[containerKey];
   if (prevContainerRaw !== undefined && !isPlainObject(prevContainerRaw)) {
     throw new Error(
@@ -890,10 +985,46 @@ function buildJsonClientUpdatedContent(
       };
       break;
 
+    case 'cline':
+      serverEntry = {
+        type: 'streamableHttp',
+        url: target.mcpUrl,
+        disabled: false,
+        alwaysAllow: [],
+        ...authHeaders,
+      };
+      break;
+
+    case 'roo-code':
+      serverEntry = {
+        type: 'streamable-http',
+        url: target.mcpUrl,
+        disabled: false,
+        alwaysAllow: [],
+        ...authHeaders,
+      };
+      break;
+
+    case 'zed':
+      serverEntry = {
+        url: target.mcpUrl,
+        ...authHeaders,
+      };
+      break;
+
     case 'gemini-cli': {
       const geminiUrl = target.geminiMcpUrl ?? target.mcpUrl;
       serverEntry = {
         httpUrl: geminiUrl,
+        ...authHeaders,
+      };
+      break;
+    }
+
+    case 'antigravity': {
+      const geminiUrl = target.geminiMcpUrl ?? target.mcpUrl;
+      serverEntry = {
+        serverUrl: geminiUrl,
         ...authHeaders,
       };
       break;

@@ -57,6 +57,7 @@ function Shell() {
   const activeMcpSessions = status.data?.mcpRuntime?.activeSessions ?? 0;
   const inFlightCalls = status.data?.mcpRuntime?.inFlightRequests ?? 0;
   const activeTools = status.data?.tools?.active;
+  const pendingApprovals = status.data?.pendingApprovals ?? 0;
   const hasToken = Boolean(getToken());
   const activeLabel = tx(active.vi, active.en);
 
@@ -86,6 +87,7 @@ function Shell() {
         <nav aria-label="Primary navigation" className="flex flex-col gap-1">
           {NAV.map((item) => {
             const label = tx(item.vi, item.en);
+            const showPendingBadge = item.to === '/approvals' && pendingApprovals > 0;
             return (
               <NavLink
                 key={item.to}
@@ -104,7 +106,13 @@ function Shell() {
                   <item.icon size={15} aria-hidden />
                   <span className="truncate">{label}</span>
                 </span>
-                <span className="font-mono text-[11px] text-muted">{item.code}</span>
+                {showPendingBadge ? (
+                  <span className="rounded-[4px] border border-warn-border bg-warn-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold text-warn tabular-nums">
+                    {pendingApprovals}
+                  </span>
+                ) : (
+                  <span className="font-mono text-[11px] text-muted">{item.code}</span>
+                )}
               </NavLink>
             );
           })}
@@ -169,6 +177,7 @@ function Shell() {
             <nav className="flex flex-col gap-1 overflow-y-auto">
               {NAV.map((item) => {
                 const label = tx(item.vi, item.en);
+                const showPendingBadge = item.to === '/approvals' && pendingApprovals > 0;
                 return (
                   <NavLink
                     key={item.to}
@@ -187,7 +196,13 @@ function Shell() {
                       <item.icon size={15} aria-hidden />
                       {label}
                     </span>
-                    <span className="font-mono text-[11px] text-muted">{item.code}</span>
+                    {showPendingBadge ? (
+                      <span className="rounded-[4px] border border-warn-border bg-warn-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold text-warn tabular-nums">
+                        {pendingApprovals}
+                      </span>
+                    ) : (
+                      <span className="font-mono text-[11px] text-muted">{item.code}</span>
+                    )}
                   </NavLink>
                 );
               })}
@@ -219,6 +234,18 @@ function Shell() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {pendingApprovals > 0 ? (
+              <NavLink
+                to="/approvals"
+                className="inline-flex items-center gap-1.5 rounded-[4px] border border-warn-border bg-warn-surface px-2.5 py-1 font-mono text-[11px] font-semibold text-warn hover:bg-raised transition-colors tabular-nums"
+              >
+                <ListChecks size={12} aria-hidden />
+                <span>
+                  {pendingApprovals} {tx('chờ duyệt', 'pending')}
+                </span>
+              </NavLink>
+            ) : null}
+
             <NavLink
               to="/tools"
               title={tx(

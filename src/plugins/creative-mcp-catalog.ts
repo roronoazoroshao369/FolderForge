@@ -22,12 +22,18 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { AdapterDef } from '../core/types.js';
+import {
+  UNIVERSAL_MCP_EXTENSION_CATEGORIES,
+  UNIVERSAL_MCP_EXTENSION_PRESETS,
+  type UniversalMcpCategory,
+} from './universal-mcp-extension-presets.js';
 
 export type CreativeMcpCategory =
   | '3d-asset-shader'
   | 'game-engines'
   | '2d-pixel-ui'
-  | 'audio-voice-ai';
+  | 'audio-voice-ai'
+  | UniversalMcpCategory;
 
 export type CreativeMcpTransport = 'stdio' | 'http' | 'sse';
 
@@ -559,8 +565,18 @@ export const CREATIVE_MCP_CATALOG: readonly CreativeMcpPreset[] = [
   },
 ] as const;
 
+export const UNIVERSAL_MCP_CATEGORIES: readonly CreativeMcpCategoryMeta[] = [
+  ...CREATIVE_MCP_CATEGORIES,
+  ...UNIVERSAL_MCP_EXTENSION_CATEGORIES,
+] as const;
+
+export const UNIVERSAL_MCP_CATALOG: readonly CreativeMcpPreset[] = [
+  ...CREATIVE_MCP_CATALOG,
+  ...UNIVERSAL_MCP_EXTENSION_PRESETS,
+] as const;
+
 const PRESET_BY_ID = new Map<string, CreativeMcpPreset>(
-  CREATIVE_MCP_CATALOG.map((preset) => [preset.id, preset]),
+  UNIVERSAL_MCP_CATALOG.map((preset) => [preset.id, preset]),
 );
 
 const SAFE_MCP_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -582,11 +598,13 @@ export function getCreativeMcpPreset(presetId: string): CreativeMcpPreset | unde
 
 export function listCreativeMcpPresetsByCategory(
   category?: CreativeMcpCategory | 'all',
+  options?: { readonly includeUniversal?: boolean },
 ): CreativeMcpPreset[] {
+  const source = options?.includeUniversal ? UNIVERSAL_MCP_CATALOG : CREATIVE_MCP_CATALOG;
   if (!category || category === 'all') {
-    return [...CREATIVE_MCP_CATALOG];
+    return [...source];
   }
-  return CREATIVE_MCP_CATALOG.filter((preset) => preset.category === category);
+  return source.filter((preset) => preset.category === category);
 }
 
 /**
@@ -985,13 +1003,33 @@ export function redactSecretValue(value: string): string {
   return `${REDACTION_PREFIX}${value.slice(-4)}`;
 }
 
+const SECRET_PATH_SEGMENT_PATTERN =
+  /(?:^|\/)(?:k_[A-Za-z0-9_-]{6,}|ffoa_[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|eyJ[A-Za-z0-9_.-]{10,})(?:\/|$)/;
+
 function hasEmbeddedUrlSecret(value: string): boolean {
-  if (!/^https?:\/\//i.test(value)) return false;
+  const trimmed = value.trim();
+  const isSchemeUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed);
+  const isProtoRelative = trimmed.startsWith('//');
+  if (!isSchemeUrl && !isProtoRelative) return false;
   try {
-    const parsed = new URL(value);
+    const parsed = new URL(isProtoRelative ? `https:${trimmed}` : trimmed);
     if (parsed.username || parsed.password) return true;
-    for (const paramKey of parsed.searchParams.keys()) {
+    if (SECRET_PATH_SEGMENT_PATTERN.test(parsed.pathname)) return true;
+    for (const [paramKey, paramVal] of parsed.searchParams.entries()) {
       if (SECRET_KEY_PATTERN.test(paramKey)) return true;
+      if (VALUE_LOOKS_LIKE_TOKEN_PATTERN.test(paramVal.trim())) return true;
+    }
+    if (parsed.hash && parsed.hash.length > 1) {
+      const rawHash = parsed.hash.slice(1);
+      if (SECRET_KEY_PATTERN.test(rawHash) || VALUE_LOOKS_LIKE_TOKEN_PATTERN.test(rawHash)) {
+        return true;
+      }
+      const hashParams = new URLSearchParams(rawHash);
+      for (const [hk, hv] of hashParams.entries()) {
+        if (SECRET_KEY_PATTERN.test(hk) || VALUE_LOOKS_LIKE_TOKEN_PATTERN.test(hv.trim())) {
+          return true;
+        }
+      }
     }
     return false;
   } catch {
@@ -1315,8 +1353,12 @@ function redactMountedEntry(
   };
 }
 
+export interface PublicMcpHubSnapshotOptions {
+  readonly includeUniversal?: boolean;
+}
+
 /**
- * Produce a browser-safe snapshot of the 16-preset Creative MCP Catalog + mounted servers.
+ * Produce a browser-safe snapshot of the Creative / Universal MCP Catalog + mounted servers.
  * All secret `env` and `headers` values are redacted to `'••••' + val.slice(-4)`.
  */
 export function publicMcpHubSnapshot(
@@ -1329,7 +1371,15 @@ export function publicMcpHubSnapshot(
     | ReadonlyArray<McpHubCapabilityLike>
     | { readonly capabilities?: ReadonlyArray<McpHubCapabilityLike> }
     | null,
+  options?: PublicMcpHubSnapshotOptions,
 ): McpHubSnapshot {
+  const catalogSource = options?.includeUniversal
+    ? UNIVERSAL_MCP_CATALOG
+    : CREATIVE_MCP_CATALOG;
+  const categorySource = options?.includeUniversal
+    ? UNIVERSAL_MCP_CATEGORIES
+    : CREATIVE_MCP_CATEGORIES;
+
   const state = loadMcpHubState(projectRoot);
   const statusMap = normalizeAdapterStatusMap(adapterStatuses);
   const capabilityMap = normalizeCapabilityMap(hostCapabilities);
@@ -1350,7 +1400,7 @@ export function publicMcpHubSnapshot(
   }
 
   const detectedCapIds = new Set<string>();
-  const presets: PublicCreativeMcpPreset[] = CREATIVE_MCP_CATALOG.map((preset) => {
+  const presets: PublicCreativeMcpPreset[] = catalogSource.map((preset) => {
     const mountedEntry =
       publicMountedById.get(preset.id) ??
       mountedList.find((item) => item.presetId === preset.id);
@@ -1430,14 +1480,14 @@ export function publicMcpHubSnapshot(
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
     summary: {
-      totalPresets: CREATIVE_MCP_CATALOG.length,
+      totalPresets: catalogSource.length,
       mountedCount: activeMounted.length,
       mountedPresetCount,
       customMountedCount,
       hostDetectedCount: detectedCapIds.size,
       facadeToolSlotsUsed,
     },
-    categories: CREATIVE_MCP_CATEGORIES,
+    categories: categorySource,
     presets,
     mounted: mountedList,
     customMounted: customMountedList,

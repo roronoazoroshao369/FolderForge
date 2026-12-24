@@ -52,6 +52,8 @@ export const GEMINI_MAX_ADVERTISED_TOOLS = 85;
 
 const GEMINI_PRIORITY_TOOLS: readonly string[] = [
   ...ADAPTIVE_SURFACE_TOOLS,
+  'archive_bundle',
+  'desktop_ground_and_act',
   'vision_ocr',
   'web_search',
   'web_fetch_clean',
@@ -122,14 +124,25 @@ export function curateGeminiSurfaceTools(
     selected.push(tool);
   };
 
-  for (const priorityName of GEMINI_PRIORITY_TOOLS) {
-    tryPush(byName.get(priorityName));
+  // 1. Always lock in the essential core coding & gateway spine first (~33 tools).
+  for (const coreName of ADAPTIVE_SURFACE_TOOLS) {
+    tryPush(byName.get(coreName));
   }
-  // Always prioritize mounted 2-slot child MCP facades (`*__list_tools`, `*__call_tool`).
+  for (const gatewayName of gatewayNames) {
+    tryPush(byName.get(gatewayName));
+  }
+
+  // 2. Guarantee every mounted 2-slot Child MCP Facade (`*__list_tools`, `*__call_tool`)
+  // gets advertised BEFORE auxiliary static tools so mounting 7+ Hub servers never truncates facades.
   for (const tool of candidateTools) {
     if (tool.name.endsWith('__list_tools') || tool.name.endsWith('__call_tool')) {
       tryPush(tool);
     }
+  }
+
+  // 3. Fill remaining slots up to 85 with curated sensory/embodiment/creative priority tools, then any remaining candidates.
+  for (const priorityName of GEMINI_PRIORITY_TOOLS) {
+    tryPush(byName.get(priorityName));
   }
   for (const tool of candidateTools) {
     if (selected.length >= GEMINI_MAX_ADVERTISED_TOOLS) break;

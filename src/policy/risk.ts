@@ -426,4 +426,8 @@ export const TOOL_RISK: Record<string, RiskLevel> = {
   os_notify: 'LOW',
   autonomy_schedule: 'MEDIUM',
   memory_semantic_search: 'LOW',
+
+  // Wave 8 Embodied OS & Archive tools
+  archive_bundle: 'MEDIUM',
+  desktop_ground_and_act: 'HIGH',
 };

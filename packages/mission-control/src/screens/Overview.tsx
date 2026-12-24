@@ -33,6 +33,7 @@ import type {
   StatusSnapshot,
   TunnelRecord,
 } from '../types';
+import { LiveActivityStreamPanel } from '../LiveActivityStreamPanel';
 
 interface ManagedIsolation {
   id: string;
@@ -276,6 +277,8 @@ export function OverviewScreen() {
           </div>
         </Card>
       ) : null}
+
+      {typeof window !== 'undefined' ? <LiveActivityStreamPanel /> : null}
 
       {mcpRuntime ? (
         <Card

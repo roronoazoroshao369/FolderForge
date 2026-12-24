@@ -9,6 +9,7 @@ import {
   Terminal,
   Wrench,
   X,
+  Zap,
 } from 'lucide-react';
 import { api } from '../api';
 import { useApi } from '../hooks';
@@ -31,6 +32,8 @@ import type {
   ToolRecord,
   ToolsCatalog,
 } from '../types';
+import { BrainAndReflexStudio } from '../BrainAndReflexStudio';
+import { ToolPlaygroundModal } from '../ToolPlaygroundModal';
 
 export interface CapabilitiesSnapshot {
   data: CapabilityManifest | null;
@@ -219,6 +222,7 @@ export function ToolsCatalogView({
   onFilterChange: (value: string) => void;
 }) {
   const { locale, tx } = useI18n();
+  const [playgroundTool, setPlaygroundTool] = useState<ToolRecord | null>(null);
   const observed = Array.isArray(catalog.data?.tools) ? catalog.data.tools : null;
   const stale = catalog.error !== null;
   const tools = observed ?? [];
@@ -270,6 +274,8 @@ export function ToolsCatalogView({
           'Complete AI sensory and motor registry, mapped across host capabilities and governed tool groups.',
         )}
       />
+
+      {typeof window !== 'undefined' ? <BrainAndReflexStudio /> : null}
 
       {stale && (observed !== null || presets.length > 0) ? (
         <p role="status" className="m-0 text-sm text-muted">
@@ -563,25 +569,49 @@ export function ToolsCatalogView({
                   </span>
                 </h3>
                 <div className="flex flex-wrap gap-1.5">
-                  {list.map((t) => (
-                    <span
-                      key={t.name}
-                      title={t.description ?? t.name}
-                      className={cx(
-                        'inline-flex items-center gap-1.5 rounded-[4px] border border-border/70 bg-well px-2.5 py-1 font-mono text-[11px] text-fg hover:border-border-strong hover:bg-raised transition-colors border-l-2',
-                        t.mutates ? 'border-l-warn' : 'border-l-accent',
-                      )}
-                    >
-                      <span className="break-all">{t.name}</span>
-                      <RiskBadge risk={t.risk} />
-                    </span>
-                  ))}
+                  {list.map((t) =>
+                    typeof window !== 'undefined' ? (
+                      <button
+                        key={t.name}
+                        type="button"
+                        onClick={() => setPlaygroundTool(t)}
+                        title={t.description ? `${t.description} (${tx('Nhấp để chạy thử', 'Click to run in Playground')})` : t.name}
+                        className={cx(
+                          'inline-flex items-center gap-1.5 rounded-[4px] border border-border/70 bg-well px-2.5 py-1 font-mono text-[11px] text-fg hover:border-accent-border hover:bg-raised transition-colors border-l-2 cursor-pointer',
+                          t.mutates ? 'border-l-warn' : 'border-l-accent',
+                        )}
+                      >
+                        <Zap size={11} className="text-accent shrink-0" aria-hidden />
+                        <span className="break-all">{t.name}</span>
+                        <RiskBadge risk={t.risk} />
+                      </button>
+                    ) : (
+                      <span
+                        key={t.name}
+                        title={t.description ?? t.name}
+                        className={cx(
+                          'inline-flex items-center gap-1.5 rounded-[4px] border border-border/70 bg-well px-2.5 py-1 font-mono text-[11px] text-fg hover:border-border-strong hover:bg-raised transition-colors border-l-2',
+                          t.mutates ? 'border-l-warn' : 'border-l-accent',
+                        )}
+                      >
+                        <span className="break-all">{t.name}</span>
+                        <RiskBadge risk={t.risk} />
+                      </span>
+                    ),
+                  )}
                 </div>
               </div>
             ))}
           </div>
         )}
       </Card>
+
+      {typeof window !== 'undefined' ? (
+        <ToolPlaygroundModal
+          tool={playgroundTool}
+          onClose={() => setPlaygroundTool(null)}
+        />
+      ) : null}
     </div>
   );
 }

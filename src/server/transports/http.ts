@@ -87,6 +87,12 @@ export interface HttpTransportOptions {
   corsOrigins?: string[];
   /** Idle session lifetime in ms before the transport session is expired. */
   sessionTtlMs?: number;
+  /** Periodic SSE `: keepalive` interval in ms to prevent Cloudflare 100s stream drops (default 20000; 0 disables). */
+  sseKeepaliveMs?: number;
+  /** Automatically recover stateless/read-only calls when a Web AI connector presents an expired Mcp-Session-Id (default true). */
+  recoverWebAiSessions?: boolean;
+  /** Optional predicate deciding whether a `tools/call` on a stale Web AI session is read-only/safe to execute statelessly. */
+  canAutoRecoverToolCall?: (name: string, args: Record<string, unknown>) => boolean;
 }
 
 import { detectTunnelExposure, type TunnelExposure } from '../tunnel-exposure.js';
@@ -514,6 +520,114 @@ function fenceOAuthGetStream(res: ServerResponse, expiresAtMs: number): void {
   };
 }
 
+const DEFAULT_SSE_KEEPALIVE_MS = 20_000;
+
+/**
+ * Emit periodic SSE comment frames (`: keepalive\n\n`) on HTTP 200 `text/event-stream`
+ * responses so reverse proxies and Cloudflare Tunnels (100s idle drop) keep long-lived
+ * notification streams and heavy tool calls alive indefinitely.
+ */
+function attachSseKeepalive(res: ServerResponse, intervalMs: number): void {
+  if (!Number.isFinite(intervalMs) || intervalMs <= 0) return;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const cleanup = (): void => {
+    if (timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+    res.off('close', cleanup);
+    res.off('finish', cleanup);
+  };
+  res.once('close', cleanup);
+  res.once('finish', cleanup);
+
+  const origWriteHead = res.writeHead.bind(res);
+  res.writeHead = (
+    status: number,
+    statusMessageOrHeaders?: string | OutgoingHttpHeaders | OutgoingHttpHeader[],
+    headers?: OutgoingHttpHeaders | OutgoingHttpHeader[],
+  ): ServerResponse => {
+    const result = typeof statusMessageOrHeaders === 'string'
+      ? origWriteHead(status, statusMessageOrHeaders, headers)
+      : origWriteHead(status, statusMessageOrHeaders);
+    if (status === 200 && timer === undefined) {
+      const hdrObj = typeof statusMessageOrHeaders === 'object' && statusMessageOrHeaders !== null && !Array.isArray(statusMessageOrHeaders)
+        ? statusMessageOrHeaders
+        : typeof headers === 'object' && headers !== null && !Array.isArray(headers)
+          ? headers
+          : undefined;
+      let ct = String(res.getHeader('content-type') ?? '');
+      if (!ct && hdrObj) {
+        for (const [k, v] of Object.entries(hdrObj)) {
+          if (k.toLowerCase() === 'content-type' && v !== undefined) {
+            ct = Array.isArray(v) ? v.join(';') : String(v);
+            break;
+          }
+        }
+      }
+      if (ct.toLowerCase().includes('text/event-stream')) {
+        timer = setInterval(() => {
+          if (res.destroyed || res.writableEnded) {
+            cleanup();
+            return;
+          }
+          try {
+            res.write(': keepalive\n\n');
+          } catch {
+            cleanup();
+          }
+        }, Math.max(1_000, Math.floor(intervalMs)));
+        timer.unref();
+      }
+    }
+    return result;
+  };
+}
+
+const STATELESS_SAFE_RPC_METHODS = new Set<string>([
+  'initialize',
+  'notifications/initialized',
+  'notifications/cancelled',
+  'ping',
+  'tools/list',
+  'prompts/list',
+  'prompts/get',
+  'resources/list',
+  'resources/templates/list',
+  'resources/read',
+]);
+
+function isStatelessRecoverableRpcPayload(
+  payload: unknown,
+  canAutoRecoverToolCall?: (name: string, args: Record<string, unknown>) => boolean,
+): boolean {
+  const packets = Array.isArray(payload) ? payload : [payload];
+  if (packets.length === 0) return false;
+  for (const item of packets) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const msg = item as Record<string, unknown>;
+    const method = typeof msg['method'] === 'string' ? msg['method'] : '';
+    if (!method) return false;
+    if (STATELESS_SAFE_RPC_METHODS.has(method)) continue;
+    if (method === 'tools/call' && canAutoRecoverToolCall) {
+      const params =
+        msg['params'] && typeof msg['params'] === 'object' && !Array.isArray(msg['params'])
+          ? (msg['params'] as Record<string, unknown>)
+          : {};
+      const toolName = typeof params['name'] === 'string' ? params['name'] : '';
+      const toolArgs =
+        params['arguments'] && typeof params['arguments'] === 'object' && !Array.isArray(params['arguments'])
+          ? (params['arguments'] as Record<string, unknown>)
+          : {};
+      if (toolName && canAutoRecoverToolCall(toolName, toolArgs)) {
+        continue;
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
 /** Bind the MCP server to a hardened Streamable HTTP transport with durable sessions. */
 export async function startHttpTransport(
   makeMcpServer: (
@@ -836,6 +950,7 @@ export async function startHttpTransport(
           // when no Mcp-Session-Id was supplied. Fence that exchange as well.
           fenceOAuthGetStream(res, credentialCheck.expiresAtMs);
         }
+        attachSseKeepalive(res, opts.sseKeepaliveMs ?? DEFAULT_SSE_KEEPALIVE_MS);
         await transport.handleRequest(req, res, parsedBody);
       } finally {
         managedScope?.close();
@@ -919,8 +1034,10 @@ export async function startHttpTransport(
     credentialSha256?: string,
     credentialCheck?: RequestCredentialCheck,
     surfaceProfile?: 'gemini',
+    allowWebAiSessionRecovery = false,
   ): Promise<void> => {
     if (!requireRequestAuthority(res, credentialCheck)) return;
+    attachSseKeepalive(res, opts.sseKeepaliveMs ?? DEFAULT_SSE_KEEPALIVE_MS);
     const principal = boundProjectId === undefined
       ? verifiedPrincipal
       : { ...verifiedPrincipal, projectId: boundProjectId };
@@ -930,6 +1047,30 @@ export async function startHttpTransport(
       if (!session || session.authorizationContext !== authorizationContext(principal) ||
           session.surfaceProfile !== surfaceProfile ||
           (managedAuthority && session.verifiedCredentialSha256 !== credentialSha256)) {
+        if (
+          !session &&
+          allowWebAiSessionRecovery &&
+          opts.recoverWebAiSessions !== false &&
+          req.method === 'POST'
+        ) {
+          let candidateBody: unknown;
+          try {
+            candidateBody = await readJsonBody(req);
+          } catch (error) {
+            writeJson(res, 400, {
+              jsonrpc: '2.0',
+              id: null,
+              error: { code: -32700, message: error instanceof SyntaxError ? 'Invalid JSON request body' : String(error) },
+            });
+            return;
+          }
+          if (isStatelessRecoverableRpcPayload(candidateBody, opts.canAutoRecoverToolCall)) {
+            delete req.headers['mcp-session-id'];
+            res.setHeader('x-folderforge-session-recovered', 'stateless-read');
+            await handleStateless(req, res, principal, candidateBody, credentialSha256, credentialCheck, surfaceProfile);
+            return;
+          }
+        }
         writeJson(res, 404, {
           jsonrpc: '2.0',
           id: null,
@@ -1415,12 +1556,30 @@ export async function startHttpTransport(
             ? createHash('sha256').update(verifiedCredential).digest('hex')
             : undefined;
         const check = builtinExpiryCheck;
+        const allowWebAiSessionRecovery =
+          isSecretPathMatch || isGeminiSurface || Boolean(check);
         if (check) {
           await withOAuthRequestExpiry(check.expiresAtMs, () =>
-            handleMcp(req, res, agentPrincipalFromCredential(verifiedCredential), credDigest, check, effectiveSurfaceProfile)
+            handleMcp(
+              req,
+              res,
+              agentPrincipalFromCredential(verifiedCredential),
+              credDigest,
+              check,
+              effectiveSurfaceProfile,
+              allowWebAiSessionRecovery,
+            )
           );
         } else {
-          await handleMcp(req, res, agentPrincipalFromCredential(verifiedCredential), credDigest, undefined, effectiveSurfaceProfile);
+          await handleMcp(
+            req,
+            res,
+            agentPrincipalFromCredential(verifiedCredential),
+            credDigest,
+            undefined,
+            effectiveSurfaceProfile,
+            allowWebAiSessionRecovery,
+          );
         }
         return;
       }

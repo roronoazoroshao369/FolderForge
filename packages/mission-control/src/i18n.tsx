@@ -17,8 +17,11 @@ function detectInitialLocale(explicit?: Locale): Locale {
   // isolated renderToStaticMarkup observation suites remain 100% deterministic.
   if (typeof window === 'undefined') return 'en';
   try {
-    const saved = window.localStorage?.getItem(LOCALE_STORAGE_KEY);
-    if (saved === 'vi' || saved === 'en') return saved;
+    const storage = window.localStorage;
+    if (storage && typeof storage.getItem === 'function') {
+      const saved = storage.getItem(LOCALE_STORAGE_KEY);
+      if (saved === 'vi' || saved === 'en') return saved;
+    }
   } catch {
     /* ignore storage restrictions */
   }
@@ -40,7 +43,10 @@ export function I18nProvider(props: { initialLocale?: Locale; children: ReactNod
     setLocaleState(next);
     if (typeof window !== 'undefined') {
       try {
-        window.localStorage?.setItem(LOCALE_STORAGE_KEY, next);
+        const storage = window.localStorage;
+        if (storage && typeof storage.setItem === 'function') {
+          storage.setItem(LOCALE_STORAGE_KEY, next);
+        }
       } catch {
         /* ignore storage restrictions */
       }
