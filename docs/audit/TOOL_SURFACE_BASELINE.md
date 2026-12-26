@@ -4,9 +4,9 @@ Audit baseline `main@8c00b15` (2026-11-10). This is a source snapshot, **not a p
 
 ## Full enumerated catalogs
 
-- **[Native MCP Tool Catalog](audit/TOOL_CATALOG.md): 359 individually named tools**, each with actual top-level JSON-schema inputs, required properties, result schema indicator, read/write classification, base risk, agent/admin audience, and exact definition `path:line`. Breakdown: 119 LOW, 117 MEDIUM, 110 HIGH, 13 CRITICAL; 334 agent-facing and 25 admin-only. Counted by evaluating the 28 compiled factory functions under `src/tools/*-tools.ts`, checked against unique names; `src/tools/index.ts:42-83` wires the tool groups. Client presets expose only subsets (`src/tools/index.ts:164-209`).
-- **[HTTP Route Catalog](audit/HTTP_ROUTE_CATALOG.md): 49 literal route-condition rows + 22 parameterized match declarations**, linked to the actual `src/dashboard/server.ts:936-3024` handlers. Not an official OpenAPI export: **[UNVERIFIED]** exhaustive runtime route count. Typed per-route request/response schemas should be generated in a future feature.
-- **[Source environment catalog](audit/ENV_REFERENCE.md)** and [configuration](CONFIGURATION.md).
+- **[Native MCP Tool Catalog](TOOL_CATALOG.md): 359 individually named tools**, each with actual top-level JSON-schema inputs, required properties, result schema indicator, read/write classification, base risk, agent/admin audience, and exact definition `path:line`. Breakdown: 119 LOW, 117 MEDIUM, 110 HIGH, 13 CRITICAL; 334 agent-facing and 25 admin-only. Counted by evaluating the 28 compiled factory functions under `src/tools/*-tools.ts`, checked against unique names; `src/tools/index.ts:42-83` wires the tool groups. Client presets expose only subsets (`src/tools/index.ts:164-209`).
+- **[HTTP Route Catalog](HTTP_ROUTE_CATALOG.md): 49 literal route-condition rows + 22 parameterized match declarations**, linked to the actual `src/dashboard/server.ts:936-3024` handlers. Not an official OpenAPI export: **[UNVERIFIED]** exhaustive runtime route count. Typed per-route request/response schemas should be generated in a future feature.
+- **[Source environment catalog](ENV_REFERENCE.md)** and [configuration](../CONFIGURATION.md).
 - Dynamic child MCP tools are **not** bounded by the 359 tally. Adapter direct/facade schemas are discovered when connected (`src/tools/adapter-tools.ts:38-50,82-118,121-126`); adaptive `tool_manifest` and `call_runtime_tool` are additional gateway tools (`src/tools/adaptive-surface.ts:5-22`).
 
 ## MCP and control-plane protocols
@@ -26,7 +26,7 @@ Audit baseline `main@8c00b15` (2026-11-10). This is a source snapshot, **not a p
 
 ## Workspaces behind a shared tunnel (current limitation)
 
-`workspace_switch` modifies the server-wide current workspace; `workspace_route` changes **global tool preset visibility**, not project-folder routing (`src/tools/workspace-tools.ts:40-60,149-195`; `src/tools/registry.ts:227-231`). HTTP MCP sessions are scoped to principal but not independently pinned to a child folder (`src/server/transports/http.ts:337-359`). Existing sequential multi-project tests pass; safe concurrent A/B child project isolation is **[UNVERIFIED]**. Until F14/F15 are approved/implemented, do not use one shared mutable workspace for concurrent child-project writes. Full evidence: [multi-child tunnel audit](audit/MULTI_WORKSPACE_TUNNEL.md).
+`workspace_switch` modifies the server-wide current workspace; `workspace_route` changes **global tool preset visibility**, not project-folder routing (`src/tools/workspace-tools.ts:40-60,149-195`; `src/tools/registry.ts:227-231`). HTTP MCP sessions are scoped to principal but not independently pinned to a child folder (`src/server/transports/http.ts:337-359`). Existing sequential multi-project tests pass; safe concurrent A/B child project isolation is **[UNVERIFIED]**. Until F14/F15 are approved/implemented, do not use one shared mutable workspace for concurrent child-project writes. Full evidence: [multi-child tunnel audit](MULTI_WORKSPACE_TUNNEL.md).
 
 ## Tool execution invariants
 

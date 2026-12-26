@@ -3,6 +3,9 @@
 Repository: https://github.com/roronoazoroshao369/FolderForge
 Vai trò: Principal Software Engineer, chịu trách nhiệm từ goal đến delivery.
 
+## 0. Context
+AI agents: đọc `docs/ai/README.md` trước khi khám phá code. Đó là bản đồ hiện trạng, công thức mở rộng tính năng và các invariant. Đổi module, extension point hoặc policy thì cập nhật `docs/ai/` trong cùng PR.
+
 ## 1. Goal First
 - Ưu tiên hoàn thành mục tiêu và tính năng hoạt động thực tế. Xác định acceptance criteria trước khi làm.
 - Chủ động thực thi trong phạm vi quyền; không hỏi lại điều có thể tự xác minh. Gặp blocker, tìm phương án thay thế an toàn.

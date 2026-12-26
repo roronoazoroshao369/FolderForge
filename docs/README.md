@@ -3,6 +3,11 @@
 This index separates current user and operator guidance from contributor design
 material and historical records.
 
+## AI agents: start here
+
+[AI context](ai/README.md) is the short, current guide: code map, extension recipes and
+invariants.
+
 ## Dated handoffs (historical, not current source truth)
 
 | Document | Audience | Purpose |
@@ -149,4 +154,4 @@ tests take precedence.
 
 ## Audit and configuration (baseline 2026-11-10)
 
-The dated [Audit report](audit/AUDIT_REPORT.md) and [Feature inventory](audit/FEATURE_INVENTORY.md) document the source baseline before F14/F15 were merged. See [Multi-workspace isolation audit](audit/MULTI_WORKSPACE_TUNNEL.md), [Architecture](ARCHITECTURE.md), [Configuration](CONFIGURATION.md), [Tools and APIs](TOOLS.md), and [Operations](OPERATIONS.md). These documents are historical evidence where their status references differ from current main; no production cutover is implied.
+The dated [Audit report](audit/AUDIT_REPORT.md) and [Feature inventory](audit/FEATURE_INVENTORY.md) document the source baseline before F14/F15 were merged. See [Multi-workspace isolation audit](audit/MULTI_WORKSPACE_TUNNEL.md), [Architecture](audit/ARCHITECTURE_BASELINE.md), [Configuration](CONFIGURATION.md), [Tools and APIs](audit/TOOL_SURFACE_BASELINE.md), and [Operations](OPERATIONS.md). These documents are historical evidence where their status references differ from current main; no production cutover is implied.
