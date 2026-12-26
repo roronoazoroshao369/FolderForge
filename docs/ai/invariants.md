@@ -68,6 +68,7 @@ inside handlers. Activation is refused while project-bound operations are runnin
 | Tool-count assertion fails | The exact count is also asserted in one unit test. |
 | SPA change not visible | Mission Control build was skipped: its dependencies are missing. |
 | Dozens of files show as modified on Windows | Executable-bit difference. Check with `git -c core.filemode=false status`. |
+| A test comparing exact file text fails only on Windows | `core.autocrlf` checked the file out with CRLF. |
 | A file changes on checkout on Windows or macOS | Two tracked names differ only by case. |
 | Test uses stale code | Direct `vitest` runs skip the build that `npm test` performs. |
 | Policy default differs from the README table | The code default in `src/runtime/config.ts` is authoritative; flags and config override it. |
