@@ -41,6 +41,11 @@ semantic versioning.
   Worker processes under one UID are not OS-level filesystem isolation.
 - No deployment, publishing, credential change, or host registry migration.
 
+## [3.2.5] - 2026-12-29
+
+- Build the CLI and Mission Control from a Git checkout with `node scripts/setup.mjs`.
+- Follow the illustrated English and Vietnamese guides to test a read, configure a client and inspect audit events.
+
 ## [3.2.4] - 2026-10-16
 
 ### Fixed

@@ -1,6 +1,6 @@
 {
   "name": "@musashishao/folderforge",
-  "version": "3.2.4",
+  "version": "3.2.5",
   "description": "Local MCP server, CLI and web dashboard for managing AI coding agents, project permissions, approvals and audit logs.",
   "keywords": [
     "mcp",

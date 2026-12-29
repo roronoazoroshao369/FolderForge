@@ -10,11 +10,14 @@ when you need the reason behind a past decision. Where prose and code disagree, 
 
 ## Current handoff
 
-**2026-12-29 · Windows · Node 26.14.0 · npm 11.21.3.** The visual guide on
-branch **docs/visual-guide** starts at GitHub and local `main` (`86032393`). Start with `git status -sb`,
+**2026-12-29 · Windows · Node 26.14.0 · npm 11.21.3.** The Git installation guide
+and GitHub release candidate build on `main` at `ee772123`. Start with `git status -sb`,
 `git worktree list` and [the source quick start](../../README.md#from-source).
 
 ### What changed
+
+- Git checkout setup in `scripts/setup.mjs`, English and Vietnamese onboarding, changelog and package metadata. PASS on a separate Windows clone with cached dependencies: `node scripts/setup.mjs`, then `node scripts/smoke-stdio.mjs` (Unicode file read). PASS: visual guide tests below plus release-integrity and release-preflight (35 tests).
+- BLOCKED pending exact-commit CI. Check the self-hosted `org-ci-linux` runner and all jobs on the merged SHA before pushing an annotated tag per [release procedure](../releasing.md). GitHub only. Preserve other worktrees and local Dependabot recovery refs under `refs/backup/20261229/`.
 
 - Visual guide refresh in `README.md`, `HUONG_DAN_CHAY_TOAN_TAP.md`, `docs/mission-control.md`, `docs/images/`, `package.json` and this file. Playwright captured the local dashboard on a readonly fixture at 1440 and 390 px. No pipeline or Fleet provisioning was run.
 

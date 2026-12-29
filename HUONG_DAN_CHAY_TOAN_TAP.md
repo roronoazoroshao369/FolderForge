@@ -12,17 +12,16 @@ FolderForge kết nối ứng dụng AI với thư mục dự án qua MCP. Bạn
 
 ## 1. Thử đọc tệp an toàn
 
-Cần Git, Node.js 22 hoặc 24 và npm. Từ thư mục gốc chứa `package.json`, chạy lần lượt các lệnh sau. Nếu chỉ cần CLI, có thể bỏ qua lệnh cài phụ thuộc cho Mission Control.
+Cài Git và Node.js 22 hoặc 24. Nếu đã tải dự án bằng Git, mở terminal ngay trong thư mục FolderForge và chạy hai dòng cuối. Script thiết lập dùng npm đi kèm Node để cài thư viện theo tệp khóa và build từ mã nguồn Git.
 
 ```sh
-npm ci --ignore-scripts
-npm --prefix packages/mission-control ci --ignore-scripts
-npm run build
-node dist/main.js --version
-npm run smoke:stdio
+git clone https://github.com/roronoazoroshao369/FolderForge.git
+cd FolderForge
+node scripts/setup.mjs
+node scripts/smoke-stdio.mjs
 ```
 
-Kiểm tra phiên bản in ra, sau đó tìm `"ok": true` và `"toolCall": "file_read"`. Bài thử tạo một kho Git tạm, gọi MCP để đọc tệp rồi tự dọn dữ liệu. Không cần tài khoản AI hay mở cổng mạng.
+Tìm `"ok": true` và `"toolCall": "file_read"`. Bài thử tạo một kho Git tạm, gọi MCP để đọc tệp rồi tự dọn dữ liệu. Không cần tài khoản AI hay mở cổng mạng.
 
 ### Kết nối ứng dụng AI cục bộ
 
