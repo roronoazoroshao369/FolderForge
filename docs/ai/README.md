@@ -10,12 +10,15 @@ when you need the reason behind a past decision. Where prose and code disagree, 
 
 ## Current handoff
 
-**2026-12-29 · Windows · Node 26.14.0 · npm 11.21.3.** The goal is to reproduce a
-source build and a governed MCP read from the checkout alone. The handoff on
-`chore/ai-handoff` builds on local `main` at `78555687`. Start with `git status -sb`,
+**2026-12-29 · Windows · Node 26.14.0 · npm 11.21.3.** The visual guide on
+branch **docs/visual-guide** starts at GitHub and local `main` (`86032393`). Start with `git status -sb`,
 `git worktree list` and [the source quick start](../../README.md#from-source).
 
 ### What changed
+
+- Visual guide refresh in `README.md`, `HUONG_DAN_CHAY_TOAN_TAP.md`, `docs/mission-control.md`, `docs/images/`, `package.json` and this file. Playwright captured the local dashboard on a readonly fixture at 1440 and 390 px. No pipeline or Fleet provisioning was run.
+
+Baseline at `86032393`
 
 - `README.md`, `AGENTS.md` and this guide now route a new agent to the smoke and next task.
   `.gitignore`, `.dockerignore` and `package.json` exclude local state and environment files.
@@ -27,7 +30,13 @@ source build and a governed MCP read from the checkout alone. The handoff on
   and `src/tunnels/tunnel-providers.ts` preserve transport and filtering behavior.
   MCP tests now check the [wire response](architecture.md#request-pipeline).
 
-### Local evidence
+### Visual guide checks
+
+PASS from the root (161 Markdown files, Unicode read, 21 tests). Reproduce with `npm run docs:check`, `npm run smoke:stdio` and `npm exec --offline -- vitest run tests/unit/readme-owner-onboarding.test.ts tests/unit/ai-docs.test.ts tests/unit/mission-control-dist.test.ts tests/unit/package-compatibility.test.ts`.
+
+PASS: `npm pack --dry-run --ignore-scripts --offline --json` included the Vietnamese guide and all four images. Full verification was not repeated for this documentation change.
+
+### Baseline evidence
 
 Commands below ran from the root. The two `npm ci` commands used the offline cache
 with `--ignore-scripts --no-audit --no-fund --offline`.
@@ -64,10 +73,7 @@ npm exec --offline -- vitest run tests/unit/ai-docs.test.ts tests/unit/readme-ow
   assumptions from Windows PATH lookup. Require both suites on Windows and Linux.
   Preserve an installed shell, handle stale configuration, and verify one exit notification,
   real output and non-consuming `peek`. Keep platform security checks intact.
-- **P1 · Integration blocked.** GitHub `main` at `dfe4a4f6` and local `main` had no
-  common ancestor, though the local root commit `da5d1d76` has the same tree as
-  `dfe4a4f6`. The configured `origin` was unavailable. Confirm provenance before
-  integration. The release identity assertion in `tests/unit/npm-trusted-publisher-identity.test.ts`
+- **P1 · Release identity.** The configured `origin` was unavailable. Check GitHub directly. The release identity assertion in `tests/unit/npm-trusted-publisher-identity.test.ts`
   also names a different owner from `package.json`. Verify the trusted publishing configuration
   before any release. Leave the pre-existing `refs/heads/docs/ai-context` and
   `refs/heads/feat/session-workspaces` worktrees intact. The latter has uncommitted work.

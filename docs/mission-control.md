@@ -6,6 +6,24 @@ It is served by the existing dashboard process and reads the same runtime
 store, process manager, isolation manager, and tool registry used by MCP calls.
 It does not create a second execution path.
 
+## Find your screen
+
+On your first visit, follow [First-run Overview](#first-run-overview).
+Use the language switch to match the navigation labels below.
+
+| English | Tiếng Việt | What to do here |
+| --- | --- | --- |
+| Overview | Tổng quan | Check activity and worktree health. |
+| Fleet | Máy trạm Fleet | Choose a folder and start an AI instance. |
+| Tools & Senses | Công cụ & Giác quan | Inspect available tools and their inputs. |
+| Tunnels | Cổng Tunnels | Review remote access and tunnel providers. |
+| Workspaces | Thư mục làm việc | Inspect workspace folders. |
+| Plugins | Kho Plugins & MCP | Browse plugins and MCP integrations. |
+| Pipelines & Undo | Chuỗi Tự Động & Undo | Review workflows and available undo actions. |
+| Approvals | Phê duyệt | Inspect pending requests before allowing or denying them. |
+| Audit | Nhật ký Audit | Trace recent actions and their outcomes. |
+| Settings & MCP | Cài đặt & MCP | Check runtime settings and MCP configuration. |
+
 ## What it shows
 
 `GET /mission-control` returns one bounded, redacted snapshot containing:
@@ -190,14 +208,14 @@ execution; a VS Code extension is not required.
 ## First-run AI Fleet: one clear action
 
 Open the authenticated (signed) Dashboard link and go to **Fleet**.
-For first-time setup, the server selects its already-allowed project folder:
-the quick-start panel shows **AI workspace** and the selected folder rather
-than asking for a Unix path or a Browse dialog up front. Choose
-**Create & Start AI Fleet** to request an authenticated MCP Fleet with its
-scoped permissions. Use **Change folder** only when the suggested workspace
-is not the intended one; the normal folder input and Browse remain available
-then. If the server cannot determine a permitted default, the manual
-selector opens automatically. Selecting a path never expands allowed roots.
+
+1. Check the full path under **AI workspace**. The suggested folder can be
+   an OS root, which may cover far more than your project.
+2. If needed, select **Change folder** (Đổi thư mục khác) and type or browse
+   to the specific project directory. If no default is available, the folder
+   input opens automatically.
+3. Verify the path before choosing **Create & Start AI Fleet** (Tạo & Chạy Máy
+   Trạm AI Ngay). Check the instance status in **Fleet** before connecting a client.
 
 The signed owner Dashboard link (or a genuinely verified SSH owner session)
 is still required for host-enabled Fleet creation. An anonymous localhost
