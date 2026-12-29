@@ -5,7 +5,6 @@ import {
   constants,
   existsSync,
   lstatSync,
-  mkdirSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -19,6 +18,7 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'no
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { discoverOsRoots } from '../core/os-root.js';
+import { defaultShell, quoteShellArg, shellCommandArgs, shellSpawnOptions } from '../core/shell.js';
 import { defaultConfig, loadConfig } from '../runtime/config.js';
 import type { AdapterDef, FolderForgeConfig } from '../core/types.js';
 import { readFolderForgeVersion } from '../core/version.js';
@@ -197,14 +197,25 @@ function runReadOnly(command: string, args: string[], cwd: string, env: NodeJS.P
   stderr: string;
   status: number | null;
 } {
-  const isWindowsScript = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(command);
-  const result = spawnSync(command, args, {
+  // Batch shims need cmd.exe. Node's shell option joins argv without quoting
+  // the executable, breaking the standard Windows install under Program Files.
+  const shell = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(command)
+    ? defaultShell('win32', env)
+    : undefined;
+  const parts = [command, ...args];
+  if (shell && parts.some(part => /["%!\r\n]/.test(part))) {
+    return { ok: false, stdout: '', stderr: 'Unsafe batch probe argument.', status: null };
+  }
+  const argv = shell
+    ? shellCommandArgs(shell, parts.map(part => quoteShellArg(shell, part)).join(' '))
+    : args;
+  const result = spawnSync(shell ?? command, argv, {
     cwd,
     env,
     encoding: 'utf8',
     timeout: 15_000,
     windowsHide: true,
-    ...(isWindowsScript ? { shell: env.ComSpec ?? env.COMSPEC ?? 'cmd.exe' } : {}),
+    ...(shell ? shellSpawnOptions(shell) : {}),
   });
   return {
     ok: result.status === 0 && result.error === undefined,

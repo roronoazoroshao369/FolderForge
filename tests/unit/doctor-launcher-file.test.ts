@@ -26,6 +26,8 @@ describe('Doctor launcher file resolution', () => {
     ].join('\n'));
     const report = await runDoctor({
       projectRoot: root, env: { PATH: path, PATHEXT: '.CMD' },
+      // The capability inventory has its own probes, independent of launcher resolution.
+      capabilityDeps: { exec: () => ({ ok: false, stdout: '', stderr: '', status: 1 }) },
       portProbe: async () => ({ ok: true, evidence: 'fixture' }), binaryProbe: () => false,
       playwrightProbe: () => ({ packagePath: '', executablePath: '', exists: false }),
       adapterProbe: async () => ({ command, args: [], cwd: root, source: 'custom', tools: 1 }),
@@ -84,6 +86,14 @@ describe('Doctor launcher file resolution', () => {
     expect(item('adapter.desktopCommander')?.status).toBe('pass');
     expect(item('package-manager.npm')?.evidence).toContain(expected);
     // The real version probe is mocked; its selected path observes resolution without executing a fixture.
-    expect(vi.mocked(spawnSync).mock.calls.map(([program]) => program)).toEqual([expected]);
+    expect(spawnSync).toHaveBeenCalledTimes(1);
+    if (process.platform === 'win32') {
+      expect(spawnSync).toHaveBeenCalledWith(
+        'cmd.exe', ['/d', '/s', '/c', `""${expected}" "--version""`],
+        expect.objectContaining({ windowsVerbatimArguments: true }),
+      );
+    } else {
+      expect(spawnSync).toHaveBeenCalledWith(expected, ['--version'], expect.any(Object));
+    }
   });
 });

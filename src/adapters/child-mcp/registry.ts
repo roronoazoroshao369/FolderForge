@@ -182,7 +182,7 @@ function resolveRemoteTransport(def: Partial<ExtendedAdapterDef>): RemoteMcpTran
   if (def.transport === 'stdio') {
     return null;
   }
-  if (Boolean(def.url)) {
+  if (def.url) {
     return 'http';
   }
   return null;

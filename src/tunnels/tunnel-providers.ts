@@ -77,8 +77,12 @@ export interface ProviderDownloadSpec {
   targetExecutableName: string;
 }
 
-const ANSI_ESCAPE_PATTERN =
-  /\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const ESC = '\x1b';
+const BEL = '\x07';
+const ANSI_ESCAPE_PATTERN = new RegExp(
+  String.raw`${ESC}\[[0-9;?]*[a-zA-Z]|${ESC}\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\)`,
+  'g',
+);
 
 const REDIRECT_STATUS_CODES = new Set<number>([301, 302, 303, 307, 308]);
 const MAX_DOWNLOAD_REDIRECTS = 6;

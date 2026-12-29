@@ -1,11 +1,90 @@
 # AI context: start here
 
 FolderForge (`@musashishao/folderforge`) is a local-first MCP server and CLI that turns a
-project folder into a governed workspace for AI coding agents. TypeScript, ESM, Node 22+.
+project folder into a governed workspace for AI coding agents. TypeScript and ESM.
+Use Node 22 or 24 for the [supported matrix](../compatibility.md).
 
 This folder is the current-state guide. Dated files under `docs/audit/`, `docs/status/`,
 `docs/handoffs/`, `docs/continuation/` and `docs/HANDOFF.md` are history. Read them only
 when you need the reason behind a past decision. Where prose and code disagree, code wins.
+
+## Current handoff
+
+**2026-12-29 · Windows · Node 26.14.0 · npm 11.21.3.** The goal is to reproduce a
+source build and a governed MCP read from the checkout alone. The handoff on
+`chore/ai-handoff` builds on local `main` at `78555687`. Start with `git status -sb`,
+`git worktree list` and [the source quick start](../../README.md#from-source).
+
+### What changed
+
+- `README.md`, `AGENTS.md` and this guide now route a new agent to the smoke and next task.
+  `.gitignore`, `.dockerignore` and `package.json` exclude local state and environment files.
+  Git retains `.env.example`. See `tests/unit/gitignore.test.ts` for regression checks.
+- `src/doctor/index.ts` quotes Windows batch probes. `src/operator/trusted-host-store.ts`
+  avoids an infinite Windows directory walk on first use. POSIX parent sync and
+  owner checks remain mandatory. `packages/mission-control/index.html` uses local fonts.
+- Lint fixes in `src/adapters/child-mcp/registry.ts`, `src/server/transports/http.ts`
+  and `src/tunnels/tunnel-providers.ts` preserve transport and filtering behavior.
+  MCP tests now check the [wire response](architecture.md#request-pipeline).
+
+### Local evidence
+
+Commands below ran from the root. The two `npm ci` commands used the offline cache
+with `--ignore-scripts --no-audit --no-fund --offline`.
+
+| Status | Observation |
+| --- | --- |
+| PASS | `npm run build` produced `dist/main.js` and the SPA. `node dist/main.js --version` matched the package. |
+| PASS | `npm run smoke:stdio` read a Unicode file. `npm run smoke:http` checked 401, authenticated reads and a structured command failure. |
+| PASS | `node dist/main.js doctor --project <fixture> --json` exited 0. Adding `--config <fixture>/missing.yaml` for a nonexistent file exited 2. `node dist/main.js --stdio --http` exited 1. |
+| PASS | A separate SDK client ran the README's readonly stdio command. It read a sample, denied `.env.local` and reported a missing file. |
+| PASS | `npm run typecheck`, `npm run lint` (4 errors before), `npm run architecture:check` (200 files, no cycles or violations), `npm run docs:check` (161 files). |
+| PASS | Independent read-only walkthrough found the entry point, smoke, outstanding work and acceptance checks. |
+| PASS | Detached copy with the local changes built and passed `npm run smoke:stdio`. `npm pack --dry-run --ignore-scripts --offline --json` excluded exactly the three empty nested probes added for this test (449 → 446 paths). |
+| PASS | Local Playwright probe on cached Chromium 159 at 1280×900 and 390×844. Audit loading, empty, simulated 503, filter and details worked. External stylesheet requests fell from three to zero per viewport across three loads. |
+| PASS | The focused command below passed in the detached copy (127 passed, 3 skipped). The first-use storage regression timed out before the fix and passed afterward, including wrong-owner rejection. |
+| FAIL | Nine selected Vitest files on `78555687` had 10 failures. After fixes, 71 passed, 5 shell tests failed, 1 skipped. The three doctor and two MCP failures cleared. |
+| FAIL | `npm run verify` with `npm_config_offline=true` finished in 629 s. Vitest reported 3,021 passed, 148 failed and 345 skipped across 343 files. The original full run stalled during first-use storage setup, so the full failure set cannot be attributed to the baseline. |
+| BLOCKED | `git fetch --prune origin` and `git ls-remote --heads origin` exited 128. Direct GitHub inspection found `main` and five Dependabot branches. No PR or merge. |
+| NOT TESTED | Required Linux Node 22/24 CI, pinned pixel comparisons, a Docker image build, production services and release. |
+
+<details>
+<summary>Reproduce the focused run after building (one command from the root)</summary>
+
+```bash
+npm exec --offline -- vitest run tests/unit/ai-docs.test.ts tests/unit/readme-owner-onboarding.test.ts tests/unit/gitignore.test.ts tests/unit/mission-control-dist.test.ts tests/unit/doctor.test.ts tests/unit/doctor-launcher-file.test.ts tests/unit/tunnel-providers.test.ts tests/unit/unlimited-concurrent-ai.test.ts tests/unit/schema-lock.test.ts tests/unit/child-mcp-http-client.test.ts tests/integration/dashboard-trusted-host-consent.test.ts tests/unit/package-compatibility.test.ts tests/unit/policy-pipeline.test.ts
+```
+
+</details>
+
+### Next work and risks
+
+- **P1 · Windows shell.** Run `npx vitest run tests/unit/config-shell-fallback.test.ts tests/unit/process-spawn-error.test.ts`.
+  Start at `src/core/shell.ts` and `src/managers/process-manager.ts`. Separate POSIX fixture
+  assumptions from Windows PATH lookup. Require both suites on Windows and Linux.
+  Preserve an installed shell, handle stale configuration, and verify one exit notification,
+  real output and non-consuming `peek`. Keep platform security checks intact.
+- **P1 · Integration blocked.** GitHub `main` at `dfe4a4f6` and local `main` had no
+  common ancestor, though the local root commit `da5d1d76` has the same tree as
+  `dfe4a4f6`. The configured `origin` was unavailable. Confirm provenance before
+  integration. The release identity assertion in `tests/unit/npm-trusted-publisher-identity.test.ts`
+  also names a different owner from `package.json`. Verify the trusted publishing configuration
+  before any release. Leave the pre-existing `refs/heads/docs/ai-context` and
+  `refs/heads/feat/session-workspaces` worktrees intact. The latter has uncommitted work.
+  Inspect [Windows filename and mode differences](invariants.md#traps) before staging.
+- **P1 · Host permissions.** `tests/integration/dashboard-trusted-host-consent.test.ts`
+  now completes on Windows. `tests/integration/ssh-one-click-fleet.test.ts` and
+  `tests/unit/trusted-host-store.test.ts` still report SSH root and scope failures.
+  Check fixture paths and OS permission semantics on Linux and Windows before
+  claiming support. Never relax the owner checks to get a green run.
+- **P2 · CLI startup.** In the isolated checkout, different argument tests hit the
+  2 s process limit in `tests/unit/cli-and-doctor-regression.test.ts`. Four direct
+  probes returned the expected errors in 1.78–2.00 s. Profile startup on an idle
+  supported host before changing either the imports or the timeout.
+- **P2 · Other suite failures.** Triage the remaining groups separately, including
+  isolation, tunnels, release provenance and the missing `listenUrl` helper in
+  `tests/unit/multiproject-gateway.test.ts`. Reproduce each on a supported runtime
+  before changing product behavior. Keep the full verification gate open.
 
 ## Read what your task needs
 
@@ -18,26 +97,23 @@ when you need the reason behind a past decision. Where prose and code disagree, 
 | Run the server or connect a client | [README.md](../../README.md) |
 | Operate a specific feature | [Documentation index](../README.md) |
 
-## Commands
+## Verification from the repository root
 
-```bash
-npm ci --ignore-scripts
-npm run build              # adapter-godot, Mission Control (if installed), tsc, assets
-npm run dev -- --project . --stdio
-npx vitest run tests/unit/schema-lock.test.ts     # one test file
-npm run verify             # typecheck, lint, architecture check, all tests
-npm run docs:check         # Markdown links, anchors, headings, fences
-```
+After [installing and building](../../README.md#from-source), choose the checks for your change.
+In PowerShell use `npm.cmd` or `npx.cmd` if script execution is restricted.
 
-`npm test` runs `npm run build` first through `pretest`. `npx vitest run <file>` does not,
-so rebuild yourself when a test loads `dist/`.
+| Command | Expected result |
+| --- | --- |
+| `npm run smoke:stdio` | Client initializes, discovers and calls `file_read`. Missing worktree checks pass. |
+| `npm run smoke:http` | Loopback fixture rejects an unauthenticated call with 401 and accepts valid credentials. |
+| `npx vitest run tests/unit/ai-docs.test.ts` | Source map, paths, handoff and size checks pass. |
+| `npm run docs:check` | Markdown and package version checks pass. |
+| `npm run verify` | Typecheck, lint, architecture and `npm test` all pass. Stops at the first failed stage. |
 
-Mission Control has its own dependencies. Without them the build skips it silently:
-
-```bash
-npm --prefix packages/mission-control install
-npm run build:mission-control
-```
+`npm test` rebuilds through `pretest`. Direct Vitest runs skip that step. Rebuild if a
+test loads `dist/`. Both smokes use temporary projects. HTTP also runs process fixtures.
+Keep signed URLs and `.folderforge/` private. The one-click launcher provisions Fleet
+with broad host access, so use the stdio smoke for routine onboarding.
 
 ## Five facts that prevent most mistakes
 
@@ -45,8 +121,9 @@ npm run build:mission-control
    it is listed there.
 2. Path checks are not automatic. A handler that takes a path must resolve it itself.
 3. Only `shell_exec` and `process_start` get the destructive-command filter.
-4. A tool without an explicit risk and without an entry in `src/policy/risk.ts` is `MEDIUM`,
-   which runs without approval in `safe` and `dev`.
+4. A tool with neither an explicit risk nor a `src/policy/risk.ts` entry defaults to `MEDIUM`.
+   In `safe` and `dev` it normally runs without approval. Check explicit deny and
+   approval rules in the [policy decision order](invariants.md#policy-decision-order).
 5. Keep tool counts out of prose. Read them from the registry.
 
 ## Keeping this folder true

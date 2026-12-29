@@ -168,10 +168,13 @@ async function deleteMcpSession(
   return parseMcpResponse(res);
 }
 
-function extractToolPayload(body: Record<string, unknown> | undefined): Record<string, unknown> {
+function successfulToolPayload(body: Record<string, unknown> | undefined): Record<string, unknown> {
   const result = body?.result as
     | { isError?: boolean; content?: Array<{ type?: string; text?: string }> }
     | undefined;
+  // MCP signals failure on the envelope. Data-bearing text blocks omit the internal ok flag.
+  expect(body).not.toHaveProperty('error');
+  expect(result?.isError ?? false).toBe(false);
   const blocks = result?.content ?? [];
   for (let i = blocks.length - 1; i >= 0; i -= 1) {
     const block = blocks[i];
@@ -333,7 +336,8 @@ describe('Unlimited Concurrent AI Agents & Unrestricted Sensory/Tool Access', ()
               protocolVersion: '2025-06-18',
               capabilities: {},
               clientInfo: {
-                name: agent.name,
+                // Telemetry should remove ASCII controls and retain the actual name.
+                name: index === 0 ? `\u0000${agent.name}\u001f\u007f` : agent.name,
                 version: agent.version,
               },
             },
@@ -410,7 +414,7 @@ describe('Unlimited Concurrent AI Agents & Unrestricted Sensory/Tool Access', ()
             },
           });
           expect(callReply.status).toBe(200);
-          expect(extractToolPayload(callReply.body)).toMatchObject({ ok: true });
+          expect(successfulToolPayload(callReply.body)).toMatchObject({ data: { active: true } });
           return callReply;
         }),
       );
@@ -730,14 +734,9 @@ describe('Unlimited Concurrent AI Agents & Unrestricted Sensory/Tool Access', ()
 
       expect(writeA.status).toBe(200);
       expect(writeB.status).toBe(200);
-      expect(extractToolPayload(writeA.body)).toMatchObject({
-        ok: true,
-        data: { written: true },
-      });
-      expect(extractToolPayload(writeB.body)).toMatchObject({
-        ok: true,
-        data: { written: true },
-      });
+      for (const reply of [writeA, writeB]) {
+        expect(successfulToolPayload(reply.body)).toMatchObject({ data: { written: true } });
+      }
 
       const fileAPath = join(tempRoot, 'scene-agent-a.svg');
       const fileBPath = join(tempRoot, 'scene-agent-b.svg');

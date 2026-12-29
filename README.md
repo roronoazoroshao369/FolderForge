@@ -2,9 +2,11 @@
 
 > Turn a local project folder into a governed MCP workspace for AI coding agents.
 
-> **Product direction (not a shipped capability claim):** [Universal Agent Goal Map](docs/strategy/UNIVERSAL_AGENT_GOALMAP_2026-11-15.md) — the free, unlimited, full-capability execution body for any authorized AI agent: coding/live E2E, real computer use, Blender editable creative workflows and Godot playtest/build. Current capabilities and limits remain as documented below; no claim of complete Full Access, desktop, Blender or independent ten-agent isolation. [Roadmap](docs/strategy/UNIVERSAL_AGENT_ROADMAP_2026-11-15.md) · [Task ledger](tasks/universal-agent-todo.md) · [Stable continuation](docs/continuation/MASTER_PROMPT.md).
+**Working from a checkout?** Start with the [source quick start](#from-source).
+AI agents should read [AGENTS.md](AGENTS.md), the [AI guide](docs/ai/README.md)
+and the [current handoff](docs/ai/README.md#current-handoff) before changing files.
 
-[![CI](https://github.com/roronoazoroshao/FolderForge/actions/workflows/ci.yml/badge.svg)](https://github.com/roronoazoroshao/FolderForge/actions/workflows/ci.yml)
+[![CI](https://github.com/roronoazoroshao369/FolderForge/actions/workflows/ci.yml/badge.svg)](https://github.com/roronoazoroshao369/FolderForge/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@musashishao/folderforge)](https://www.npmjs.com/package/@musashishao/folderforge)
 [![Node](https://img.shields.io/node/v/@musashishao/folderforge)](package.json)
 [![License](https://img.shields.io/npm/l/@musashishao/folderforge)](LICENSE)
@@ -14,6 +16,12 @@ client can inspect files, search code, run governed commands, use Git and build
 tools, and optionally connect browser, database, plugin, workflow, and Godot
 capabilities. Path restrictions, risk policy, approvals, secret redaction, resource
 and protocol safeguards, and audit logging remain enforced on the server side.
+
+The [Universal Agent Goal Map](docs/strategy/UNIVERSAL_AGENT_GOALMAP_2026-11-15.md),
+[roadmap](docs/strategy/UNIVERSAL_AGENT_ROADMAP_2026-11-15.md) and
+[task ledger](tasks/universal-agent-todo.md) describe product direction.
+Full Access, desktop, Blender and independent ten-agent isolation still need
+workflow-specific evidence.
 
 ## Remote-SSH: authenticated owner one-click Fleet access
 
@@ -238,7 +246,7 @@ reaped automatically on the next start, while a port held by a foreign
 process yields an actionable error instead of a bare EADDRINUSE.
 
 See [docs/adr-0012-mission-control-control-plane.md](docs/adr-0012-mission-control-control-plane.md)
-for the design. The former [Agent Council](docs/agent-council.md) is historical, not an active runtime or independent review authority. Agent Loops and Responses orchestration are retired; legacy dashboard links redirect to Fleet. See the [current continuation](docs/continuation/CURRENT_CONTEXT.md) for source integration evidence and remaining gates.
+for the design. The former [Agent Council](docs/agent-council.md) is historical, not an active runtime or independent review authority. Agent Loops and Responses orchestration are retired; legacy dashboard links redirect to Fleet. See the [December integration record](docs/continuation/CURRENT_CONTEXT.md) for historical evidence.
 
 ### ChatGPT through OpenAI Secure MCP Tunnel
 
@@ -393,9 +401,9 @@ FolderForge treats the agent as capable but not fully trusted.
   symlink/junction, and protected-directory checks.
 - Commands and tools are classified by risk and evaluated under `readonly`,
   `safe`, `dev`, or `danger` policy.
-- In `safe` and `dev`, high-risk and critical actions may require a separate
-  administrator approval. Agent MCP clients cannot approve their own requests
-  or elevate policy.
+- In `safe` and `dev`, `CRITICAL` actions are denied. `HIGH` actions require a
+  matching approval. Explicit rules can deny calls or require approval at lower
+  risk levels. Agent MCP clients cannot approve their own requests or elevate policy.
 - Arguments, output, approvals, diagnostics, and audit records use bounded secret
   redaction.
 - HTTP defaults to loopback. Non-loopback use requires explicit authentication.
@@ -450,7 +458,7 @@ to `X-API-Key`. For ChatGPT/Auth0 and external authorization-server setup, use:
 | Flag | Alias | Description | Default |
 |---|---|---|---|
 | `--tools-preset <id>` | | Filter advertised tools: `vibe`, `vibe-lite`, `readonly`, `full`, `godot`, `adaptive` (small core + governed `call_runtime_tool` gateway) | `vibe` |
-| `--http` | | Enable HTTP transport (in addition to stdio) | off |
+| `--http` | | Select HTTP transport. Mutually exclusive with `--stdio` | off |
 | `--stdio` | | Enable stdio transport | on |
 | `--port <n>` | | HTTP listen port | `7331` |
 | `--host <h>` | | HTTP bind host | `127.0.0.1` |
@@ -459,7 +467,7 @@ to `X-API-Key`. For ChatGPT/Auth0 and external authorization-server setup, use:
 | `--api-key <csv>` | | One or more API keys accepted in `X-API-Key` header | — |
 | `--require-auth` | | Refuse requests that have no valid credential | off |
 | `--allow-unauthenticated-tunnel` | | Bypass the tunnel-exposure guard (see [Security](docs/security.md)) | off |
-| `--policy <mode>` | | Risk policy: `readonly`, `safe`, `dev`, `danger` | `dev` |
+| `--policy <mode>` | | Risk policy: `readonly`, `safe`, `dev`, `danger` | `safe` |
 | `--dangerously-allow-critical` | | Deprecated no-op retained for compatibility; `danger` already bypasses approvals | off |
 | `--project <path>` | `-p` | Workspace root | `cwd` |
 | `--config <path>` | `-c` | Config file path | auto-detect |
@@ -479,7 +487,7 @@ folderforge --project . --stdio --tools-preset vibe
 folderforge --project . --stdio --tools-preset vibe-lite
 folderforge --project . --stdio --tools-preset readonly
 folderforge --project . --stdio --tools-preset full
-folderforge --project . --stdio --tools-preset adaptive   # ~25-tool core + call_runtime_tool gateway
+folderforge --project . --stdio --tools-preset adaptive   # core + call_runtime_tool gateway
 ```
 
 You can also enable groups or individual tools. Run `folderforge --help` and see
@@ -501,29 +509,40 @@ checks.
 
 ## From source
 
+Use Git and Node.js 22 or 24 with npm. Run these commands from the checkout root.
+The second install includes the Mission Control UI. A CLI-only build can skip it.
+
 ```bash
-git clone https://github.com/roronoazoroshao369/FolderForge.git
-cd FolderForge
 npm ci --ignore-scripts
+npm --prefix packages/mission-control ci --ignore-scripts
 npm run build
-npm test
 node dist/main.js --version
+npm run smoke:stdio
 ```
 
-During development:
+Expect `folderforge` followed by the package version, then `"ok": true` and
+`"toolCall": "file_read"`. The smoke starts the built server with a temporary
+Git fixture, reads a Unicode filename over MCP and cleans up. It needs no
+client credentials. For a UI build, check for `dist/dashboard/app/index.html`.
+
+For a stdio client, launch Node directly so stdout carries only MCP messages.
+Replace `.` with a disposable project path for experiments. The server waits
+for input until the client disconnects.
 
 ```bash
-npm run dev -- --project . --stdio
+node dist/main.js --project . --stdio --policy readonly --tools-preset readonly --no-dashboard
 ```
 
-Run the complete local release gate:
+Run the local checks before a review:
 
 ```bash
-npm run release:check
+npm run verify
+npm run docs:check
 ```
 
-A local pass is not proof that another operating system passed. Platform claims
-must come from CI or direct evidence for the exact revision.
+For [release verification](docs/releasing.md), `npm run release:check` also needs
+network access, a clean checkout matching the canonical `origin/main` and an
+annotated release tag. Platform claims require evidence for the exact revision.
 
 ## Documentation
 
@@ -540,9 +559,9 @@ Start at [docs/README.md](docs/README.md).
 
 ## Compatibility
 
-FolderForge supports Node.js 22 and 24. The required CI matrix covers Ubuntu,
-macOS, and Windows. See [Compatibility](docs/compatibility.md) for the current
-contract and evidence rules.
+FolderForge supports Node.js 22 and 24. The [CI matrix](.github/workflows/ci.yml)
+runs on Linux x64. Windows CI is paused and macOS is unscheduled.
+See [Compatibility](docs/compatibility.md) for evidence rules.
 
 ## Contributing
 

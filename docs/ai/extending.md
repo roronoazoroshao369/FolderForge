@@ -84,8 +84,9 @@ Flat child tools are registered as `MEDIUM`, so review what they can do before e
    existing authentication checks. Test unauthenticated and foreign-origin requests.
 5. Route any state change through an existing manager or a governed tool call, so it is
    audited.
-6. Build with `npm --prefix packages/mission-control install` and
-   `npm run build:mission-control`. A plain `npm run build` can skip the SPA and pass.
+6. Keep dashboard assets local. The browser suite rejects external requests, including fonts.
+7. Follow the [source quick start](../../README.md#from-source). The standalone
+   `npm run build:mission-control` builds the SPA. The root build also copies it to the dashboard.
 
 ## Add a source module
 

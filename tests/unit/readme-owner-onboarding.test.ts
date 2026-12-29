@@ -6,7 +6,8 @@ const readme = readFileSync(join(process.cwd(), 'README.md'), 'utf8');
 
 describe('operator-owned Fleet onboarding documentation', () => {
   it('uses the current repository badge and describes authenticated extension-free Fleet access', () => {
-    expect(readme).toContain('github.com/roronoazoroshao/FolderForge/actions/workflows/ci.yml');
+    const workflow = 'https://github.com/roronoazoroshao369/FolderForge/actions/workflows/ci.yml';
+    expect(readme).toContain(`[![CI](${workflow}/badge.svg)](${workflow})`);
     expect(readme).toContain('folderforge control start --no-open --project /home/devops');
     expect(readme).toContain('folderforge control auth token --project /home/devops');
     expect(readme).toContain('VSIX is optional');

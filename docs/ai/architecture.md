@@ -7,8 +7,10 @@ Otherwise it loads config (`src/runtime/config.ts`), builds the `Container`
 (`src/runtime/container.ts`), builds the tool registry (`src/tools/index.ts`), then starts
 stdio or HTTP transport and, unless disabled, the dashboard.
 
-Config is read from `folderforge.yaml`, `.folderforge.yaml` or `.folderforge/config.yaml`,
-then adjusted by `FOLDERFORGE_*` environment variables and CLI flags.
+For a standalone server, `loadConfig` checks `--config`, `FOLDERFORGE_CONFIG`,
+`folderforge.yaml`, `.folderforge.yaml` and `.folderforge/config.yaml` in that order.
+The first existing file overlays defaults. Environment overrides and CLI flags follow.
+With no overrides the transport is stdio, the policy is `safe` and the preset is `vibe`.
 
 ## Request pipeline
 
@@ -25,6 +27,12 @@ MCP client
 ```
 
 Child MCP tools and `call_runtime_tool` go through the same registry pipeline.
+
+Trace `npm run smoke:stdio` in `scripts/smoke-stdio.mjs`. It initializes a client,
+lists tools and calls `file_read`. The handler in `src/tools/file-tools.ts` resolves
+the path against `ctx.projectRoot`. In `src/server/mcp-server.ts`, `toCallToolResult`
+converts the internal result to MCP content. Check `isError` and the returned data
+on the wire. A successful read can carry `data` without an `ok` field.
 
 ## Module map
 

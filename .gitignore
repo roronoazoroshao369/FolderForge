@@ -14,27 +14,11 @@ nohup.out
 # Runtime / legacy artifacts (never commit these)
 .trash/
 **/.vibemcp/
-# Per-project runtime state created at activation. The directory itself is
-# tracked for fixtures, but live audit/approval logs must not be committed.
-**/.folderforge/approvals.jsonl
-**/.folderforge/runtime-settings.json
-**/.folderforge/runtime-settings.json.*.tmp
-**/.folderforge/capsules.json
-**/.folderforge/audit/
-
-# Distributed, marketplace, beta, artifact, and worker runtime state
-**/.folderforge/distributed/
-**/.folderforge/marketplace/
-**/.folderforge/beta/
-**/.folderforge/artifacts/
-**/.folderforge/mcp-tasks/
-**/.folderforge/worker-inputs/
-**/.folderforge/worker-identity/
-**/.folderforge/openai-tunnel.json
-**/.folderforge/openai-tunnel-health-*.url
-
-# Explicit local onboarding config created by `folderforge init`.
-.folderforge/config.yaml
+# Per-project runtime state includes credentials, temporary writes and audit data.
+.folderforge/
+.env
+.env.*
+!.env.example
 
 # OS / editor noise
 .DS_Store

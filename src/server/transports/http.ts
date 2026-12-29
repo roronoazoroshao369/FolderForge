@@ -220,7 +220,8 @@ interface HttpMcpSession {
 
 function sanitizeClientLabel(raw: unknown, maxLen = 96): string | undefined {
   if (typeof raw !== 'string') return undefined;
-  const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  // Strip only ASCII controls (C0 and DEL) from the client-supplied label.
+  const cleaned = raw.replace(/(?=\p{ASCII})\p{Cc}/gu, '').trim();
   return cleaned.length > 0 ? cleaned.slice(0, maxLen) : undefined;
 }
 

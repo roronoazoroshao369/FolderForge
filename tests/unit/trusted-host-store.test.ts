@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -81,6 +82,23 @@ afterEach(() => {
 });
 
 describe('operator-only scoped grant store', () => {
+  it('finishes recursive first use and still rejects the wrong owner', () => {
+    const outer = mkdtempSync(join(tmpdir(), 'trusted-host-first-use-'));
+    roots.push(outer);
+    const operatorRoot = join(outer, 'nested', 'operator');
+    // A synchronous loop in the constructor would also block Vitest's own timer.
+    const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+      import { TrustedHostStore } from './src/operator/trusted-host-store.ts';
+      new TrustedHostStore({ operatorRoot: process.argv[1], currentUid: process.getuid?.() ?? 0, now: Date.now });
+    `, operatorRoot], { timeout: 5_000, windowsHide: true });
+    expect(child.error).toBeUndefined();
+    expect(child.status).toBe(0);
+    expect(lstatSync(join(operatorRoot, 'pending')).isDirectory()).toBe(true);
+    expect(() => new TrustedHostStore({
+      operatorRoot, currentUid: (process.getuid?.() ?? 0) + 1, now: Date.now,
+    })).toThrow('INVALID_OPERATOR_DIRECTORY');
+  });
+
   it('persists an installation identity for the same local operator directory', () => {
     const { store, operatorRoot } = harness();
     const first = store.getOrCreateInstallationId();

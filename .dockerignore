@@ -1,6 +1,6 @@
 .git
 .github
-.folderforge
+**/.folderforge
 .folderforge-ci
 node_modules
 packages/mission-control/node_modules
@@ -10,7 +10,7 @@ packages/mission-control/dist
 coverage
 *.log
 *.tgz
-.env
-.env.local
+**/.env
+**/.env.*
 .DS_Store
 Thumbs.db

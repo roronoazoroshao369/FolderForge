@@ -43,6 +43,10 @@ describe('Multi-provider Free Tunnel Hub', () => {
       .toBe("'/Users/First Last/tunnel-bin/cloudflared'");
   });
 
+  it('strips OSC sequences terminated by BEL or ST without removing adjacent text', () => {
+    expect(stripAnsi('before\x1b]0;title\x07mid\x1b]0;title\x1b\\after\r')).toBe('beforemidafter');
+  });
+
   it('strips ANSI escape sequences and parses URLs across all free providers', () => {
     const cases = [
       {

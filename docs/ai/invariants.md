@@ -47,6 +47,12 @@ tools `audience: 'admin'`.
   arguments.
 - In stdio mode stdout is the protocol channel. Log through `src/core/logger.ts`.
 - Non-loopback HTTP requires authentication. Port forwarding does not prove ownership.
+- Operator state is owner-only. In `src/operator/trusted-host-store.ts` keep POSIX
+  directory sync bounded at the filesystem root. Windows skips directory sync and
+  still validates the store and its owner.
+- Keep runtime state and environment files out of Git, npm and Docker independently.
+  Before publishing, check the package and image inventories with synthetic files
+  under `examples/` or `addons/` in a disposable copy. Never use actual credentials.
 
 ## Workspace state
 
@@ -66,12 +72,12 @@ inside handlers. Activation is refused while project-bound operations are runnin
 | --- | --- |
 | Schema-lock test fails | New, renamed or reclassified tool. Update the lock on purpose. |
 | Tool-count assertion fails | The exact count is also asserted in one unit test. |
-| SPA change not visible | Mission Control build was skipped: its dependencies are missing. |
-| Dozens of files show as modified on Windows | Executable-bit difference. Check with `git -c core.filemode=false status`. |
-| A test comparing exact file text fails only on Windows | `core.autocrlf` checked the file out with CRLF. |
-| A file changes on checkout on Windows or macOS | Two tracked names differ only by case. |
+| SPA change not visible | Check for a skipped Mission Control build. Install both lockfiles and rebuild from the root. |
+| Dozens of files show as modified on Windows | Compare `git diff --summary` with `git -c core.filemode=false status -sb`. Inspect remaining content changes. |
+| A test comparing exact file text fails only on Windows | Check `git ls-files --eol`. Preserve LF for POSIX launchers and CRLF for the batch file. |
+| A launcher changes on checkout | `Start-FolderForge.sh` and `start-folderforge.sh` are different Git blobs. Inspect each with `git show HEAD:<name>`. Avoid bulk staging or restoring on case-insensitive disks. |
 | Test uses stale code | Direct `vitest` runs skip the build that `npm test` performs. |
-| Policy default differs from the README table | The code default in `src/runtime/config.ts` is authoritative; flags and config override it. |
+| Policy differs from the default | Check config, the CLI and persisted Mission Control state. See [startup order](architecture.md#entry-points). |
 
 ## Evidence
 

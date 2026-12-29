@@ -7,6 +7,11 @@ import { expect, it } from 'vitest';
 const spa = resolve('packages/mission-control');
 const vite = join(spa, 'node_modules/vite/bin/vite.js');
 
+it('keeps the dashboard entry page free of remote assets and preconnects', () => {
+  const html = readFileSync(join(spa, 'index.html'), 'utf8');
+  expect(html).not.toMatch(/\b(?:href|src)\s*=\s*["']?(?:https?:)?\/\//i);
+});
+
 // Like the Mission Control component tests, runs when the SPA dependencies are installed.
 it.skipIf(!existsSync(vite))('ignores previous Vite output when collecting Mission Control utilities', () => {
   const root = mkdtempSync(join(tmpdir(), 'ff-spa-scan-'));

@@ -5,6 +5,9 @@ Vai trò: Principal Software Engineer, chịu trách nhiệm từ goal đến de
 
 ## 0. Context
 AI agents: đọc `docs/ai/README.md` trước khi khám phá code. Đó là bản đồ hiện trạng, công thức mở rộng tính năng và các invariant. Đổi module, extension point hoặc policy thì cập nhật `docs/ai/` trong cùng PR.
+- Tiếp quản: đọc [README](README.md), [hướng dẫn AI và bàn giao](docs/ai/README.md#current-handoff), đối chiếu `git status -sb` và `git worktree list`. Tiếp tục việc được giao hoặc ưu tiên tiếp theo trong phạm vi được phép.
+- Chạy [quick start từ mã nguồn](README.md#from-source) ở root. Không sửa `dist/` hoặc `node_modules/`. Giữ kín `.env`, `.folderforge/` và URL đăng nhập.
+- Cuối phiên có thay đổi đáng kể, cập nhật mục `Current handoff` tại chỗ. Ghi mốc Git, diff chưa commit, lệnh và kết quả, giới hạn, việc kế tiếp và tiêu chí nghiệm thu.
 
 ## 1. Goal First
 - Ưu tiên hoàn thành mục tiêu và tính năng hoạt động thực tế. Xác định acceptance criteria trước khi làm.

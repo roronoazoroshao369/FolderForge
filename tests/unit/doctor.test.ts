@@ -40,6 +40,47 @@ afterEach(() => {
 });
 
 describe('folderforge doctor', () => {
+  it('probes the npm executable in a PATH directory with spaces', async () => {
+    const root = tempProject();
+    const bin = join(root, 'mock npm bin');
+    mkdirSync(bin);
+    const windows = process.platform === 'win32';
+    writeFileSync(
+      join(bin, windows ? 'npm.cmd' : 'npm'),
+      windows
+        ? '@echo off\r\nif not "%~1"=="--version" exit /b 1\r\necho 11.0.0\r\n'
+        : '#!/bin/sh\n[ "$1" = --version ] || exit 1\necho 11.0.0\n',
+      { mode: 0o755 },
+    );
+    const report = await runDoctor({
+      projectRoot: root,
+      env: { PATH: bin, ComSpec: process.env.ComSpec },
+      binaryProbe: () => false,
+      portProbe: passingPortProbe,
+    });
+    expect(byId(report, 'package-manager.npm')).toMatchObject({
+      status: 'pass',
+      evidence: expect.stringContaining('version=11.0.0'),
+    });
+  });
+
+  it.runIf(process.platform === 'win32')('refuses batch probes with variable expansion in the path', async () => {
+    const root = tempProject();
+    const bin = join(root, 'bin-%PROBE%');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'npm.cmd'), '@echo 11.0.0\r\n');
+    const report = await runDoctor({
+      projectRoot: root,
+      env: { PATH: bin, ComSpec: process.env.ComSpec, PROBE: 'test' },
+      binaryProbe: () => false,
+      portProbe: passingPortProbe,
+    });
+    expect(byId(report, 'package-manager.npm')).toMatchObject({
+      status: 'fail',
+      evidence: expect.stringContaining('Unsafe batch probe argument'),
+    });
+  });
+
   it('runs read-only with stable findings and warning-only exit 0', async () => {
     const root = tempProject();
     const report = await runDoctor({

@@ -73,7 +73,10 @@
     "scripts/runtime-soak-lib.mjs",
     "scripts/verify-production-soak.mjs",
     "scripts/test-runtime-soak-volume.mjs",
-    "scripts/run-governance-benchmarks.mjs"
+    "scripts/run-governance-benchmarks.mjs",
+    "!**/.folderforge/**",
+    "!**/.env",
+    "!**/.env.*"
   ],
   "engines": {
     "node": ">=22.0.0"

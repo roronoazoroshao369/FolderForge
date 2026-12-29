@@ -22,6 +22,13 @@ const aiDocs = ['README', 'architecture', 'extending', 'invariants'].map((name) 
 describe('AI context docs', () => {
   const map = read('docs/ai/architecture.md');
 
+  it('routes a fresh checkout to the current handoff and a local smoke test', () => {
+    expect(read('README.md')).toContain('](docs/ai/README.md)');
+    const guide = read('docs/ai/README.md');
+    expect(guide).toMatch(/^## Current handoff$/m);
+    expect(guide).toContain('npm run smoke:stdio');
+  });
+
   it('maps every src module', () => {
     const missing = subdirs('src').filter((name) => !map.includes(`\`src/${name}/\``));
     expect(missing, 'add these to docs/ai/architecture.md').toEqual([]);

@@ -171,10 +171,15 @@ export class TrustedHostStore {
     this.now = input.now;
     if (!existsSync(this.root)) {
       const created = mkdirSync(this.root, { recursive: true, mode: PRIVATE_DIR });
-      if (created) {
-        for (let path = this.root; ; path = dirname(path)) {
-          syncDirectory(dirname(path));
+      // Windows skips directory fsync. Its mkdir result may also be namespaced,
+      // so comparing it to ordinary parent paths can never reach the first mkdir.
+      if (created && process.platform !== 'win32') {
+        for (let path = this.root; ;) {
+          const parent = dirname(path);
+          if (parent === path) throw new Error('INVALID_OPERATOR_DIRECTORY');
+          syncDirectory(parent);
           if (path === created) break;
+          path = parent;
         }
       }
     }
