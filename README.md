@@ -1,33 +1,126 @@
+<div align="center">
+
 # FolderForge
 
-FolderForge connects AI coding agents to local projects over the Model Context Protocol (MCP).
-Run a server for one folder from the CLI or manage several in Mission Control.
-Choose what agents can read or run, review approval requests and trace tool calls.
+**Give your AI assistant a project folder. Choose what it can do. See what it did.**
 
-[Quick start](#quick-start) · [Mission Control](#mission-control-web-ui) · [Hướng dẫn tiếng Việt](HUONG_DAN_CHAY_TOAN_TAP.md)
-
-![Mission Control showing tool presets and the desktop navigation](docs/images/tools.png)
-
-Start in **Tools & Senses** to compare presets. In **Fleet**, choose the folder and policy.
-After a request, open **Audit** to check the tool name, result and risk level.
-See the [screen guide](docs/mission-control.md) for English and Vietnamese labels.
-
-**Working from a checkout?** Start with the [source quick start](#from-source).
-AI agents should read [AGENTS.md](AGENTS.md), the [AI guide](docs/ai/README.md)
-and the [current handoff](docs/ai/README.md#current-handoff) before changing files.
+[Get started](#quick-start) · [Connect your editor](#connect-your-editor) · [Hướng dẫn tiếng Việt](HUONG_DAN_CHAY_TOAN_TAP.md) · [Releases](https://github.com/roronoazoroshao369/FolderForge/releases)
 
 [![CI](https://github.com/roronoazoroshao369/FolderForge/actions/workflows/ci.yml/badge.svg)](https://github.com/roronoazoroshao369/FolderForge/actions/workflows/ci.yml)
-[![npm](https://img.shields.io/npm/v/@musashishao/folderforge)](https://www.npmjs.com/package/@musashishao/folderforge)
-[![Node](https://img.shields.io/node/v/@musashishao/folderforge)](package.json)
-[![License](https://img.shields.io/npm/l/@musashishao/folderforge)](LICENSE)
+[![Node.js 22 or 24](https://img.shields.io/badge/Node.js-22%20%7C%2024-22865a)](docs/compatibility.md)
+[![License Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-4263eb)](LICENSE)
 
-The server enforces path restrictions, risk policies and approvals. Available tools include file search, Git, build commands and optional browser, database and Godot integrations.
+</div>
 
-The [Universal Agent Goal Map](docs/strategy/UNIVERSAL_AGENT_GOALMAP_2026-11-15.md),
-[roadmap](docs/strategy/UNIVERSAL_AGENT_ROADMAP_2026-11-15.md) and
-[task ledger](tasks/universal-agent-todo.md) describe product direction.
-Full Access, desktop, Blender and independent ten-agent isolation still need
-workflow-specific evidence.
+FolderForge is a local MCP server for AI coding assistants. Start with a read-only folder in Cursor, Codex or Claude Desktop. Use **Mission Control** to manage multiple projects, review requests and inspect tool calls.
+
+![Mission Control with tools grouped by preset and a sidebar for switching between projects, approvals and audit logs](docs/images/tools.png)
+
+## Quick start
+
+### From source
+
+You'll need **Git** and **Node.js 22 or 24**. Run these commands in a terminal:
+
+```sh
+git clone https://github.com/roronoazoroshao369/FolderForge.git
+cd FolderForge
+node scripts/setup.mjs
+node scripts/smoke-stdio.mjs
+```
+
+**Look for `"ok": true` and `"toolCall": "file_read"`.** You just tested a real MCP read in a temporary project. No AI account or API key is needed.
+
+<details>
+<summary>What gets installed? How do I update?</summary>
+
+The [setup script](scripts/setup.mjs) builds the Git checkout locally. It uses npm bundled with Node to restore locked dependencies for the CLI and dashboard, replacing their `node_modules` folders. It doesn't install FolderForge globally or start a service.
+
+To update a clean checkout on `main`, run `git pull --ff-only`, then rerun setup and the smoke test. For a fixed revision, check out a [release tag](https://github.com/roronoazoroshao369/FolderForge/tags) before setup.
+
+</details>
+
+## Mission Control (web UI)
+
+Open the dashboard from the checkout:
+
+```sh
+node dist/main.js control start --project .
+```
+
+Use the private link printed in your terminal. Keep it out of screenshots and chat. Stop the dashboard with `node dist/main.js control stop --project .`.
+
+| I want to… | Open | First action |
+| --- | --- | --- |
+| Check available tools | **Tools & Senses** | Search the tool catalog for `file_read`. |
+| Set up a project | **Fleet → Advanced** | Pick a sample folder. Set preset and policy to `readonly`, choose token auth, then **Provision manually → Start local**. |
+| Review a request | **Approvals** | Check the folder and arguments before deciding. |
+| Check the result | **Audit** | Find the tool call and its matching result on that server. |
+
+> [!WARNING]
+> **Create & Start AI Fleet** runs directly on the host with owner access. Use the manual steps above for a read-only trial.
+
+<details>
+<summary>View the audit trail, automation recipes and mobile layout</summary>
+
+**Audit** · The sample shows a successful read of `README.md`.
+
+![Audit tool calls and results](docs/images/audit.png)
+
+**Pipelines & Undo** · Review the inputs and output folder before running a recipe.
+
+![Pipeline recipes for game assets](docs/images/pipelines.png)
+
+**Mobile** · Tap the menu in the top left to switch screens.
+
+<img src="docs/images/mobile.png" width="280" alt="Tools screen on a phone">
+
+</details>
+
+[Explore all ten screens in English and Vietnamese →](docs/mission-control.md)
+
+## Connect your editor
+
+For a local **stdio** connection, your editor starts the server itself. The dashboard is optional.
+Create a sample folder with a file named `hello.txt`. Replace both paths below with absolute paths. On Windows you can use forward slashes, such as `C:/Projects/FolderForge/dist/main.js`.
+
+### Claude Desktop or a generic MCP client
+
+```json
+{
+  "mcpServers": {
+    "folderforge": {
+      "command": "node",
+      "args": ["/path/to/FolderForge/dist/main.js", "--project", "/path/to/sample", "--stdio", "--policy", "readonly", "--tools-preset", "readonly", "--no-dashboard"]
+    }
+  }
+}
+```
+
+### Cursor
+
+Use the same JSON in your MCP configuration. If the file already contains servers, add only the `folderforge` entry inside `mcpServers`.
+
+### Codex
+
+```toml
+[mcp_servers.folderforge]
+command = "node"
+args = ["/path/to/FolderForge/dist/main.js", "--project", "/path/to/sample", "--stdio", "--policy", "readonly", "--tools-preset", "readonly", "--no-dashboard"]
+```
+
+**Try asking:** “Use FolderForge to read hello.txt and tell me what's inside.” Compare the answer with your sample file.
+
+## Explore further
+
+[Tools](docs/tools.md) · [Security](SECURITY.md) · [All guides](docs/README.md) · [Changelog](CHANGELOG.md)
+
+**Working on the code?** Start with [AGENTS.md](AGENTS.md), the [AI guide](docs/ai/README.md) and [current handoff](docs/ai/README.md#current-handoff).
+
+The examples below use `folderforge` as shorthand for `node dist/main.js` from the checkout root.
+
+<details>
+<summary>Remote SSH and multi-project hosting</summary>
 
 ## Remote-SSH: authenticated owner one-click Fleet access
 
@@ -88,35 +181,10 @@ bounded in-flight requests and queues for resource safety, not cumulative usage.
 The existing tunnel target and OS permissions are **not** changed by this
 command. See [the gateway guide](docs/multi-project-gateway.md).
 
-## Quick start
+</details>
 
-**Requirements:** Node.js 22 or 24 and an MCP client that supports stdio.
-
-Check the published CLI:
-
-```bash
-npx -y @musashishao/folderforge --version
-npx -y @musashishao/folderforge --help
-```
-
-Initialize an explicit safe profile, inspect it, and generate client config:
-
-```bash
-npx -y @musashishao/folderforge init --project . --profile develop
-npx -y @musashishao/folderforge doctor --project .
-npx -y @musashishao/folderforge connect cursor --project . --write
-```
-
-Profiles are explicit: `observe` is read-only, `develop` uses bounded mutations
-and exact approvals, and `trusted-automation` requires the operator to accept a
-broader local automation boundary. Ordinary server startup never creates or
-overwrites configuration.
-
-Your MCP client then starts FolderForge over stdio. To run the server manually:
-
-```bash
-npx -y @musashishao/folderforge --project . --stdio
-```
+<details>
+<summary>Dashboard commands, sharing and tunnels</summary>
 
 ## Share a temporary trial (one command)
 
@@ -143,7 +211,7 @@ key from `.folderforge/openai-tunnel-config.json` (0600) or
 everything down: the tunnel closes, the server stops, and the temporary
 credential dies with the process.
 
-## Mission Control (web UI)
+### Dashboard commands
 
 FolderForge ships a built-in web control plane so the whole machine can be run
 from one dashboard instead of a terminal:
@@ -275,70 +343,10 @@ folderforge connect chatgpt --openai-tunnel
 
 The API-key value is never persisted or placed in process argv. See [OpenAI Secure MCP Tunnel](docs/openai-secure-mcp-tunnel.md).
 
-### Claude Desktop or a generic MCP client
+</details>
 
-Replace the project path with an absolute path:
-
-```json
-{
-  "mcpServers": {
-    "folderforge": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "@musashishao/folderforge",
-        "--project",
-        "/absolute/path/to/project",
-        "--stdio"
-      ]
-    }
-  }
-}
-```
-
-### Codex
-
-Add this to `~/.codex/config.toml`:
-
-```toml
-[mcp_servers.folderforge]
-command = "npx"
-args = [
-  "-y",
-  "@musashishao/folderforge",
-  "--project",
-  "/absolute/path/to/project",
-  "--stdio",
-]
-```
-
-### Cursor
-
-Create an MCP server using command `npx` and these arguments:
-
-```text
--y
-@musashishao/folderforge
---project
-/absolute/path/to/project
---stdio
-```
-
-Use an absolute project path because desktop clients may start servers from an
-unexpected working directory.
-
-## Install globally
-
-```bash
-npm install -g @musashishao/folderforge
-folderforge --version
-folderforge doctor
-folderforge --project /absolute/path/to/project --stdio
-```
-
-A global install is convenient when several MCP clients share the same Node
-installation. `npx` is the simpler default because it does not require a global
-binary.
+<details>
+<summary>Browser, tools, security, HTTP and Godot</summary>
 
 ## Browser tools
 
@@ -507,37 +515,16 @@ instead of silently hiding records beyond a fixed first page. See
 
 ## Godot addon
 
-The npm package includes `addons/folderforge_bridge`, the Godot 4 runtime bridge
+The checkout includes `addons/folderforge_bridge`, the Godot 4 runtime bridge
 used by FolderForge's live-game tools. Copy that directory into a Godot project,
 enable the plugin, and follow [the Godot guide](docs/godot-mcp.md). The bridge
 binds to loopback by default and does not replace FolderForge policy or approval
 checks.
 
-## From source
+</details>
 
-Use Git and Node.js 22 or 24 with npm. Run these commands from the checkout root.
-The second install includes the Mission Control UI. A CLI-only build can skip it.
-
-```bash
-npm ci --ignore-scripts
-npm --prefix packages/mission-control ci --ignore-scripts
-npm run build
-node dist/main.js --version
-npm run smoke:stdio
-```
-
-Expect `folderforge` followed by the package version, then `"ok": true` and
-`"toolCall": "file_read"`. The smoke starts the built server with a temporary
-Git fixture, reads a Unicode filename over MCP and cleans up. It needs no
-client credentials. For a UI build, check for `dist/dashboard/app/index.html`.
-
-For a stdio client, launch Node directly so stdout carries only MCP messages.
-Replace `.` with a disposable project path for experiments. The server waits
-for input until the client disconnects.
-
-```bash
-node dist/main.js --project . --stdio --policy readonly --tools-preset readonly --no-dashboard
-```
+<details>
+<summary>Developer checks and roadmap</summary>
 
 Run the local checks before a review:
 
@@ -549,6 +536,14 @@ npm run docs:check
 For [release verification](docs/releasing.md), `npm run release:check` also needs
 network access, a clean checkout matching the canonical `origin/main` and an
 annotated release tag. Platform claims require evidence for the exact revision.
+
+The [Universal Agent Goal Map](docs/strategy/UNIVERSAL_AGENT_GOALMAP_2026-11-15.md),
+[roadmap](docs/strategy/UNIVERSAL_AGENT_ROADMAP_2026-11-15.md) and
+[task ledger](tasks/universal-agent-todo.md) describe product direction.
+Full Access, desktop, Blender and independent ten-agent isolation still need
+workflow-specific evidence.
+
+</details>
 
 ## Documentation
 
