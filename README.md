@@ -1,6 +1,16 @@
 # FolderForge
 
-> Turn a local project folder into a governed MCP workspace for AI coding agents.
+FolderForge connects AI coding agents to local projects over the Model Context Protocol (MCP).
+Run a server for one folder from the CLI or manage several in Mission Control.
+Choose what agents can read or run, review approval requests and trace tool calls.
+
+[Quick start](#quick-start) · [Mission Control](#mission-control-web-ui) · [Hướng dẫn tiếng Việt](HUONG_DAN_CHAY_TOAN_TAP.md)
+
+![Mission Control showing tool presets and the desktop navigation](docs/images/tools.png)
+
+Start in **Tools & Senses** to compare presets. In **Fleet**, choose the folder and policy.
+After a request, open **Audit** to check the tool name, result and risk level.
+See the [screen guide](docs/mission-control.md) for English and Vietnamese labels.
 
 **Working from a checkout?** Start with the [source quick start](#from-source).
 AI agents should read [AGENTS.md](AGENTS.md), the [AI guide](docs/ai/README.md)
@@ -11,11 +21,7 @@ and the [current handoff](docs/ai/README.md#current-handoff) before changing fil
 [![Node](https://img.shields.io/node/v/@musashishao/folderforge)](package.json)
 [![License](https://img.shields.io/npm/l/@musashishao/folderforge)](LICENSE)
 
-FolderForge is a local-first MCP server and CLI. Point it at a project and an MCP
-client can inspect files, search code, run governed commands, use Git and build
-tools, and optionally connect browser, database, plugin, workflow, and Godot
-capabilities. Path restrictions, risk policy, approvals, secret redaction, resource
-and protocol safeguards, and audit logging remain enforced on the server side.
+The server enforces path restrictions, risk policies and approvals. Available tools include file search, Git, build commands and optional browser, database and Godot integrations.
 
 The [Universal Agent Goal Map](docs/strategy/UNIVERSAL_AGENT_GOALMAP_2026-11-15.md),
 [roadmap](docs/strategy/UNIVERSAL_AGENT_ROADMAP_2026-11-15.md) and
@@ -184,11 +190,11 @@ Opening `http://127.0.0.1:7332/` redirects to the Mission Control SPA at
 
 1. **Fleet → Browse** to pick any folder inside the allowed roots (or create a
    new one with **New folder**).
-2. Choose a **tool preset** (`vibe`, `vibe-lite`, `readonly`, `full`, `godot`),
-   a **policy mode** (`readonly`, `safe`, `dev`, `danger`), and an
-   **authentication mode**: bearer token, API key, OAuth, or loopback-only no
-   auth. Generated static credentials are shown exactly once.
-3. **Start local** to serve `http://127.0.0.1:<port>/mcp`. Token/API-key modes
+2. Open **Advanced**. For a first run, select a sample project, set both the
+   tool preset and policy to `readonly`, and choose bearer token authentication.
+   **Create & Start AI Fleet** runs directly on the host with owner access.
+3. Select **Provision manually**. Save the generated credential when shown.
+   Choose **Start local** to serve `http://127.0.0.1:<port>/mcp`. Token/API-key modes
    require the issued credential, OAuth uses protected-resource discovery, and
    no-auth stays loopback-only.
 4. Per instance you can **Configure** preset/policy, change **Auth**, rotate
